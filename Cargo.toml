@@ -16,6 +16,7 @@ eframe = { version = "0.38.1", default-features = false, features = ["glow", "wa
 flate2 = "1"
 futures-util = "0.3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+ksni = "0.3"
 libc = "0.2"
 log = "0.4"
 env_logger = { version = "0.11", default-features = false }

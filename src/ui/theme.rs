@@ -10,7 +10,6 @@ pub const TEXT: Color32 = Color32::WHITE;
 pub const SECOND: Color32 = Color32::from_rgb(142, 142, 147);
 pub const BORDER: Color32 = Color32::from_rgb(42, 42, 45);
 pub const SELECTED: Color32 = Color32::from_rgb(90, 90, 94);
-pub const LINE: Color32 = Color32::from_rgb(30, 30, 33);
 pub const FAINT: Color32 = Color32::from_rgb(90, 90, 94);
 pub const ACCENT: Color32 = Color32::from_rgb(250, 45, 72);
 
@@ -93,14 +92,24 @@ icons! {
     Lyrics => "lyrics", Back => "back", Right => "right", Down => "down", Close => "close", Min => "min", Max => "max",
     Mini => "mini", Volume => "volume", Quiet => "quiet", Plus => "plus", Wave => "wave", Settings => "settings",
     More => "more", Note => "note", Ghost => "ghost",
+    Clock => "clock", Devices => "devices", Disc => "disc", Replay => "replay",
 }
-fn raster(icon: Icon, pixels: u32) -> Option<egui::ColorImage> {
+pub fn raster(icon: Icon, pixels: u32) -> Option<egui::ColorImage> {
     use resvg::{tiny_skia, usvg};
     let tree = usvg::Tree::from_data(icon.svg(), &usvg::Options::default(), &usvg::Resolvers::default()).ok()?;
     let mut map = tiny_skia::Pixmap::new(pixels, pixels)?;
     let scale = pixels as f32 / tree.size().width().max(tree.size().height());
     resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut map.as_mut());
     Some(egui::ColorImage::from_rgba_premultiplied([pixels as usize; 2], map.data()))
+}
+/// A drawing from the assets folder at a given size.
+pub fn draw(svg: &[u8], width: u32, height: u32) -> Option<egui::ColorImage> {
+    use resvg::{tiny_skia, usvg};
+    let tree = usvg::Tree::from_data(svg, &usvg::Options::default(), &usvg::Resolvers::default()).ok()?;
+    let mut map = tiny_skia::Pixmap::new(width, height)?;
+    let scale = tiny_skia::Transform::from_scale(width as f32 / tree.size().width(), height as f32 / tree.size().height());
+    resvg::render(&tree, scale, &mut map.as_mut());
+    Some(egui::ColorImage::from_rgba_premultiplied([width as usize, height as usize], map.data()))
 }
 #[derive(Default)]
 pub struct Icons(HashMap<(Icon, u32), TextureHandle>);
@@ -122,6 +131,12 @@ impl Icons {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_arm_and_its_mount_are_valid_drawings() {
+        for svg in [include_bytes!("../../assets/images/arm.svg").as_slice(), include_bytes!("../../assets/images/mount.svg")] {
+            assert!(draw(svg, 200, 100).unwrap().pixels().iter().filter(|p| p.a() > 200).count() > 500);
+        }
+    }
     #[test]
     fn every_icon_draws_something() {
         for icon in Icon::ALL {

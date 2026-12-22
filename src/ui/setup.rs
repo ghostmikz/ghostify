@@ -51,6 +51,7 @@ impl App {
             Status::NeedsKey => 0,
             Status::Downloading(_) => 1,
             Status::Pairing(_) => 2,
+            Status::Failed(_) if self.route.is_none() => 3,
             _ => return,
         };
         if self.setup_hidden || self.core.is_none() && !self.demo_mode { return; }
@@ -98,6 +99,17 @@ impl App {
                     let chip = Rect::from_min_size(pos2(x, y), vec2(width, 48.0));
                     ui.painter().rect_filled(chip, 14.0, CARD_HIGH);
                     line(ui, chip.center(), Align2::CENTER_CENTER, width - 30.0, &name, bold(16.0), TEXT);
+                }
+                Status::Failed(why) => {
+                    line(ui, pos2(x, y), Align2::LEFT_CENTER, width - 30.0, "The player stopped", bold(20.0), TEXT);
+                    let app = crate::backup::command().is_some();
+                    words(ui, y + 22.0, &format!("{why} {}", if app { "Ghostly can play through Spotify's own app until it works again." } else { "If you install Spotify's own app, Ghostly can play through that instead." }));
+                    let y = card.bottom() - 66.0;
+                    if self.pill(ui, "again", Rect::from_min_size(pos2(x, y), vec2(width / 2.0 - 5.0, 42.0)), None, "Try again", false).clicked() { self.cmd(Cmd::Retry); }
+                    if app && self.pill(ui, "backup", Rect::from_min_size(pos2(x + width / 2.0 + 5.0, y), vec2(width / 2.0 - 5.0, 42.0)), None, "Use Spotify's app", true).clicked() {
+                        self.ask(Ask::Backup);
+                        self.setup_hidden = true;
+                    }
                 }
                 _ => {}
             }

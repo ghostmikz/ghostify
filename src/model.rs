@@ -175,7 +175,43 @@ impl Card {
     }
 }
 
+/// Somewhere Spotify can play: this computer, a phone, a speaker.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub active: bool,
+}
+impl Device {
+    pub fn from_api(value: &Value) -> Option<Self> {
+        Some(Self {
+            id: value["id"].as_str()?.to_owned(),
+            name: text(&value["name"]),
+            kind: text(&value["type"]),
+            active: value["is_active"].as_bool().unwrap_or(false),
+        })
+    }
+}
+
 impl Playback {
+    /// What another device is doing, as the Web API tells it.
+    pub fn from_api(state: &Value) -> Self {
+        Self {
+            track: Track::from_api(&state["item"], None),
+            playing: state["is_playing"].as_bool().unwrap_or(false),
+            active: true,
+            position_ms: state["progress_ms"].as_u64().unwrap_or(0),
+            volume: state["device"]["volume_percent"].as_u64().unwrap_or(50).min(100) as u8,
+            shuffle: state["shuffle_state"].as_bool().unwrap_or(false),
+            repeat: match state["repeat_state"].as_str() {
+                Some("track") => Repeat::Track,
+                Some("context") => Repeat::Context,
+                _ => Repeat::Off,
+            },
+            context: text(&state["context"]["uri"]),
+        }
+    }
     pub fn from_soloist(state: &Value, now_ms: u64) -> Self {
         let position = &state["position"];
         let speed = position["speed"].as_f64().unwrap_or(0.0).clamp(0.0, 4.0);

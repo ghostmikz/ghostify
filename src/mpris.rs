@@ -3,11 +3,11 @@ use crate::{core::{Ask, News}, model::{Playback, Repeat}, soloist::Cmd};
 use mpris_server::{LoopStatus, Metadata, PlaybackStatus, Player, Time, TrackId};
 use tokio::sync::{mpsc::UnboundedSender, watch};
 
-pub fn start(now: watch::Receiver<Playback>, ask: UnboundedSender<Ask>, news: std::sync::mpsc::Sender<News>) {
+pub fn start(now: watch::Receiver<Playback>, ask: UnboundedSender<Ask>, news: std::sync::mpsc::Sender<News>, wake: impl Fn() + Send + 'static) {
     let result = std::thread::Builder::new().name("media-keys".into()).spawn(move || {
         let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
         // Without a session bus there are no media keys; the music still plays.
-        if let Err(error) = tokio::task::LocalSet::new().block_on(&runtime, serve(now, ask, news)) {
+        if let Err(error) = tokio::task::LocalSet::new().block_on(&runtime, serve(now, ask, news, wake)) {
             log::warn!("No media keys: {error}");
         }
     });
@@ -16,7 +16,16 @@ pub fn start(now: watch::Receiver<Playback>, ask: UnboundedSender<Ask>, news: st
     }
 }
 
-async fn serve(mut now: watch::Receiver<Playback>, ask: UnboundedSender<Ask>, news: std::sync::mpsc::Sender<News>) -> mpris_server::zbus::Result<()> {
+/// Asks the Ghostly that's already running to show its window.
+pub fn raise() -> anyhow::Result<()> {
+    tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
+        let bus = mpris_server::zbus::Connection::session().await?;
+        bus.call_method(Some("org.mpris.MediaPlayer2.ghostly"), "/org/mpris/MediaPlayer2", Some("org.mpris.MediaPlayer2"), "Raise", &()).await?;
+        Ok(())
+    })
+}
+
+async fn serve(mut now: watch::Receiver<Playback>, ask: UnboundedSender<Ask>, news: std::sync::mpsc::Sender<News>, wake: impl Fn() + 'static) -> mpris_server::zbus::Result<()> {
     let player = Player::builder("ghostly")
         .identity("Ghostly").desktop_entry("dev.ghostmikz.Ghostly")
         .can_play(true).can_pause(true).can_go_next(true).can_go_previous(true).can_seek(true).can_control(true).can_raise(true)
@@ -53,7 +62,7 @@ async fn serve(mut now: watch::Receiver<Playback>, ask: UnboundedSender<Ask>, ne
         let mode = match mode { LoopStatus::None => Repeat::Off, LoopStatus::Track => Repeat::Track, LoopStatus::Playlist => Repeat::Context };
         let _ = a.send(Ask::Player(Cmd::Repeat(mode)));
     });
-    player.connect_raise(move |_| { let _ = news.send(News::Raise); });
+    player.connect_raise(move |_| { let _ = news.send(News::Raise); wake(); });
     tokio::task::spawn_local(player.run());
 
     let mut shown = String::new();

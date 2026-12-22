@@ -46,6 +46,8 @@ pub enum Cmd {
     Activate,
     SetKey(String),
     Configure(Prefs),
+    /// Starts a player that has given up, without waiting.
+    Retry,
     Quit,
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -133,7 +135,11 @@ impl Player {
             let end = match self.program(force_download).await {
                 Ok(program) => {
                     force_download = false;
-                    self.tell(Event::Status(if backoff.failures() == 0 { Status::Starting } else { Status::Restarting }));
+                    self.tell(Event::Status(match backoff.failures() {
+                        0 => Status::Starting,
+                        1 | 2 => Status::Restarting,
+                        _ => Status::Failed("Spotify's player keeps stopping.".into()),
+                    }));
                     let end = self.once(&program).await;
                     self.tell(Event::Pid(None));
                     end
@@ -173,6 +179,7 @@ impl Player {
                             Ok(()) => break,
                             Err(error) => self.tell(Event::Problem(format!("{error:#}"))),
                         },
+                        Some(Cmd::Retry) => { backoff.reset(); break }
                         Some(Cmd::Volume(v)) => self.prefs.volume = v,
                         // A press while it's down is a good reason to try now.
                         Some(_) => break,
@@ -423,7 +430,7 @@ fn messages(cmd: &Cmd) -> Vec<Value> {
         Cmd::PlayUri(uri) => one(json!({"command":"play","uri":uri})),
         Cmd::Enqueue(uri) => one(json!({"command":"add_to_queue","uri":uri})),
         Cmd::Activate => one(json!({"command":"activate"})),
-        Cmd::SetKey(_) | Cmd::Configure(_) | Cmd::Quit => vec![],
+        Cmd::SetKey(_) | Cmd::Configure(_) | Cmd::Retry | Cmd::Quit => vec![],
     }
 }
 fn key_refused(log: &Path) -> bool {

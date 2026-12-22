@@ -5,11 +5,16 @@ A Spotify player for Linux with the look of Ghostly for Android. Written from sc
 ## What it does
 
 - Home, search, library, liked songs, playlists, albums and artists
-- A full player with large lyrics that follow the song. Click a line to jump to it
-- Three calm visualizers: bars, wave and glow
+- A full player with three looks (cover, spinning record, poster) and large lyrics that follow the song
+- Three calm visualizers: bars, wave and glow, as sharp or blurred as you like
 - A mini player in its own window, with the current lyric line
-- Queue, likes, adding to playlists, media keys and desktop controls
+- A queue you can rearrange, "Play next", and a sleep timer
+- Make, rename and delete playlists, sort them, and pick several songs at once
+- Plays on your phone or speakers too
+- Replay: your top songs, artists and albums
+- Keeps playing from the top bar when you close the window
 - Lossless sound, if your plan has it
+- If Soloist won't play, it can use Spotify's own app instead
 
 ## Install
 
@@ -36,7 +41,10 @@ You need Rust, Spotify Premium and a desktop with PipeWire.
 | Ctrl+M | Mini player |
 | Alt+Left, Alt+Right | Back, forward |
 | F11 | Full screen |
+| Ctrl+click, Shift+click, Ctrl+A | Pick several songs |
+| Delete | Take the picked songs off your playlist |
 | Enter | Play the selected song |
+| Ctrl+Q | Quit |
 | Esc | Close the big player |
 
 ## How it works
@@ -46,6 +54,9 @@ Sound comes from Soloist, Spotify's own player, which Ghostly downloads, starts,
 - `src/soloist.rs` runs the player
 - `src/spotify.rs` signs in and asks Spotify's Web API
 - `src/core.rs` connects those to the window
+- `src/tray.rs` is the icon in the top bar
+- `src/backup.rs` opens Spotify's own app
+- `src/history.rs` counts what you play here, for Replay. It stays on your computer
 - `src/ui/` is the window
 
 ## Tests
@@ -55,4 +66,4 @@ Sound comes from Soloist, Spotify's own player, which Ghostly downloads, starts,
 
 The second line downloads the real player, plays a test tone to a silent output and asks LRCLIB for lyrics.
 
-GPL-3.0-or-later. The font is Inter, under the SIL Open Font License.
+GPL-3.0-or-later. The font is Inter, under the SIL Open Font License. The record and its arm come from Ghostly for Android, which adapted them from [ReChord](https://github.com/dabestakoh/ReChord) (GPLv3).

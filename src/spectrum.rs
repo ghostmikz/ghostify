@@ -8,8 +8,8 @@ use serde_json::Value;
 use std::{f32::consts::PI, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU32, Ordering}}, time::Duration};
 use tokio::{io::AsyncReadExt, process::Command};
 
-pub const BANDS: usize = 24;
-const SIZE: usize = 2048;
+pub const BANDS: usize = 72;
+const SIZE: usize = 4096;
 const RATE: f32 = 48_000.0;
 const LOW: f32 = 40.0;
 const HIGH: f32 = 16_000.0;
@@ -159,9 +159,14 @@ impl Analyzer {
         let bin = RATE / SIZE as f32;
         std::array::from_fn(|b| {
             let edge = |b: usize| LOW * (HIGH / LOW).powf(b as f32 / BANDS as f32);
-            let first = ((edge(b) / bin) as usize).max(1);
-            let last = ((edge(b + 1) / bin) as usize).clamp(first, SIZE / 2 - 1);
-            let peak = data[first..=last].iter().map(|c| c.norm_sqr() * norm).fold(0.0, f32::max);
+            let power = |i: usize| data[i.clamp(1, SIZE / 2 - 1)].norm_sqr() * norm;
+            // The lowest bands are narrower than what was measured, so they're read in between.
+            let between = |f: f32| {
+                let at = f / bin;
+                power(at as usize) * (1.0 - at.fract()) + power(at as usize + 1) * at.fract()
+            };
+            let (first, last) = ((edge(b) / bin).ceil() as usize, (edge(b + 1) / bin) as usize);
+            let peak = (first..=last).map(power).fold(between((edge(b) * edge(b + 1)).sqrt()), f32::max);
             let db = 10.0 * (peak + 1e-12).log10() + 6.0 * b as f32 / (BANDS - 1) as f32;
             let x = ((db + 55.0) / 55.0).clamp(0.0, 1.0);
             x * x.sqrt()

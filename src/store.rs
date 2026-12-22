@@ -83,18 +83,42 @@ impl Visualizer {
     }
 }
 
+/// How the big player shows the cover.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Look {
+    #[default]
+    Cover,
+    Vinyl,
+    Poster,
+}
+impl Look {
+    pub const ALL: [Self; 3] = [Self::Cover, Self::Vinyl, Self::Poster];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Cover => "Cover",
+            Self::Vinyl => "Vinyl",
+            Self::Poster => "Poster",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub client_id: String,
     pub volume: u8,
     pub visualizer: Visualizer,
+    /// How soft the visualizer is, 0 (sharp) to 24, as on the phone.
+    pub visualizer_blur: u8,
     /// Spotify's own quality number, 2 (normal) to 5 (lossless). None leaves it to Spotify.
     pub quality: Option<u8>,
     pub normalize: bool,
     /// Moves lyrics against the music, for Bluetooth speakers that lag.
     pub lyrics_offset_ms: i64,
     pub player_key_saved: bool,
+    pub look: Look,
+    /// Closing the window leaves the music and a tray icon.
+    pub tray: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -102,10 +126,13 @@ impl Default for Settings {
             client_id: String::new(),
             volume: 50,
             visualizer: Visualizer::Bars,
+            visualizer_blur: 4,
             quality: None,
             normalize: true,
             lyrics_offset_ms: 0,
             player_key_saved: false,
+            look: Look::Cover,
+            tray: true,
         }
     }
 }

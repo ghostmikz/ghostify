@@ -2,26 +2,42 @@
 mod kit;
 mod pages;
 mod player;
+mod record;
+mod soft;
 mod setup;
 pub mod theme;
 
-use crate::{art::{Cover, Covers}, core::{Account, Ask, Content, Handle, News}, lyrics::Lyrics, model::*, soloist::{Cmd, Event, Status}, spectrum::Analyzer, store::{Dirs, Settings, Visualizer}};
+use crate::{art::{Cover, Covers}, core::{Account, Ask, Content, Handle, News, Sleep}, lyrics::Lyrics, model::*, soloist::{Cmd, Event, Status}, spectrum::Analyzer, store::{Dirs, Look, Settings, Visualizer}};
 use eframe::egui::{self, Align2, Color32, CornerRadius, CursorIcon, Id, Key, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2};
 use kit::*;
-use std::{collections::HashMap, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant}};
+use std::{collections::{BTreeSet, HashMap}, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant}};
 use theme::*;
 
-const SIDEBAR: f32 = 228.0;
+const SIDEBAR: f32 = 236.0;
 const TOP: f32 = 52.0;
-const BAR: f32 = 78.0;
+const BAR: f32 = 96.0;
 const PANEL: f32 = 310.0;
 const MINI: Vec2 = Vec2::new(340.0, 452.0);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Side { None, Lyrics }
 
+/// A question in the middle of the window, with the text typed so far.
+enum Dialog {
+    New(Vec<String>),
+    Rename(Card),
+    Drop(Card),
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sort { Title, Artist, Album, Time }
+
 pub struct App {
     core: Option<Handle>,
+    /// The window's context. A new window, after the tray, brings a new one.
+    screen: Arc<Mutex<egui::Context>>,
+    folder: std::path::PathBuf,
+    quitting: bool,
+    raised: bool,
     settings: Settings,
     covers: Covers,
     icons: Icons,
@@ -61,8 +77,38 @@ pub struct App {
     open: bool,
     side: Side,
     queue_open: bool,
-    /// The row last clicked: which page, and which song.
-    picked: Option<(String, usize)>,
+    /// The chosen rows: which page, and which songs.
+    picked: (String, BTreeSet<usize>),
+    /// Where a Shift-click counts from.
+    pivot: usize,
+    sort: Option<(Sort, bool)>,
+    /// Songs just taken off a page that's being drawn.
+    gone: Option<(String, Vec<String>)>,
+    /// Songs queued by hand, which play before the rest of the list.
+    own: Vec<Track>,
+    lifted: Option<usize>,
+    devices: Option<Vec<Device>>,
+    route: Option<Device>,
+    sleep: Option<Sleep>,
+    dialog: Option<(Dialog, String)>,
+    /// How far the record has turned, how fast it goes, and where the needle is.
+    turned: f32,
+    speed: f32,
+    arm: f32,
+    spun: Instant,
+    /// The needle is in the listener's hand.
+    needle: bool,
+    /// The big player folds into the mini window's shape, not the bar.
+    to_mini: bool,
+    /// The mini window opens when the fold gets there.
+    mini_soon: bool,
+    /// How much of the mini window is in view, and whether it's on its way out.
+    mini_shown: f32,
+    mini_leaving: Option<Instant>,
+    mini_frame_at: Instant,
+    turned_page: (String, Instant),
+    /// Holds the fold still, to look at it in a screenshot.
+    morph: Option<f32>,
     unmuted: Option<u8>,
     mini: bool,
     /// Tells other threads that the mini window needs waking too.
@@ -79,10 +125,12 @@ pub struct App {
 impl App {
     pub fn new(ctx: &egui::Context, dirs: Dirs, settings: Settings, live: bool) -> anyhow::Result<Self> {
         theme::install(ctx);
-        let wake = ctx.clone();
+        let screen = Arc::new(Mutex::new(ctx.clone()));
+        let wake = screen.clone();
         let mini_up = Arc::new(AtomicBool::new(false));
         let up = mini_up.clone();
         let core = live.then(|| Handle::start(dirs.clone(), settings.clone(), move || {
+            let wake = wake.lock().unwrap_or_else(|e| e.into_inner()).clone();
             wake.request_repaint_of(ViewportId::ROOT);
             if up.load(Ordering::Relaxed) { wake.request_repaint_of(mini_id()); }
         })).transpose()?;
@@ -90,7 +138,8 @@ impl App {
         let track: Option<Track> = serde_json::from_value(last["track"].clone()).ok().flatten();
         let mut app = Self {
             core,
-            covers: Covers::new(dirs.cache.join("covers"), ctx.clone()),
+            screen, quitting: false, raised: false,
+            covers: Covers::new(dirs.cache.join("covers"), ctx.clone()), folder: dirs.cache.join("covers"),
             icons: Icons::default(), analyzer: Analyzer::default(),
             account: None, signed_out: false, signing_in: false, problem: None,
             client_id: settings.client_id.clone(), key: String::new(), key_sent: false, changing_key: false, setup_hidden: false,
@@ -98,12 +147,51 @@ impl App {
             now: Playback { track, volume: settings.volume, position_ms: last["position_ms"].as_u64().unwrap_or(0), context: last["context"].as_str().unwrap_or_default().into(), ..Default::default() },
             anchor: Instant::now(), seeking: None, volume_hold: None, queue: vec![], liked: HashMap::new(), lyrics: None, lyrics_touched: None,
             playlists: vec![], pages: HashMap::new(), trail: vec![], ahead: vec![], query: String::new(), typed: None, focus_search: false, filter: String::new(),
-            open: false, side: Side::Lyrics, queue_open: false, picked: None, unmuted: None, mini: false, mini_up: mini_up.clone(), full: false,
+            open: false, side: Side::Lyrics, queue_open: false, picked: Default::default(), pivot: 0, sort: None, gone: None, own: vec![], lifted: None, devices: None, route: None, sleep: None, dialog: None, turned: 0.0, speed: 0.0, arm: -0.35, spun: Instant::now(), needle: false, to_mini: false, mini_soon: false, mini_shown: 0.0, mini_leaving: None, mini_frame_at: Instant::now(), turned_page: (String::new(), Instant::now()), morph: None, unmuted: None, mini: false, mini_up: mini_up.clone(), full: false,
             backdrop: None, backdrop_before: None, backdrop_at: Instant::now(), toasts: vec![], last_frame: Instant::now(), demo_mode: false,
             settings,
         };
         app.go("home");
         Ok(app)
+    }
+    /// Settles into a new window. Nothing drawn for the last one can be used here.
+    pub fn move_in(&mut self, ctx: &egui::Context) {
+        // For testing the way to the tray and back.
+        #[cfg(debug_assertions)]
+        if std::env::var_os("GHOSTLY_TEST_CLOSE").is_some() {
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(4));
+                ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
+                ctx.request_repaint_of(ViewportId::ROOT);
+            });
+        }
+        let same = *self.screen.lock().unwrap_or_else(|e| e.into_inner()) == *ctx;
+        if same { return; }
+        *self.screen.lock().unwrap_or_else(|e| e.into_inner()) = ctx.clone();
+        theme::install(ctx);
+        self.covers = Covers::new(self.folder.clone(), ctx.clone());
+        self.icons = Icons::default();
+        self.backdrop = None;
+        self.backdrop_before = None;
+        self.full = false;
+        self.raised = false;
+        self.need_lyrics();
+    }
+    /// Whether closing the window should leave the music playing.
+    fn stays(&self) -> bool {
+        self.settings.tray && self.core.as_ref().is_some_and(|c| c.tray.up.load(Ordering::Relaxed))
+    }
+    pub fn stop(&mut self) {
+        if let Some(mut core) = self.core.take() {
+            core.send(Ask::Settings(self.settings.clone()));
+            core.stop();
+        }
+    }
+    fn quit(&mut self, ctx: &egui::Context) {
+        self.quitting = true;
+        ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
+        ctx.request_repaint_of(ViewportId::ROOT);
     }
     fn ask(&self, ask: Ask) {
         if let Some(core) = &self.core { core.send(ask); }
@@ -112,6 +200,7 @@ impl App {
         self.ask(Ask::Player(cmd));
     }
     fn save(&self) {
+        if let Some(core) = &self.core && core.tray.wanted.swap(self.settings.tray, Ordering::Relaxed) != self.settings.tray { core.tray.changed.notify_one(); }
         self.ask(Ask::Settings(self.settings.clone()));
     }
     pub fn toast(&mut self, text: impl Into<String>) {
@@ -132,8 +221,7 @@ impl App {
             self.trail.push(key.to_owned());
             if self.trail.len() > 60 { self.trail.remove(0); }
             self.ahead.clear();
-            self.filter.clear();
-            self.picked = None;
+            self.leave();
         }
         self.refresh(key);
     }
@@ -153,7 +241,7 @@ impl App {
         if self.open { self.open = false; }
         else if self.trail.len() > 1 {
             self.ahead.extend(self.trail.pop());
-            self.filter.clear();
+            self.leave();
             let key = self.page().to_owned();
             if !self.pages.contains_key(&key) { self.refresh(&key); }
         }
@@ -162,8 +250,13 @@ impl App {
         if let Some(key) = self.ahead.pop() {
             if !self.pages.contains_key(&key) { self.refresh(&key); }
             self.trail.push(key);
-            self.filter.clear();
+            self.leave();
         }
+    }
+    fn leave(&mut self) {
+        self.filter.clear();
+        self.sort = None;
+        self.picked = Default::default();
     }
 
     // ---- playing ----
@@ -218,6 +311,44 @@ impl App {
             self.show_now(track);
         }
     }
+    /// Plays songs in just this order, as when a list is sorted.
+    fn play_these(&mut self, tracks: Vec<Track>) {
+        let Some(first) = tracks.first().cloned() else { return };
+        self.ask(Ask::Play { context: String::new(), from: Some(first.uri.clone()), shuffle: false, around: tracks.into_iter().take(500).map(|t| t.uri).collect() });
+        self.show_now(first);
+    }
+    fn enqueue(&mut self, tracks: Vec<Track>, first: bool) {
+        let many = tracks.len();
+        self.ask(Ask::Queue { tracks, first });
+        self.toast(match (many, first) {
+            (1, true) => "Plays next".into(),
+            (1, false) => "Added to the queue".into(),
+            (n, true) => format!("{n} songs play next"),
+            (n, false) => format!("{n} songs added to the queue"),
+        });
+    }
+    fn set_sleep(&mut self, sleep: Option<Sleep>) {
+        self.sleep = sleep;
+        self.ask(Ask::Sleep(sleep));
+        self.toast(match sleep {
+            None => "Sleep timer off".into(),
+            Some(Sleep::EndOfSong) => "Music stops after this song".into(),
+            Some(Sleep::At(_)) => format!("Music stops in {}", self.sleep_left()),
+        });
+    }
+    fn sleep_left(&self) -> String {
+        match self.sleep {
+            Some(Sleep::At(at)) => {
+                let left = at.saturating_duration_since(Instant::now()).as_secs();
+                if left >= 60 { format!("{} min", left.div_ceil(60)) } else { format!("{left} s") }
+            }
+            Some(Sleep::EndOfSong) => "After this song".into(),
+            None => String::new(),
+        }
+    }
+    fn mine(&self, playlist: &Card) -> bool {
+        self.account.as_ref().is_some_and(|a| a.name == playlist.subtitle)
+    }
     fn show_now(&mut self, track: Track) {
         self.now.track = Some(track);
         self.now.position_ms = 0;
@@ -241,8 +372,11 @@ impl App {
     }
     fn like(&mut self, uri: &str) {
         let on = !self.liked.get(uri).copied().unwrap_or(false);
-        self.liked.insert(uri.to_owned(), on);
-        self.ask(Ask::Like(uri.to_owned(), on));
+        self.like_all(vec![uri.to_owned()], on);
+    }
+    fn like_all(&mut self, uris: Vec<String>, on: bool) {
+        self.liked.extend(uris.iter().map(|u| (u.clone(), on)));
+        self.ask(Ask::Like(uris, on));
         self.toast(if on { "Added to Liked Songs" } else { "Removed from Liked Songs" });
     }
 
@@ -287,7 +421,18 @@ impl App {
                 News::Lyrics(uri, result) => if self.lyrics.as_ref().is_some_and(|(u, _)| *u == uri) { self.lyrics = Some((uri, Some(result))); },
                 News::Toast(text) => self.toast(text),
                 News::DidntPlay => { self.hold(); self.now.playing = false; }
+                News::Queue(own) => { self.own = own; self.lifted = None; }
+                News::Slept => self.sleep = None,
+                News::Devices(devices) => self.devices = Some(devices),
+                News::Route(route) => {
+                    let place = route.as_ref().map_or("this computer".to_owned(), |d| d.name.clone());
+                    if self.route != route { self.toast(format!("Playing on {place}")); }
+                    self.route = route;
+                }
+                News::Quit => self.quit(ctx),
+                News::TrayLost => if self.settings.tray { self.raised = true; },
                 News::Raise => {
+                    self.raised = true;
                     ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus);
                 }
@@ -299,7 +444,7 @@ impl App {
                             self.save();
                         }
                         if status == Status::Ready { self.setup_hidden = false; }
-                        if matches!(status, Status::Restarting | Status::Failed(_)) { self.hold(); self.now.playing = false; }
+                        if matches!(status, Status::Restarting | Status::Failed(_)) && self.route.is_none() { self.hold(); self.now.playing = false; }
                         self.status = status;
                     }
                     Event::KeySaved => {
@@ -313,7 +458,7 @@ impl App {
                     Event::Queue(queue) => self.queue = queue,
                     Event::Problem(text) => {
                         self.key_sent = false;
-                        if self.status != Status::Ready { self.hold(); self.now.playing = false; }
+                        if self.status != Status::Ready && self.route.is_none() { self.hold(); self.now.playing = false; }
                         self.toast(text);
                     }
                     Event::Pid(_) => {}
@@ -346,11 +491,12 @@ impl App {
         let (ctrl, alt, pressed) = ctx.input(|i| (i.modifiers.command, i.modifiers.alt, [Key::F, Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown, Key::L, Key::M, Key::Q, Key::U].map(|k| i.key_pressed(k))));
         let [f, left, right, up, down, l, m, q, u] = pressed;
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            if self.full { self.set_full(ctx, false); } else if self.open { self.open = false; }
+            if self.dialog.is_some() { self.dialog = None; } else if self.full { self.set_full(ctx, false); } else if !self.picked.1.is_empty() && !self.open { self.picked.1.clear(); } else if self.open { self.open = false; }
         }
         if ctx.input(|i| i.key_pressed(Key::F11)) { self.set_full(ctx, !self.full); }
         if ctrl && f { self.open = false; self.focus_search = true; }
-        if ctrl && q { ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close); }
+        if ctrl && q { self.quit(ctx); }
+        if self.dialog.is_some() { return; }
         if typing { return; }
         if ctx.input(|i| i.key_pressed(Key::Space)) { self.play_pause(); }
         if ctrl && right { self.cmd(Cmd::Next); }
@@ -359,7 +505,7 @@ impl App {
         if ctrl && down { self.set_volume(self.now.volume.saturating_sub(5), true); }
         if ctrl && l { self.show_lyrics(); }
         if ctrl && u { self.queue_open = !self.queue_open; }
-        if ctrl && m { self.set_mini(ctx, !self.mini); }
+        if ctrl && m { self.set_mini(ctx, !self.mini || self.mini_leaving.is_some()); }
         if alt && left { self.back(); }
         if alt && right { self.forward(); }
     }
@@ -374,10 +520,46 @@ impl App {
     }
     /// The mini player is a window of its own; the big one stays as it is.
     fn set_mini(&mut self, ctx: &egui::Context, on: bool) {
-        self.mini = on;
-        self.mini_up.store(on, Ordering::Relaxed);
-        if !on { ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden); }
+        if !on {
+            // It shrinks away first, and `end_mini` closes it.
+            if self.mini && self.mini_leaving.is_none() { self.mini_leaving = Some(Instant::now()); }
+            ctx.request_repaint_of(mini_id());
+            ctx.request_repaint_after_for(Duration::from_millis(400), ViewportId::ROOT);
+            return;
+        }
+        self.mini_leaving = None;
+        if self.open {
+            // From the big player: fold it up first, into the shape of the mini one.
+            self.open = false;
+            self.to_mini = true;
+            self.mini_soon = true;
+        } else if !self.mini { self.start_mini(ctx); }
         ctx.request_repaint_of(ViewportId::ROOT);
+    }
+    fn start_mini(&mut self, ctx: &egui::Context) {
+        self.mini_soon = false;
+        if self.mini { return; }
+        self.mini = true;
+        self.mini_shown = 0.0;
+        self.mini_frame_at = Instant::now();
+        self.mini_up.store(true, Ordering::Relaxed);
+        ctx.request_repaint_of(ViewportId::ROOT);
+        self.need_lyrics();
+    }
+    fn end_mini(&mut self, ctx: &egui::Context) {
+        self.mini = false;
+        self.mini_leaving = None;
+        self.mini_up.store(false, Ordering::Relaxed);
+        ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
+        ctx.request_repaint_of(ViewportId::ROOT);
+    }
+    /// From the mini window back to the big player.
+    fn unfold(&mut self, ctx: &egui::Context) {
+        self.set_mini(ctx, false);
+        self.to_mini = true;
+        self.open = true;
+        ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus);
         self.need_lyrics();
     }
     fn round(&self, ctx: &egui::Context) -> u8 {
@@ -427,64 +609,113 @@ impl App {
     }
 
     fn sidebar(&mut self, ui: &mut Ui, area: Rect) {
-        let round = self.round(ui.ctx());
-        ui.painter().rect_filled(area, CornerRadius { nw: round, ..CornerRadius::ZERO }, SURFACE);
+        const LIST: f32 = 52.0;
         let x = area.left();
-        self.icons.paint(ui.painter(), Icon::Ghost, pos2(x + 28.0, area.top() + 26.0), 22.0, TEXT);
-        line(ui, pos2(x + 47.0, area.top() + 26.0), Align2::LEFT_CENTER, 150.0, "Ghostly", bold(15.0), TEXT);
-        let mut y = area.top() + TOP + 4.0;
+        self.icons.paint(ui.painter(), Icon::Ghost, pos2(x + 30.0, area.top() + 28.0), 26.0, TEXT);
+        line(ui, pos2(x + 52.0, area.top() + 28.0), Align2::LEFT_CENTER, 150.0, "Ghostly", heavy(19.0), TEXT);
+        let mut y = area.top() + TOP + 8.0;
         let page = self.page().to_owned();
-        for (icon, name, key) in [(Icon::Home, "Home", "home"), (Icon::Library, "Library", "library"), (Icon::Settings, "Settings", "settings")] {
-            let here = page == key;
-            let rect = Rect::from_min_size(pos2(x + 10.0, y), vec2(area.width() - 20.0, 32.0));
+        for (icon, name, key) in [(Icon::Home, "Home", "home"), (Icon::Library, "Library", "library"), (Icon::Replay, "Replay", "replay:short_term"), (Icon::Settings, "Settings", "settings")] {
+            let here = page == key || name == "Replay" && page.starts_with("replay:");
+            let rect = Rect::from_min_size(pos2(x + 10.0, y), vec2(area.width() - 18.0, 38.0));
             let response = ui.interact(rect, Id::unique(("nav", key)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, here, name));
             let t = ui.ctx().animate_bool_with_time(response.id, here, 0.15);
-            if here || response.hovered() { ui.painter().rect_filled(rect, 7.0, white(0.05 + 0.06 * t)); }
-            let color = if here { TEXT } else { SECOND };
-            self.icons.paint(ui.painter(), icon, pos2(x + 28.0, rect.center().y), 16.0, color);
-            line(ui, pos2(x + 47.0, rect.center().y), Align2::LEFT_CENTER, 140.0, name, medium(13.5), if here { TEXT } else { Color32::from_gray(200) });
+            if here || response.hovered() { ui.painter().rect_filled(rect, 19.0, white(0.06 + 0.09 * t)); }
+            let color = if here { TEXT } else { Color32::from_gray(180) };
+            self.icons.paint(ui.painter(), icon, pos2(x + 31.0, rect.center().y), 18.0, color);
+            line(ui, pos2(x + 53.0, rect.center().y), Align2::LEFT_CENTER, 140.0, name, semibold(14.5), color);
             if response.clicked() { self.go(key); }
-            y += 34.0;
+            y += 40.0;
         }
-        y += 12.0;
-        line(ui, pos2(x + 20.0, y), Align2::LEFT_TOP, 160.0, "Playlists", semibold(12.0), SECOND);
-        y += 22.0;
-        let list = Rect::from_min_max(pos2(x, y), area.max - vec2(0.0, 8.0));
+        y += 14.0;
+        line(ui, pos2(x + 22.0, y + 9.0), Align2::LEFT_CENTER, 160.0, "Playlists", bold(15.0), TEXT);
+        if self.icon_button(ui, "new-playlist", Icon::Plus, pos2(area.right() - 26.0, y + 9.0), 15.0, SECOND, "New playlist").clicked() { self.dialog = Some((Dialog::New(vec![]), String::new())); }
+        y += 30.0;
+        let list = Rect::from_min_max(pos2(x, y), area.max);
         ui.scope_builder(egui::UiBuilder::new().max_rect(list).id_salt("playlists"), |ui| {
+            ui.set_clip_rect(list);
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 let liked = Card { uri: "liked".into(), name: "Liked Songs".into(), subtitle: self.pages.get("liked").map(|p| format!("{} songs", p.card.count)).unwrap_or_default(), ..Default::default() };
                 let rows = self.playlists.len() + 1;
-                let (all, _) = ui.allocate_exact_size(vec2(area.width(), rows as f32 * 42.0), Sense::hover());
+                let (all, _) = ui.allocate_exact_size(vec2(area.width(), rows as f32 * LIST), Sense::hover());
                 let clip = ui.clip_rect();
-                let first = ((clip.top() - all.top()) / 42.0).max(0.0) as usize;
-                let last = (((clip.bottom() - all.top()) / 42.0).max(0.0) as usize + 1).min(rows);
+                let first = ((clip.top() - all.top()) / LIST).max(0.0) as usize;
+                let last = (((clip.bottom() - all.top()) / LIST).max(0.0) as usize + 1).min(rows);
                 for i in first..last {
                     let card = if i == 0 { liked.clone() } else { self.playlists[i - 1].clone() };
-                    let rect = Rect::from_min_size(pos2(all.left() + 10.0, all.top() + i as f32 * 42.0), vec2(area.width() - 20.0, 40.0));
+                    let rect = Rect::from_min_size(pos2(all.left() + 10.0, all.top() + i as f32 * LIST), vec2(area.width() - 18.0, LIST - 2.0));
                     let response = ui.interact(rect, Id::unique(("list", i)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
                     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &card.name));
                     let here = page == card.uri;
-                    if here || response.hovered() { ui.painter().rect_filled(rect, 7.0, white(if here { 0.12 } else { 0.05 })); }
-                    let art = Rect::from_min_size(rect.min + vec2(6.0, 4.0), Vec2::splat(32.0));
+                    if here || response.hovered() { ui.painter().rect_filled(rect, 12.0, white(if here { 0.13 } else { 0.06 })); }
+                    let art = Rect::from_min_size(rect.min + vec2(6.0, 5.0), Vec2::splat(40.0));
                     if i == 0 {
-                        ui.painter().rect_filled(art, 5.0, ACCENT);
-                        self.icons.paint(ui.painter(), Icon::StarFilled, art.center(), 16.0, TEXT);
-                    } else { self.cover(ui, art, &card.art.small, 5.0); }
+                        ui.painter().rect_filled(art, 9.0, ACCENT);
+                        self.icons.paint(ui.painter(), Icon::StarFilled, art.center(), 20.0, TEXT);
+                    } else { self.cover(ui, art, &card.art.small, 9.0); }
                     let playing = self.now.context == card.uri || i == 0 && self.now.context.ends_with(":collection");
                     let width = rect.right() - art.right() - 20.0;
                     let two = !card.subtitle.is_empty();
-                    line(ui, pos2(art.right() + 11.0, rect.center().y - if two { 7.0 } else { 0.0 }), Align2::LEFT_CENTER, width, &card.name, regular(13.0), if playing { ACCENT } else { TEXT });
-                    if two { line(ui, pos2(art.right() + 11.0, rect.center().y + 8.0), Align2::LEFT_CENTER, width, &card.subtitle, regular(11.5), SECOND); }
+                    line(ui, pos2(art.right() + 11.0, rect.center().y - if two { 8.0 } else { 0.0 }), Align2::LEFT_CENTER, width, &card.name, medium(14.0), if playing { ACCENT } else { TEXT });
+                    if two { line(ui, pos2(art.right() + 11.0, rect.center().y + 9.5), Align2::LEFT_CENTER, width, &card.subtitle, regular(12.0), SECOND); }
                     if response.clicked() { self.go(&card.uri); }
                     if response.double_clicked() { self.play_all(&card.uri, false); }
                     response.context_menu(|ui| {
+                        ui.set_min_width(150.0);
                         if ui.button("Play").clicked() { self.play_all(&card.uri, false); ui.close(); }
                         if ui.button("Shuffle").clicked() { self.play_all(&card.uri, true); ui.close(); }
+                        if i > 0 { self.playlist_menu(ui, &card); }
                     });
                 }
             });
         });
+    }
+    fn playlist_menu(&mut self, ui: &mut Ui, card: &Card) {
+        let mine = self.mine(card);
+        if mine && ui.button("Rename").clicked() { self.dialog = Some((Dialog::Rename(card.clone()), card.name.clone())); ui.close(); }
+        if ui.button(if mine { "Delete" } else { "Remove from library" }).clicked() { self.dialog = Some((Dialog::Drop(card.clone()), String::new())); ui.close(); }
+    }
+    fn show_dialog(&mut self, ctx: &egui::Context) {
+        let Some((dialog, mut text)) = self.dialog.take() else { return };
+        let (title, button) = match &dialog {
+            Dialog::New(_) => ("New playlist".to_owned(), "Create"),
+            Dialog::Rename(_) => ("Rename playlist".to_owned(), "Save"),
+            Dialog::Drop(card) => if self.mine(card) { (format!("Delete {}?", card.name), "Delete") } else { (format!("Remove {}?", card.name), "Remove") },
+        };
+        let mut open = true;
+        let modal = egui::Modal::new(Id::unique("dialog")).frame(egui::Frame::new().fill(CARD).corner_radius(20).stroke(Stroke::new(1.0, BORDER))).show(ctx, |ui| {
+            let typed = !matches!(dialog, Dialog::Drop(_));
+            let (card, _) = ui.allocate_exact_size(vec2(400.0, 176.0), Sense::hover());
+            line(ui, card.min + vec2(24.0, 36.0), Align2::LEFT_CENTER, 352.0, &title, bold(19.0), TEXT);
+            let mut done = false;
+            if typed {
+                let field = self.field(ui, Rect::from_min_size(card.min + vec2(24.0, 62.0), vec2(352.0, 44.0)), &mut text, "Name", false);
+                done = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                if !done { field.request_focus(); }
+            } else {
+                let mine = matches!(&dialog, Dialog::Drop(card) if self.mine(card));
+                let galley = ui.painter().layout(if mine { "Spotify keeps deleted playlists for 90 days. You can bring one back on spotify.com under Recover playlists." } else { "It leaves your library. You can add it again in Spotify." }.into(), regular(13.5), Color32::from_gray(190), 352.0);
+                ui.painter().galley(card.min + vec2(24.0, 60.0), galley, TEXT);
+            }
+            let y = card.bottom() - 60.0;
+            if self.pill(ui, "cancel", Rect::from_min_size(pos2(card.left() + 24.0, y), vec2(170.0, 40.0)), None, "Cancel", false).clicked() { open = false; }
+            done |= self.pill(ui, "confirm", Rect::from_min_size(pos2(card.right() - 194.0, y), vec2(170.0, 40.0)), None, button, true).clicked();
+            let name = text.trim().to_owned();
+            if done && (!typed || !name.is_empty()) {
+                open = false;
+                match &dialog {
+                    Dialog::New(uris) => self.ask(Ask::NewPlaylist { name, uris: uris.clone() }),
+                    Dialog::Rename(card) => self.ask(Ask::RenamePlaylist { uri: card.uri.clone(), name }),
+                    Dialog::Drop(card) => {
+                        self.playlists.retain(|p| p.uri != card.uri);
+                        if self.page() == card.uri { self.go("home"); }
+                        self.ask(Ask::DropPlaylist(card.uri.clone()));
+                    }
+                }
+            }
+        });
+        if open && !modal.should_close() { self.dialog = Some((dialog, text)); }
     }
 
     fn toasts(&mut self, ui: &Ui, window: Rect) {
@@ -496,7 +727,7 @@ impl App {
             let t = ease(age / 0.2) * (1.0 - ease((age - 3.1) / 0.3));
             let galley = painter.layout(text.clone(), medium(13.5), white(t), window.width() - 80.0);
             let rect = Rect::from_center_size(pos2(window.center().x, y - galley.size().y / 2.0 + (1.0 - t) * 8.0), galley.size() + vec2(28.0, 18.0));
-            painter.rect(rect, 9.0, fade(CARD_HIGH, t), Stroke::new(1.0, white(0.08 * t)), StrokeKind::Inside);
+            painter.rect(rect, rect.height() / 2.0, fade(CARD_HIGH, t), Stroke::new(1.0, white(0.08 * t)), StrokeKind::Inside);
             painter.galley(rect.min + vec2(14.0, 9.0), galley, TEXT);
             y -= rect.height() + 8.0;
         }
@@ -511,6 +742,8 @@ impl App {
         self.last_frame = Instant::now();
         let on = self.settings.visualizer != Visualizer::Off;
         if let Some(core) = &self.core { core.tap.wanted.store((self.open || self.mini) && on && self.now.playing, Ordering::Relaxed); }
+        // A mini window nobody can see isn't redrawn, so it can't finish leaving by itself.
+        if self.mini_leaving.is_some_and(|at| at.elapsed() > Duration::from_millis(350)) { self.end_mini(ctx); }
         let playing = self.now.playing;
         if showing && on && let Some(core) = &self.core {
             let moving = self.analyzer.step(&core.tap, playing, dt);
@@ -521,6 +754,11 @@ impl App {
     }
     fn frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        // The mini window belongs to this one, so with it open "close" tucks this one away.
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.mini && self.stays() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+        }
         self.keys(&ctx);
         self.animate(&ctx, self.open);
         let window = ui.max_rect();
@@ -534,7 +772,8 @@ impl App {
             let above = Rect::from_min_max(window.min, window.max - vec2(0.0, BAR));
             let panel = ctx.animate_bool_with_time_and_easing(Id::unique("panel"), self.queue_open, 0.18, ease) * PANEL;
             let view = Rect::from_min_max(above.min, above.max - vec2(panel, 0.0));
-            let t = ctx.animate_bool_with_time_and_easing(Id::unique("open"), self.open, 0.2, ease);
+            let t = ctx.animate_bool_with_time_and_easing(Id::unique("open"), self.open, 0.42, glide);
+            let t = self.morph.unwrap_or(t);
             if t < 1.0 {
                 self.title_bar(ui, window, true);
                 self.sidebar(ui, Rect::from_min_size(window.min, vec2(SIDEBAR, above.height())));
@@ -542,20 +781,25 @@ impl App {
                 self.show_page(ui, content);
                 self.player_setup(ui, content);
             }
-            if panel > 0.0 { self.queue_panel(ui, Rect::from_min_max(pos2(above.right() - panel, above.top()), above.max)); }
-            if t < 1.0 { self.window_buttons(ui, window); }
-            self.player_bar(ui, Rect::from_min_max(pos2(window.left(), above.bottom()), window.max));
+            // The queue grows down over the bar as the big player opens.
+            if t < 1.0 { self.player_bar(ui, Rect::from_min_max(pos2(window.left(), above.bottom()), window.max)); }
+            if panel > 0.0 { self.queue_panel(ui, Rect::from_min_max(pos2(above.right() - panel, above.top()), pos2(window.right(), egui::lerp(above.bottom()..=window.bottom(), t)))); }
+            if t < 1.0 || panel > 0.0 { self.window_buttons(ui, window); }
+            if self.mini_soon && t < 0.1 { self.start_mini(&ctx); }
+            if t == 0.0 && !self.open && !self.mini_soon { self.to_mini = false; }
             if t > 0.0 {
+                let view = Rect::from_min_max(window.min, window.max - vec2(panel, 0.0));
+                let from = if self.to_mini { Rect::from_center_size(view.center(), MINI) } else { player::bar_of(Rect::from_min_max(pos2(window.left(), above.bottom()), window.max)) };
                 egui::Area::new(Id::unique("player")).order(egui::Order::Middle).fixed_pos(view.min).constrain(false).movable(false).show(&ctx, |ui| {
-                    ui.set_clip_rect(above);
-                    ui.set_opacity(t);
+                    ui.set_clip_rect(view);
                     ui.allocate_rect(view, Sense::click_and_drag());
                     self.title_bar(ui, view, true);
-                    self.now_playing(ui, view);
-                    self.window_buttons(ui, above);
+                    self.now_playing(ui, view, from, t);
+                    if panel == 0.0 { self.window_buttons(ui, window); }
                 });
             }
         }
+        self.show_dialog(&ctx);
         if round > 0 { ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("frame"))).rect_stroke(window, round, Stroke::new(1.0, white(0.09)), StrokeKind::Inside); }
         self.toasts(ui, window);
         self.edges(ui, window);
@@ -564,15 +808,22 @@ impl App {
         let ctx = ui.ctx().clone();
         if ctx.input(|i| i.viewport().close_requested()) {
             self.set_mini(&ctx, false);
-            return;
         }
         self.hear(&ctx);
         self.covers.update(&ctx);
         self.keys(&ctx);
         self.animate(&ctx, true);
         let window = ui.max_rect();
+        let dt = self.mini_frame_at.elapsed().as_secs_f32().min(0.05);
+        self.mini_frame_at = Instant::now();
+        let leaving = self.mini_leaving.is_some();
+        self.mini_shown = (self.mini_shown + if leaving { -dt / 0.18 } else { dt / 0.26 }).clamp(0.0, 1.0);
+        if self.mini_shown > 0.0 && self.mini_shown < 1.0 { ctx.request_repaint(); }
+        if leaving && self.mini_shown == 0.0 { return self.end_mini(&ctx); }
         self.title_bar(ui, window, false);
-        self.mini_player(ui, window);
+        let t = ease(self.mini_shown);
+        ui.set_opacity(t);
+        self.mini_player(ui, Rect::from_center_size(window.center(), window.size() * egui::lerp(0.88..=1.0, t)));
         self.edges(ui, window);
     }
 }
@@ -608,12 +859,25 @@ impl eframe::App for Windows {
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         [0.0; 4]
     }
-    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
-        let mut app = self.app();
-        if let Some(mut core) = app.core.take() {
-            core.send(Ask::Settings(app.settings.clone()));
-            core.stop();
-        }
+}
+/// Waits in the tray after the window closed. True means: open it again.
+pub fn rest(app: &Arc<Mutex<App>>) -> bool {
+    let lock = || app.lock().unwrap_or_else(|e| e.into_inner());
+    {
+        let mut app = lock();
+        app.raised = false;
+        app.mini = false;
+        app.mini_up.store(false, Ordering::Relaxed);
+        if app.quitting || !app.stays() { return false; }
+        if let Some(core) = &app.core { core.tap.wanted.store(false, Ordering::Relaxed); }
+    }
+    loop {
+        std::thread::sleep(Duration::from_millis(200));
+        let mut app = lock();
+        // A context of its own: the old window's is gone.
+        app.hear(&egui::Context::default());
+        if app.quitting { return false; }
+        if std::mem::take(&mut app.raised) { return true; }
     }
 }
 
@@ -636,16 +900,51 @@ impl App {
         self.lyrics_touched = None;
         self.status = Status::Ready;
         self.open = false;
+        self.queue_open = false;
+        self.dialog = None;
+        self.morph = None;
+        self.arm = 0.12;
+        self.signed_out = false;
+        self.setup_hidden = false;
+        self.query.clear();
+        self.account.get_or_insert(Account { id: "g".into(), name: "ghostmikz".into(), premium: true });
+        self.settings.visualizer = Visualizer::Bars;
+        self.settings.look = Look::Cover;
         for (key, content) in pages { self.go(&key); self.pages.insert(key, content); }
         match scene {
-            "search" => { self.trail.push("search".into()); self.query = "rain".into(); self.picked = Some(("search:rain".into(), 3)); }
+            "search" => { self.trail.push("search".into()); self.query = "rain".into(); self.picked = ("search:rain".into(), [3].into()); }
             "settings" => self.go("settings"),
             "player" => { self.open = true; self.side = Side::None; }
             "lyrics" => { self.open = true; self.side = Side::Lyrics; }
-            "queue" => { self.go("spotify:playlist:0"); self.queue_open = true; }
+            "queue" => { self.go("spotify:playlist:0"); self.queue_open = true; self.own = tracks[4..7].to_vec(); }
             "lyricsqueue" => { self.open = true; self.side = Side::Lyrics; self.queue_open = true; }
+            "vinyl" | "vinylwords" | "poster" | "posterwords" => {
+                self.open = true;
+                self.settings.look = if scene.starts_with("vinyl") { Look::Vinyl } else { Look::Poster };
+                self.side = if scene.ends_with("words") { Side::Lyrics } else { Side::None };
+            }
+            "select" => { self.go("spotify:playlist:0"); self.picked = ("spotify:playlist:0".into(), [1, 2, 4].into()); self.sort = Some((Sort::Title, true)); }
+            "dialog" => { self.go("home"); self.dialog = Some((Dialog::New(vec![]), "Winter nights".into())); }
+            "failed" => { self.go("home"); self.status = Status::Failed("The player keeps stopping.".into()); }
+            s if s.starts_with("morph") => {
+                // Halfway through the way between the bar or the mini window and the big player.
+                self.settings.look = if s.contains("vinyl") { Look::Vinyl } else { Look::Cover };
+                self.side = Side::None;
+                self.to_mini = s.contains("mini");
+                self.morph = Some(s.chars().last().and_then(|c| c.to_digit(10)).unwrap_or(5) as f32 / 10.0);
+            }
+            s if s.starts_with("soft") => {
+                self.open = true;
+                self.side = Side::None;
+                self.settings.look = Look::Cover;
+                self.settings.visualizer = if s.contains("wave") { Visualizer::Wave } else { Visualizer::Bars };
+                self.settings.visualizer_blur = s.trim_start_matches(|c: char| !c.is_ascii_digit()).parse().unwrap_or(4);
+            }
             "wave" | "glow" => { self.open = true; self.side = Side::None; self.settings.visualizer = if scene == "wave" { Visualizer::Wave } else { Visualizer::Glow }; }
-            "mini" | "hidden" => { self.settings.visualizer = Visualizer::Bars; self.set_mini(ctx, true); }
+            "mini" | "hidden" | "minivinyl" | "miniposter" => {
+                self.settings.look = match scene { "minivinyl" => Look::Vinyl, "miniposter" => Look::Poster, _ => Look::Cover };
+                if !self.mini { self.start_mini(ctx); }
+            }
             "setup" => { self.go("home"); self.status = Status::NeedsKey; }
             "signin" => { self.signed_out = true; self.account = None; }
             _ => {}

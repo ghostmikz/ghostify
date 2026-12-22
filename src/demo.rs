@@ -40,20 +40,21 @@ struct Demo {
     done: Arc<AtomicUsize>,
     scenes: Vec<String>,
 }
-const SCENES: [&str; 14] = ["home", "playlist", "library", "search", "settings", "player", "lyrics", "queue", "lyricsqueue", "wave", "glow", "mini", "setup", "signin"];
+const SCENES: [&str; 22] = ["home", "playlist", "library", "search", "settings", "player", "lyrics", "queue", "lyricsqueue", "wave", "glow", "mini", "setup", "signin", "vinyl", "vinylwords", "poster", "posterwords", "select", "dialog", "failed", "replay"];
 
 impl Demo {
     fn set(&mut self, ctx: &egui::Context) {
         let Pretend { tracks, cards } = &self.pretend;
-        let page = |card: Card, tracks: &[Track], shelves: Vec<(&str, Vec<Card>)>| Content { card, tracks: tracks.to_vec(), shelves: shelves.into_iter().map(|(n, c)| (n.to_owned(), c)).collect(), done: true, error: None };
+        let page = |card: Card, tracks: &[Track], shelves: Vec<(&str, Vec<Card>)>| Content { card, tracks: tracks.to_vec(), shelves: shelves.into_iter().map(|(n, c)| (n.to_owned(), c)).collect(), done: true, plays: 214, ..Default::default() };
         let artists: Vec<Card> = cards.iter().map(|c| Card { uri: c.uri.replace("album", "artist"), name: c.subtitle.clone(), subtitle: "Artist".into(), ..c.clone() }).collect();
         let playlists: Vec<Card> = cards.iter().enumerate().map(|(i, c)| Card { uri: format!("spotify:playlist:{i}"), name: ["Late Night Drive", "Шөнийн дуу", "Focus", "Old Records", "Rainy Days"][i % 5].into(), subtitle: "ghostmikz".into(), ..c.clone() }).collect();
         let words = "[00:01.00]Every line arrives on time\n[00:08.00]Soft and slow and never loud\n[00:15.00]This one is long enough that it has to wrap onto a second row\n[00:22.00]The current line is bright\n[00:29.00]And the others wait\n[00:36.00]\n[00:43.00]Click a line to jump to it\n[00:50.00]Scroll and it lets you read\n[00:57.00]Then finds its place again\n[01:04.00]One more to fill the page";
         let name = self.scenes[self.scene].clone();
         let name = name.as_str();
         self.windows.app().demo(name, ctx, Lyrics { lines: lyrics::parse(words), synced: true, instrumental: false }, playlists.clone(), tracks.clone(), match name {
-            "home" => vec![("home".into(), page(Card::default(), tracks, vec![("Recently Played", cards.clone()), ("Your Artists", artists.clone())]))],
-            "playlist" => vec![(playlists[0].uri.clone(), page(playlists[0].clone(), tracks, vec![]))],
+            "home" | "dialog" | "failed" => vec![("home".into(), page(Card::default(), tracks, vec![("Recently Played", cards.clone()), ("Your Artists", artists.clone())]))],
+            "playlist" | "select" | "queue" => vec![(playlists[0].uri.clone(), page(playlists[0].clone(), tracks, vec![]))],
+            "replay" => vec![("replay:short_term".into(), page(Card::default(), tracks, vec![("Top Artists", artists), ("Top Albums", cards.clone())]))],
             "library" => vec![("library".into(), page(Card::default(), &[], vec![("Albums", cards.clone()), ("Artists", artists)]))],
             "search" => vec![("search:rain".into(), page(Card::default(), tracks, vec![("Artists", artists)]))],
             _ => vec![],
@@ -95,7 +96,7 @@ impl eframe::App for Demo {
         if self.since.elapsed() > Duration::from_millis(1500) && !self.asked && self.scenes[0] != "hidden" {
             self.asked = true;
             let (path, done) = (self.out.join(format!("{}.png", self.scenes[self.scene])), self.done.clone());
-            let window = if self.scenes[self.scene] == "mini" { crate::ui::mini_id() } else { egui::ViewportId::ROOT };
+            let window = if self.scenes[self.scene].starts_with("mini") { crate::ui::mini_id() } else { egui::ViewportId::ROOT };
             ctx.send_viewport_cmd_to(window, ViewportCommand::Screenshot(ScreenshotCallback::new(move |image| {
                 let bytes: Vec<u8> = image.pixels().iter().flat_map(|p| p.to_array()).collect();
                 let [w, h] = image.resolution();

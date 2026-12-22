@@ -23,10 +23,11 @@ impl App {
             if let Some(cover) = cover { textured(ui, rect, round, cover.backdrop.id(), white(alpha)); }
         }
     }
-    fn kept(&self, ctx: &egui::Context, name: &'static str, make: impl FnOnce() -> egui::ColorImage) -> egui::TextureId {
+    pub fn kept(&self, ctx: &egui::Context, name: &'static str, make: impl FnOnce() -> egui::ColorImage) -> egui::TextureId {
         let id = Id::unique(("kept", name));
         if let Some(texture) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) { return texture.id(); }
-        let texture = ctx.load_texture(name, make(), egui::TextureOptions::LINEAR);
+        let options = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
+        let texture = ctx.load_texture(name, make(), options);
         let result = texture.id();
         ctx.data_mut(|d| d.insert_temp(id, texture));
         result
@@ -42,7 +43,7 @@ impl App {
                 if length > 0 { self.seek((at as f64 * length as f64) as u64); }
             }
             Some((at, false)) => self.seeking = Some(at),
-            None => self.seeking = None,
+            None => if !self.needle { self.seeking = None },
         }
         self.seeking.map_or(position, |at| (at as f64 * length as f64) as u64)
     }
@@ -78,136 +79,387 @@ impl App {
         }
     }
 
-    pub fn player_bar(&mut self, ui: &mut Ui, bar: Rect) {
-        let round = self.round(ui.ctx());
-        ui.painter().rect_filled(bar, CornerRadius { sw: round, se: round, ..CornerRadius::ZERO }, SURFACE);
-        ui.painter().hline(bar.x_range(), bar.top(), Stroke::new(1.0, LINE));
+    pub fn player_bar(&mut self, ui: &mut Ui, area: Rect) {
+        // A floating capsule in the cover's own colour.
+        let bar = bar_of(area);
+        ui.painter().rect_filled(bar, 22.0, CARD);
+        let t = if self.backdrop_before.is_some() { ease(self.backdrop_at.elapsed().as_secs_f32() / 0.7) } else { 1.0 };
+        for (cover, alpha) in [(&self.backdrop_before, 1.0), (&self.backdrop, t)] {
+            if let Some(cover) = cover { ui.painter().add(RectShape::filled(bar, 22.0, white(alpha)).with_texture(cover.backdrop.id(), Rect::from_min_max(pos2(0.0, 0.42), pos2(1.0, 0.58)))); }
+        }
+        ui.painter().rect(bar, 22.0, Color32::from_black_alpha(70), Stroke::new(1.0, white(0.10)), StrokeKind::Inside);
+        let soft = white(0.66);
         let y = bar.center().y;
         let center = bar.center().x;
-        let middle = (bar.width() * 0.42).clamp(250.0, 560.0);
+        let middle = (bar.width() * 0.42).clamp(260.0, 600.0);
         if let Some(track) = self.now.track.clone() {
-            let art = Rect::from_center_size(pos2(bar.left() + 41.0, y), Vec2::splat(52.0));
-            self.cover(ui, art, &track.art.small, 6.0);
-            let label = if self.open { "Close the big player" } else { "Open the big player" };
-            let cover = ui.interact(art, Id::unique("bar-cover"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(label);
-            cover.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+            let art = bar_art(bar);
+            self.cover(ui, art, &track.art.small, 13.0);
+            let cover = ui.interact(art, Id::unique("bar-cover"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Open the big player");
+            cover.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Open the big player"));
             if cover.hovered() {
-                ui.painter().rect_filled(art, 6.0, Color32::from_black_alpha(130));
-                self.icons.paint(ui.painter(), if self.open { Icon::Down } else { Icon::Max }, art.center(), 17.0, TEXT);
+                ui.painter().rect_filled(art, 13.0, Color32::from_black_alpha(130));
+                self.icons.paint(ui.painter(), Icon::Max, art.center(), 19.0, TEXT);
             }
             if cover.clicked() {
-                self.open = !self.open;
+                self.open = true;
                 self.need_lyrics();
             }
-            cover.context_menu(|ui| self.track_menu(ui, &track));
-            let x = art.right() + 12.0;
+            cover.context_menu(|ui| self.track_menu(ui, "", std::slice::from_ref(&track)));
+            let x = art.right() + 14.0;
             let names = center - middle / 2.0 - x - 40.0;
-            let title = link(ui, Id::unique("bar-title"), pos2(x, y - 18.0), names, &track.name, medium(13.5), TEXT);
+            let title = link(ui, Id::unique("bar-title"), pos2(x, y - 20.0), names, &track.name, semibold(14.5), TEXT);
             if title.clicked() { self.go(&track.album.uri); }
-            if let Some(artist) = track.artists.first() && link(ui, Id::unique("bar-artist"), pos2(x, y + 2.0), names, &track.artist_line(), regular(12.5), SECOND).clicked() { self.go(&artist.uri); }
-            let liked = self.liked.get(&track.uri).copied().unwrap_or(false);
+            if let Some(artist) = track.artists.first() && link(ui, Id::unique("bar-artist"), pos2(x, y + 2.0), names, &track.artist_line(), regular(13.0), soft).clicked() { self.go(&artist.uri); }
             let star = (title.rect.right() + 20.0).max(x + 90.0).min(x + names + 18.0);
-            if names > 40.0 && self.icon_button(ui, "bar-star", if liked { Icon::StarFilled } else { Icon::Star }, pos2(star, y - 9.0), 15.0, if liked { ACCENT } else { SECOND }, "Like").clicked() { self.like(&track.uri); }
+            if names > 40.0 { self.star(ui, "bar-star", pos2(star, y - 10.0), 16.0, &track.uri); }
         } else {
             let text = match &self.status {
+                _ if self.route.is_some() => "Pick something to play.",
                 Status::Ready => "Pick something to play.",
                 Status::NeedsKey => "Set up the player to start.",
                 Status::Pairing(_) => "Connect the player in Spotify.",
-                Status::Failed(_) | Status::Restarting => "The player stopped. Restarting.",
+                Status::Failed(_) => "The player stopped.",
+                Status::Restarting => "The player stopped. Restarting.",
                 _ => "Starting the player.",
             };
-            line(ui, pos2(bar.left() + 20.0, y), Align2::LEFT_CENTER, center - middle / 2.0 - bar.left() - 30.0, text, regular(13.0), SECOND);
+            line(ui, pos2(bar.left() + 24.0, y), Align2::LEFT_CENTER, center - middle / 2.0 - bar.left() - 30.0, text, medium(14.0), soft);
         }
 
-        self.transport(ui, "bar", pos2(center, y - 12.0), 21.0, 42.0);
-        self.shuffle_button(ui, "bar", pos2(center - 82.0, y - 12.0), 15.0, SECOND);
-        self.repeat_button(ui, "bar", pos2(center + 82.0, y - 12.0), 15.0, SECOND);
-        let seek = Rect::from_center_size(pos2(center, y + 19.0), vec2(middle - 92.0, 4.0));
+        self.transport(ui, "bar", pos2(center, y - 12.0), 27.0, 52.0);
+        self.shuffle_button(ui, "bar", pos2(center - 98.0, y - 12.0), 17.0, soft);
+        self.repeat_button(ui, "bar", pos2(center + 98.0, y - 12.0), 17.0, soft);
+        let seek = Rect::from_center_size(pos2(center, y + 23.0), vec2(middle - 96.0, 5.0));
         let at = self.seek_bar(ui, "bar-seek", seek);
         let length = self.now.track.as_ref().map_or(0, |t| t.duration_ms);
-        line(ui, pos2(seek.left() - 10.0, seek.center().y), Align2::RIGHT_CENTER, 50.0, &clock(at), regular(11.5), SECOND);
-        line(ui, pos2(seek.right() + 10.0, seek.center().y), Align2::LEFT_CENTER, 50.0, &clock(length), regular(11.5), SECOND);
+        line(ui, pos2(seek.left() - 10.0, seek.center().y), Align2::RIGHT_CENTER, 50.0, &clock(at), medium(11.5), soft);
+        line(ui, pos2(seek.right() + 10.0, seek.center().y), Align2::LEFT_CENTER, 50.0, &clock(length), medium(11.5), soft);
 
-        let mut right = bar.right() - 26.0;
+        let mut right = bar.right() - 28.0;
         let left = center + middle / 2.0 + 14.0;
-        if right - left > 200.0 {
-            let volume = Rect::from_min_max(pos2(right - 84.0, y - 2.0), pos2(right + 6.0, y + 2.0));
+        if right - left > 232.0 {
+            let volume = Rect::from_min_max(pos2(right - 80.0, y - 2.5), pos2(right + 4.0, y + 2.5));
             self.volume_bar(ui, "bar-volume", volume);
             right = volume.left() - 20.0;
         }
+        self.mute_button(ui, "bar-mute", pos2(right, y), 17.0);
+        let on = |yes: bool| if yes { TEXT } else { soft };
+        right -= 34.0;
+        if self.icon_button(ui, "bar-mini", Icon::Mini, pos2(right, y), 17.0, on(self.mini), "Mini player (Ctrl+M)").clicked() { self.set_mini(ui.ctx(), !self.mini || self.mini_leaving.is_some()); }
+        right -= 34.0;
+        self.device_button(ui, "bar-devices", pos2(right, y), 17.0);
+        right -= 34.0;
+        if self.icon_button(ui, "bar-queue", Icon::Queue, pos2(right, y), 17.0, on(self.queue_open), "Queue (Ctrl+U)").clicked() { self.queue_open ^= true; }
+        right -= 34.0;
+        if self.icon_button(ui, "bar-lyrics", Icon::Lyrics, pos2(right, y), 17.0, soft, "Lyrics (Ctrl+L)").clicked() { self.show_lyrics(); }
+        if self.sleep.is_some() && right - left > 40.0 { self.sleep_button(ui, "bar-sleep", pos2(right - 34.0, y), 17.0); }
+    }
+    fn star(&mut self, ui: &mut Ui, id: &str, at: Pos2, size: f32, uri: &str) {
+        let liked = self.liked.get(uri).copied().unwrap_or(false);
+        if self.icon_button(ui, id, if liked { Icon::StarFilled } else { Icon::Star }, at, size, white(if liked { 1.0 } else { 0.66 }), if liked { "Remove from Liked Songs" } else { "Like" }).clicked() { self.like(uri); }
+    }
+    fn mute_button(&mut self, ui: &mut Ui, id: &str, at: Pos2, size: f32) {
         let silent = self.now.volume == 0;
-        if self.icon_button(ui, "bar-mute", if self.now.volume < 40 { Icon::Quiet } else { Icon::Volume }, pos2(right, y), 16.0, if silent { FAINT } else { SECOND }, if silent { "Unmute" } else { "Mute" }).clicked() {
+        if self.icon_button(ui, id, if self.now.volume < 40 { Icon::Quiet } else { Icon::Volume }, at, size, white(if silent { 0.35 } else { 0.66 }), if silent { "Unmute" } else { "Mute" }).clicked() {
             if silent { let back = self.unmuted.take().unwrap_or(50); self.set_volume(back, true); }
             else { self.unmuted = Some(self.now.volume); self.set_volume(0, true); }
         }
-        let on = |yes: bool| if yes { TEXT } else { SECOND };
-        right -= 32.0;
-        if self.icon_button(ui, "bar-mini", Icon::Mini, pos2(right, y), 16.0, on(self.mini), "Mini player (Ctrl+M)").clicked() { self.set_mini(ui.ctx(), !self.mini); }
-        right -= 32.0;
-        if self.icon_button(ui, "bar-queue", Icon::Queue, pos2(right, y), 16.0, on(self.queue_open), "Queue (Ctrl+U)").clicked() { self.queue_open ^= true; }
-        right -= 32.0;
-        if self.icon_button(ui, "bar-lyrics", Icon::Lyrics, pos2(right, y), 16.0, on(self.open && self.side == Side::Lyrics), "Lyrics (Ctrl+L)").clicked() { self.show_lyrics(); }
     }
-
-    /// The big player fills the window above the bar. The bar keeps the
-    /// buttons, so this is only the cover, the words and the visualizer.
-    pub fn now_playing(&mut self, ui: &mut Ui, view: Rect) {
-        let round = self.round(ui.ctx());
-        self.paint_backdrop(ui, view, CornerRadius { nw: round, ne: if self.queue_open { 0 } else { round }, ..CornerRadius::ZERO });
-        let on = self.settings.visualizer != Visualizer::Off;
-        let tall = if on { (view.height() * 0.24).clamp(90.0, 190.0) } else { 24.0 };
-        if on { self.visualizer(ui, Rect::from_min_max(pos2(view.left(), view.bottom() - tall), view.max), 1.6); }
-        if self.icon_button(ui, "down", Icon::Down, view.min + vec2(28.0, 26.0), 18.0, white(0.8), "Close (Esc)").clicked() { self.open = false; }
-        let label = format!("Visualizer: {}", self.settings.visualizer.name());
-        if self.icon_button(ui, "style", Icon::Wave, view.min + vec2(62.0, 26.0), 17.0, white(if on { 0.8 } else { 0.4 }), &label).clicked() {
-            let at = Visualizer::ALL.iter().position(|v| *v == self.settings.visualizer).unwrap_or(0);
-            self.settings.visualizer = Visualizer::ALL[(at + 1) % Visualizer::ALL.len()];
-            self.save();
+    /// Where the music plays: here, or on a phone or speaker.
+    fn device_button(&mut self, ui: &mut Ui, id: &str, at: Pos2, size: f32) {
+        let away = self.route.is_some();
+        let label = self.route.as_ref().map_or("Play on another device".to_owned(), |d| format!("Playing on {}", d.name));
+        let button = self.icon_button(ui, id, Icon::Devices, at, size, if away { ACCENT } else { white(0.66) }, &label);
+        if button.clicked() { self.ask(Ask::Devices); }
+        egui::Popup::menu(&button).show(|ui| {
+            ui.set_min_width(220.0);
+            ui.label(egui::RichText::new("Play on").font(semibold(12.0)).color(SECOND));
+            ui.add_space(4.0);
+            if ui.selectable_label(!away, "This computer").clicked() && away { self.ask(Ask::UseDevice(None)); ui.close(); }
+            match self.devices.clone() {
+                None => { ui.label(egui::RichText::new("Looking for devices").color(SECOND)); }
+                Some(devices) => {
+                    for device in &devices {
+                        let here = self.route.as_ref().is_some_and(|d| d.id == device.id);
+                        if ui.selectable_label(here, format!("{}  ({})", device.name, device.kind.to_lowercase())).clicked() && !here { self.ask(Ask::UseDevice(Some(device.clone()))); ui.close(); }
+                    }
+                    if devices.is_empty() { ui.label(egui::RichText::new("Open Spotify on a phone or speaker\nand it shows up here.").font(regular(12.5)).color(SECOND)); }
+                }
+            }
+            if crate::backup::command().is_some() {
+                ui.separator();
+                if ui.button("Use Spotify's own app").on_hover_text("For when the built-in player won't play").clicked() { self.ask(Ask::Backup); ui.close(); }
+            }
+        });
+    }
+    fn sleep_button(&mut self, ui: &mut Ui, id: &str, at: Pos2, size: f32) {
+        let on = self.sleep.is_some();
+        let label = if on { format!("Sleep timer: {}", self.sleep_left()) } else { "Sleep timer".into() };
+        let button = self.icon_button(ui, id, Icon::Clock, at, size, white(if on { 1.0 } else { 0.66 }), &label);
+        egui::Popup::menu(&button).show(|ui| self.sleep_menu(ui));
+    }
+    pub fn sleep_menu(&mut self, ui: &mut Ui) {
+        ui.set_min_width(170.0);
+        if self.sleep.is_some() {
+            ui.label(egui::RichText::new(self.sleep_left()).color(SECOND));
+            if ui.button("Turn off").clicked() { self.set_sleep(None); ui.close(); }
+            ui.separator();
         }
-        let Some(track) = self.now.track.clone() else {
-            line(ui, view.center(), Align2::CENTER_CENTER, 400.0, "Pick something to play.", medium(15.0), white(0.7));
-            return;
-        };
-        let source = self.playlists.iter().find(|p| p.uri == self.now.context).map(|p| p.name.clone()).or_else(|| match kind(&self.now.context) {
+        if ui.button("After this song").clicked() { self.set_sleep(Some(Sleep::EndOfSong)); ui.close(); }
+        for minutes in [5u64, 15, 30, 45, 60, 90] {
+            if ui.button(format!("{minutes} minutes")).clicked() { self.set_sleep(Some(Sleep::At(Instant::now() + Duration::from_secs(minutes * 60)))); ui.close(); }
+        }
+    }
+    fn source(&self) -> Option<String> {
+        let track = self.now.track.as_ref()?;
+        self.playlists.iter().find(|p| p.uri == self.now.context).map(|p| p.name.clone()).or_else(|| match kind(&self.now.context) {
             "collection" => Some("Liked Songs".into()),
             "album" => Some(track.album.name.clone()),
+            "artist" => Some(track.artists.first()?.name.clone()),
             _ => None,
-        });
-        if let Some(source) = source { line(ui, pos2(view.center().x, view.top() + 26.0), Align2::CENTER_CENTER, view.width() * 0.4, &format!("Playing from {source}"), regular(12.5), white(0.7)); }
+        })
+    }
 
-        let body = Rect::from_min_max(view.min + vec2(48.0, TOP + 8.0), view.max - vec2(48.0, tall + 8.0));
+    /// The big player: the cover on the left, what you press beside it or under
+    /// the lyrics. `t` runs from 0, when it still has the shape of `from` (the bar
+    /// or the mini player), to 1, when it fills the window.
+    pub fn now_playing(&mut self, ui: &mut Ui, view: Rect, from: Rect, t: f32) {
+        let round = self.round(ui.ctx()) as f32;
+        let sheet = between(from, view, t);
+        let start = if self.to_mini { 12.0 } else { 22.0 };
+        let right = if self.queue_open { 0.0 } else { round };
+        let corner = |end: f32| egui::lerp(start..=end, t) as u8;
+        ui.set_clip_rect(sheet);
+        // Its last bit of the way to the mini window it fades, as that one appears.
+        ui.set_opacity((t * if self.to_mini { 8.0 } else { 14.0 }).min(1.0));
+        self.paint_backdrop(ui, sheet, CornerRadius { nw: corner(round), sw: corner(round), ne: corner(right), se: corner(right) });
+        if !self.to_mini && t < 1.0 { ui.painter().rect_filled(sheet, corner(round), Color32::from_black_alpha((70.0 * (1.0 - t)) as u8)); }
+        // The rest of the player comes in once the sheet has some room, a little from below.
+        let come = ((t - 0.4) / 0.6).clamp(0.0, 1.0);
+        let still = ui.opacity();
+        let slide = vec2(0.0, (1.0 - come) * 46.0);
         let words = self.side == Side::Lyrics;
-        let split = ui.ctx().animate_bool_with_time_and_easing(Id::unique("split"), words, 0.25, ease);
-        // With lyrics: cover on the left, its names below. Without: cover and names side by side.
-        let size = egui::lerp(body.height().min(body.width() * 0.42)..=(body.height() - 76.0).min(body.width() * 0.36), split).clamp(120.0, 560.0);
-        let beside = (body.width() - size - 40.0).min(460.0);
-        let x = egui::lerp(body.center().x - (size + 40.0 + beside) / 2.0..=body.left(), split);
-        let top = body.center().y - egui::lerp(size..=size + 76.0, split) / 2.0;
-        let art = Rect::from_min_size(pos2(x, top), Vec2::splat(size));
-        ui.painter().add(egui::Shadow { offset: [0, 12], blur: 50, spread: 0, color: Color32::from_black_alpha(120) }.as_shape(art, 8));
-        self.cover(ui, art, &track.art.large, 8.0);
+        let split = ui.ctx().animate_bool_with_time_and_easing(Id::unique("split"), words, 0.36, glide);
+        let look = self.settings.look;
+        let Some(track) = self.now.track.clone() else {
+            line(ui, view.center(), Align2::CENTER_CENTER, 400.0, "Pick something to play.", medium(16.0), white(0.7 * come));
+            ui.scope(|ui| { ui.set_opacity(come); self.player_top(ui, view); });
+            return;
+        };
+        let body = Rect::from_min_max(view.min + vec2(64.0, TOP + 16.0), view.max - vec2(64.0, 64.0));
+        // A record needs room for its arm.
+        let ratio = if look == Look::Vinyl { record::WIDE / 2.0 } else { 1.0 };
+        let gap = (body.width() * 0.06).clamp(36.0, 88.0);
+        let tall = body.height().min(body.width() * 0.46 / ratio).clamp(150.0, 640.0);
+        let beside = (body.width() - tall * ratio - gap).min(560.0);
+        let alone = Rect::from_min_size(pos2(body.center().x - (tall * ratio + gap + beside) / 2.0, body.center().y - tall / 2.0), vec2(tall * ratio, tall));
+        // Beside the lyrics, its buttons go underneath.
+        const UNDER: f32 = 196.0;
+        let column = (body.width() * 0.36).clamp(240.0, 450.0);
+        let slim = (column / ratio).min(body.height() - UNDER).max(110.0);
+        let paired = Rect::from_min_size(pos2(body.left() + (column - slim * ratio) / 2.0, body.center().y - (slim + UNDER) / 2.0), vec2(slim * ratio, slim));
+        let art = between(alone, paired, split);
 
-        let liked = self.liked.get(&track.uri).copied().unwrap_or(false);
-        let (at, width, big, small) = if words { (pos2(x, art.bottom() + 16.0), size - 70.0, 20.0, 15.0) } else { (pos2(art.right() + 40.0, art.center().y - 62.0), beside, 34.0, 18.0) };
         ui.scope(|ui| {
-            ui.set_opacity(if words { ((split - 0.6) / 0.4).clamp(0.0, 1.0) } else { 1.0 - (split / 0.4).clamp(0.0, 1.0) });
-            if link(ui, Id::unique("np-title"), at, width, &track.name, bold(big), TEXT).clicked() { self.go(&track.album.uri); }
-            if let Some(artist) = track.artists.first() && link(ui, Id::unique("np-artist"), at + vec2(0.0, big * 1.35), width, &track.artist_line(), regular(small), white(0.7)).clicked() { self.go(&artist.uri); }
-            let buttons = if words { pos2(art.right() - 46.0, at.y + 13.0) } else {
-                line(ui, at + vec2(0.0, 76.0), Align2::LEFT_TOP, width, &track.album.name, regular(14.0), white(0.5));
-                at + vec2(9.0, 122.0)
-            };
-            if self.icon_button(ui, "np-star", if liked { Icon::StarFilled } else { Icon::Star }, buttons, 18.0, if liked { TEXT } else { white(0.7) }, "Like").clicked() { self.like(&track.uri); }
-            let more = self.icon_button(ui, "np-more", Icon::More, buttons + vec2(34.0, 0.0), 18.0, white(0.7), "More");
-            egui::Popup::menu(&more).show(|ui| self.track_menu(ui, &track));
+            ui.set_opacity(come * still);
+            if look == Look::Poster { self.poster(ui, view, &track, egui::lerp(0.56..=0.46, split), round as u8, !words); }
+            if self.settings.visualizer != Visualizer::Off {
+                let high = (view.height() * 0.2).clamp(80.0, 180.0);
+                self.visualizer(ui, Rect::from_min_max(pos2(view.left(), view.bottom() - high), view.max).translate(slide), 1.3);
+            }
         });
-        if split > 0.4 {
-            let side = Rect::from_min_max(pos2(body.left() + body.width() * 0.36 + 56.0, body.top()), body.max);
-            ui.scope_builder(egui::UiBuilder::new().max_rect(side).id_salt("side"), |ui| {
-                ui.set_opacity(((split - 0.4) / 0.6).clamp(0.0, 1.0));
-                self.lyrics_view(ui, side, 25.0);
+        // The cover travels between its place in the bar or mini player and here.
+        let was = if self.to_mini { self.mini_art(from) } else { bar_art(from) };
+        // Like the phone's, it steps back a little while the music rests.
+        let rest = ui.ctx().animate_bool_with_time_and_easing(Id::unique("rest"), !self.now.playing, 0.35, glide);
+        match look {
+            Look::Cover => {
+                let place = between(was, art.scale_from_center(1.0 - 0.07 * rest), t);
+                self.song_cover(ui, place, egui::lerp(13.0..=16.0, t), t);
+            }
+            Look::Vinyl => {
+                let place = if self.to_mini { between(was, art, t) } else {
+                    let end = record::Place::new(art).label();
+                    // From the bar the cover becomes the label, and the record grows around it.
+                    let r = between(was, end, t);
+                    if t < 1.0 { ui.scope(|ui| { ui.set_opacity((1.0 - come) * still); self.song_cover(ui, r, egui::lerp(13.0..=r.width() / 2.0, t), 0.0); }); }
+                    record::Place::around(r)
+                };
+                ui.scope(|ui| {
+                    if !self.to_mini { ui.set_opacity(come * still); }
+                    self.record(ui, "big", place, &track);
+                });
+            }
+            Look::Poster => if t < 1.0 {
+                let r = between(was, Rect::from_center_size(pos2(view.left() + view.width() * 0.25, view.center().y), Vec2::splat(view.height())), t);
+                ui.scope(|ui| { ui.set_opacity((1.0 - come) * still); self.song_cover(ui, r, 13.0, 0.0); });
+            },
+        }
+        if split < 0.6 {
+            ui.scope(|ui| {
+                ui.set_opacity((1.0 - split / 0.6) * come * still);
+                const TALL: f32 = 284.0;
+                let panel = Rect::from_min_size(pos2(alone.right() + gap, alone.center().y - TALL / 2.0), vec2(beside, TALL)).translate(slide);
+                self.controls(ui, "np", panel, &track, true);
             });
         }
+        if split > 0.4 {
+            let show = (split - 0.4) / 0.6 * come * still;
+            ui.scope(|ui| {
+                ui.set_opacity(show);
+                let panel = Rect::from_min_size(pos2(body.left(), paired.bottom() + 22.0), vec2(column, 174.0)).translate(slide);
+                self.controls(ui, "npw", panel, &track, false);
+            });
+            let side = Rect::from_min_max(pos2(body.left() + column + gap, body.top()), body.max).translate(slide);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(side).id_salt("side"), |ui| {
+                ui.set_opacity(show);
+                self.lyrics_view(ui, side, (side.width() * 0.05).clamp(24.0, 38.0));
+            });
+        }
+        ui.scope(|ui| { ui.set_opacity(come * still); self.player_top(ui, view); });
+    }
+    /// The song's cover, melting from the last one when the song changes.
+    fn song_cover(&mut self, ui: &mut Ui, rect: Rect, radius: f32, shadow: f32) {
+        if shadow > 0.0 { ui.painter().add(egui::Shadow { offset: [0, 16], blur: 60, spread: 0, color: Color32::from_black_alpha((120.0 * shadow) as u8) }.as_shape(rect, radius as u8)); }
+        ui.painter().rect_filled(rect, radius, CARD);
+        let t = if self.backdrop_before.is_some() { ease(self.backdrop_at.elapsed().as_secs_f32() / 0.7) } else { 1.0 };
+        for (cover, alpha) in [(&self.backdrop_before, 1.0), (&self.backdrop, t)] {
+            if let Some(cover) = cover { textured(ui, rect, radius, cover.texture.id(), white(alpha)); }
+        }
+        if self.backdrop.is_none() { self.icons.paint(ui.painter(), Icon::Note, rect.center(), rect.width().min(180.0) * 0.36, FAINT); }
+    }
+    /// The toolbar across the top, as in any desktop window: how it looks on the
+    /// left, where it plays on the right.
+    fn player_top(&mut self, ui: &mut Ui, view: Rect) {
+        let y = view.top() + 28.0;
+        let soft = white(0.72);
+        let mut x = view.left() + 30.0;
+        if self.icon_button(ui, "down", Icon::Down, pos2(x, y), 19.0, white(0.9), "Close (Esc)").clicked() { self.open = false; }
+        x += 44.0;
+        self.look_button(ui, "look", pos2(x, y), 17.0);
+        x += 34.0;
+        let off = self.settings.visualizer == Visualizer::Off;
+        let label = format!("Visualizer: {}", self.settings.visualizer.name());
+        let button = self.icon_button(ui, "style", Icon::Wave, pos2(x, y), 17.0, if off { white(0.4) } else { soft }, &label);
+        egui::Popup::menu(&button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| self.visualizer_menu(ui));
+        x += 34.0;
+        self.sleep_button(ui, "np-sleep", pos2(x, y), 17.0);
+
+        // The window's own buttons sit further right, unless the queue is there.
+        let mut x = view.right() - if self.queue_open { 24.0 } else { 146.0 };
+        let volume = Rect::from_min_max(pos2(x - 104.0, y - 2.5), pos2(x, y + 2.5));
+        self.volume_bar(ui, "np-volume", volume);
+        x = volume.left() - 20.0;
+        self.mute_button(ui, "np-mute", pos2(x, y), 17.0);
+        x -= 36.0;
+        if self.icon_button(ui, "np-mini", Icon::Mini, pos2(x, y), 17.0, soft, "Mini player (Ctrl+M)").clicked() { self.set_mini(ui.ctx(), true); }
+        x -= 34.0;
+        self.device_button(ui, "np-devices", pos2(x, y), 17.0);
+        x -= 34.0;
+        self.lit_button(ui, "np-queue", Icon::Queue, pos2(x, y), self.queue_open, "Queue (Ctrl+U)", |a| a.queue_open ^= true);
+        x -= 34.0;
+        self.lit_button(ui, "np-lyrics", Icon::Lyrics, pos2(x, y), self.side == Side::Lyrics, "Lyrics (Ctrl+L)", Self::show_lyrics);
+    }
+    /// It stays open while you try things, since the visualizer moves right below.
+    fn visualizer_menu(&mut self, ui: &mut Ui) {
+        ui.set_min_width(220.0);
+        for style in Visualizer::ALL {
+            if ui.selectable_label(self.settings.visualizer == style, style.name()).clicked() {
+                self.settings.visualizer = style;
+                self.save();
+            }
+        }
+        if self.settings.visualizer == Visualizer::Off { return; }
+        ui.separator();
+        let (r, _) = ui.allocate_exact_size(vec2(220.0, 30.0), Sense::hover());
+        line(ui, r.left_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, 50.0, "Blur", medium(13.0), TEXT);
+        self.blur_slider(ui, Rect::from_min_max(r.min + vec2(52.0, 0.0), r.max - vec2(6.0, 0.0)));
+    }
+    pub fn blur_slider(&mut self, ui: &mut Ui, area: Rect) {
+        const MOST: f32 = 24.0;
+        let bar = Rect::from_min_max(pos2(area.left(), area.center().y - 2.5), pos2(area.right() - 38.0, area.center().y + 2.5));
+        if let Some((at, done)) = self.slider(ui, "blur", bar, self.settings.visualizer_blur as f32 / MOST, "Visualizer blur") {
+            self.settings.visualizer_blur = (at * MOST).round() as u8;
+            if done { self.save(); }
+        }
+        let value = match self.settings.visualizer_blur { 0 => "Off".to_owned(), blur => blur.to_string() };
+        line(ui, area.right_center(), Align2::RIGHT_CENTER, 34.0, &value, medium(13.0), SECOND);
+    }
+    /// A toolbar button that shows whether its panel is open.
+    fn lit_button(&mut self, ui: &mut Ui, id: &str, icon: Icon, at: Pos2, on: bool, label: &str, act: fn(&mut Self)) {
+        let t = ui.ctx().animate_bool_with_time(ui.scope_id().with((id, "lit")), on, 0.15);
+        if t > 0.0 { ui.painter().rect_filled(Rect::from_center_size(at, Vec2::splat(29.0)), 8.0, white(0.2 * t)); }
+        if self.icon_button(ui, id, icon, at, 17.0, white(egui::lerp(0.72..=1.0, t)), label).clicked() { act(self); }
+    }
+    fn look_button(&mut self, ui: &mut Ui, id: &str, at: Pos2, size: f32) {
+        let label = format!("Look: {}", self.settings.look.name());
+        if self.icon_button(ui, id, Icon::Disc, at, size, white(0.72), &label).clicked() {
+            let at = Look::ALL.iter().position(|v| *v == self.settings.look).unwrap_or(0);
+            self.settings.look = Look::ALL[(at + 1) % Look::ALL.len()];
+            self.arm = -0.35;
+            self.save();
+        }
+    }
+    /// Names, seek bar and one row of buttons. `full` has more room.
+    fn controls(&mut self, ui: &mut Ui, id: &str, area: Rect, track: &Track, full: bool) {
+        let (x, width) = (area.left(), area.width());
+        let mut y = area.top();
+        let (big, small) = if full { (36.0, 21.0) } else { (21.0, 15.5) };
+        if full {
+            let from = self.source().map_or("Now playing".to_owned(), |s| format!("Playing from {s}"));
+            line(ui, pos2(x, y), Align2::LEFT_TOP, width, &from, medium(14.0), white(0.75));
+            y += 28.0;
+        }
+        let names = width - 78.0;
+        if link(ui, Id::unique((id, "title")), pos2(x, y), names, &track.name, bold(big), TEXT).clicked() { self.go(&track.album.uri); }
+        let mid = y + big * 0.62;
+        self.star(ui, &format!("{id}-star"), pos2(x + width - 48.0, mid), if full { 21.0 } else { 18.0 }, &track.uri);
+        let more = self.icon_button(ui, (id, "more"), Icon::More, pos2(x + width - 12.0, mid), if full { 21.0 } else { 18.0 }, white(0.72), "More");
+        egui::Popup::menu(&more).show(|ui| self.track_menu(ui, "", std::slice::from_ref(track)));
+        y += big * 1.3;
+        if let Some(artist) = track.artists.first() && link(ui, Id::unique((id, "artist")), pos2(x, y), width, &track.artist_line(), regular(small), white(0.72)).clicked() { self.go(&artist.uri); }
+        y += small * 1.35;
+        if full {
+            y += 8.0;
+            if !track.album.name.is_empty() && link(ui, Id::unique((id, "album")), pos2(x, y), width, &track.album.name, regular(15.0), white(0.5)).clicked() { self.go(&track.album.uri); }
+            y += 50.0;
+        } else { y += 22.0; }
+        let at = self.seek_bar(ui, &format!("{id}-seek"), Rect::from_min_size(pos2(x, y), vec2(width, 5.0)));
+        line(ui, pos2(x, y + 14.0), Align2::LEFT_TOP, 80.0, &clock(at), medium(12.5), white(0.6));
+        line(ui, pos2(x + width, y + 14.0), Align2::RIGHT_TOP, 80.0, &clock(track.duration_ms), medium(12.5), white(0.6));
+        y += if full { 62.0 } else { 50.0 };
+        let size = if full { 38.0 } else { 32.0 };
+        let gap = (width * 0.2).min(size * 2.1);
+        let middle = pos2(x + width / 2.0, y);
+        self.transport(ui, id, middle, size, gap);
+        let out = gap + (width * 0.17).min(size * 1.8);
+        self.shuffle_button(ui, id, middle - vec2(out, 0.0), size * 0.54, white(0.6));
+        self.repeat_button(ui, id, middle + vec2(out, 0.0), size * 0.54, white(0.6));
+    }
+
+    /// The cover as a wall poster, melting into the colours beside it, with the
+    /// line being sung across the bottom.
+    fn poster(&mut self, ui: &mut Ui, view: Rect, track: &Track, part: f32, round: u8, sung: bool) {
+        let area = Rect::from_min_size(view.min, vec2(view.width() * part, view.height()));
+        let Some(cover) = self.covers.get(&track.art.large) else { return };
+        let mesh = melted(area, cover.texture.id(), round as f32, |x, y| {
+            let side = 1.0 - ((x - 0.55) / 0.45).clamp(0.0, 1.0);
+            let foot = 1.0 - ((y - if sung { 0.6 } else { 0.42 }) / 0.3).clamp(0.0, 1.0) * if sung { 0.75 } else { 0.9 };
+            side * side * (3.0 - 2.0 * side) * foot
+        });
+        ui.painter().add(mesh);
+        if round > 0 {
+            // The window's own corners stay round over the picture.
+            ui.painter().rect_stroke(view, round, Stroke::new(1.0, white(0.09)), StrokeKind::Inside);
+        }
+        if !sung { return; }
+        let words = self.sung_line();
+        if words.is_empty() { return; }
+        let galley = ui.painter().layout(words, heavy(32.0), TEXT, area.width() * 0.72);
+        ui.painter().galley(pos2(view.left() + 56.0, view.bottom() - 60.0 - galley.size().y), galley, TEXT);
+    }
+    fn sung_line(&self) -> String {
+        self.lyrics.as_ref().and_then(|(_, l)| l.as_ref()?.as_ref().ok()?.as_ref()).filter(|l| l.synced).and_then(|l| Some(l.lines[self.sung(l)?].1.clone())).unwrap_or_default()
     }
 
     fn lyrics_view(&mut self, ui: &mut Ui, area: Rect, size: f32) {
@@ -283,62 +535,132 @@ impl App {
     }
     /// What plays next, down the right side of the window.
     pub fn queue_panel(&mut self, ui: &mut Ui, area: Rect) {
-        ui.painter().rect_filled(area, CornerRadius { ne: self.round(ui.ctx()), ..CornerRadius::ZERO }, SURFACE);
-        ui.painter().vline(area.left(), area.y_range(), Stroke::new(1.0, LINE));
+        const STEP: f32 = 54.0;
+        let round = self.round(ui.ctx());
+        ui.painter().rect_filled(area, CornerRadius { ne: round, se: if self.open { round } else { 0 }, ..CornerRadius::ZERO }, SURFACE);
         let x = area.left() + 18.0;
-        line(ui, pos2(x, area.top() + TOP + 14.0), Align2::LEFT_CENTER, 200.0, "Queue", bold(16.0), TEXT);
-        let list = Rect::from_min_max(pos2(area.left() + 8.0, area.top() + TOP + 34.0), area.max - vec2(2.0, 0.0));
-        if self.queue.is_empty() {
-            line(ui, pos2(x, list.top() + 14.0), Align2::LEFT_CENTER, PANEL - 40.0, "Nothing queued.", regular(13.0), SECOND);
-            return;
-        }
+        let list = Rect::from_min_max(pos2(area.left() + 8.0, area.top() + TOP), area.max - vec2(2.0, 0.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(list).id_salt("queue"), |ui| {
             ui.set_clip_rect(list.intersect(area));
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                let r = pages::space(ui, self.queue.len() as f32 * 46.0 + 8.0);
+                let heading = |ui: &mut Ui, text: &str| {
+                    let r = pages::space(ui, 44.0);
+                    line(ui, pos2(x, r.center().y + 3.0), Align2::LEFT_CENTER, PANEL - 36.0, text, bold(17.0), TEXT);
+                    r
+                };
+                let own = self.own.clone();
+                if !own.is_empty() {
+                    let r = heading(ui, "Your queue");
+                    if self.pill(ui, "clear-queue", Rect::from_center_size(pos2(area.right() - 48.0, r.center().y + 3.0), vec2(62.0, 28.0)), None, "Clear", false).clicked() { self.ask(Ask::SetQueue(vec![])); }
+                    let r = pages::space(ui, own.len() as f32 * STEP + 8.0);
+                    let pointer = ui.input(|i| i.pointer.latest_pos());
+                    // While a row is held, the others make room for it.
+                    let target = self.lifted.and(pointer).map(|p| (((p.y - r.top()) / STEP).max(0.0) as usize).min(own.len() - 1));
+                    let mut dropped = None;
+                    for (i, track) in own.iter().enumerate() {
+                        let slot = match (self.lifted, target) {
+                            (Some(from), Some(to)) if i > from && i <= to => i - 1,
+                            (Some(from), Some(to)) if i < from && i >= to => i + 1,
+                            _ => i,
+                        };
+                        let slot = ui.ctx().animate_value_with_time(Id::unique(("own-slot", &track.uri, i)), slot as f32, if self.lifted.is_some() { 0.12 } else { 0.0 });
+                        let held = self.lifted == Some(i);
+                        let y = if held { pointer.map_or(0.0, |p| p.y - r.top() - STEP / 2.0) } else { slot * STEP };
+                        let rect = Rect::from_min_size(r.min + vec2(0.0, y), vec2(PANEL - 18.0, STEP - 4.0));
+                        let response = ui.interact(rect, Id::unique(("own", i)), Sense::click_and_drag()).on_hover_cursor(CursorIcon::Grab);
+                        if response.drag_started() { self.lifted = Some(i); }
+                        if held { ui.painter().rect_filled(rect, 11.0, CARD_HIGH); ui.ctx().set_cursor_icon(CursorIcon::Grabbing); }
+                        let over = response.contains_pointer() && self.lifted.is_none();
+                        self.queue_row(ui, rect, track, over);
+                        if over && self.icon_button(ui, ("unqueue", i), Icon::Close, rect.right_center() - vec2(20.0, 0.0), 12.0, SECOND, "Remove").clicked() {
+                            let mut left = own.clone();
+                            left.remove(i);
+                            self.ask(Ask::SetQueue(left));
+                        }
+                        if held && response.drag_stopped() { dropped = Some((i, target.unwrap_or(i))); }
+                        response.context_menu(|ui| self.track_menu(ui, "", std::slice::from_ref(track)));
+                    }
+                    if let Some((from, to)) = dropped {
+                        let mut moved = own.clone();
+                        let track = moved.remove(from);
+                        moved.insert(to, track);
+                        self.lifted = None;
+                        self.own = moved.clone();
+                        self.ask(Ask::SetQueue(moved));
+                    }
+                }
+                let source = self.source();
+                heading(ui, &source.map_or("Next up".to_owned(), |s| format!("Next from {s}")));
+                if self.queue.is_empty() {
+                    let r = pages::space(ui, 40.0);
+                    line(ui, pos2(x, r.top() + 12.0), Align2::LEFT_CENTER, PANEL - 40.0, if self.route.is_some() { "Only shown when playing on this computer." } else { "Nothing after this." }, regular(13.0), SECOND);
+                    return;
+                }
+                let r = pages::space(ui, self.queue.len() as f32 * STEP + 8.0);
                 for (i, track) in self.queue.clone().iter().enumerate() {
-                    let rect = Rect::from_min_size(r.min + vec2(0.0, i as f32 * 46.0), vec2(PANEL - 18.0, 44.0));
+                    let rect = Rect::from_min_size(r.min + vec2(0.0, i as f32 * STEP), vec2(PANEL - 18.0, STEP - 4.0));
                     if !ui.is_rect_visible(rect) { continue; }
                     let response = ui.interact(rect, Id::unique(("queue", i)), Sense::click());
-                    if response.hovered() { ui.painter().rect_filled(rect, 6.0, white(0.06)); }
-                    let art = Rect::from_center_size(rect.left_center() + vec2(26.0, 0.0), Vec2::splat(34.0));
-                    self.cover(ui, art, &track.art.small, 4.0);
-                    let width = rect.width() - 104.0;
-                    line(ui, pos2(art.right() + 10.0, rect.center().y - 8.0), Align2::LEFT_CENTER, width, &track.name, regular(13.0), TEXT);
-                    line(ui, pos2(art.right() + 10.0, rect.center().y + 9.0), Align2::LEFT_CENTER, width, &track.artist_line(), regular(12.0), SECOND);
-                    line(ui, rect.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, 50.0, &clock(track.duration_ms), regular(12.0), SECOND);
-                    response.context_menu(|ui| self.track_menu(ui, track));
+                    self.queue_row(ui, rect, track, false);
+                    if response.hovered() { ui.painter().rect_filled(rect, 11.0, white(0.05)); }
+                    response.context_menu(|ui| self.track_menu(ui, "", std::slice::from_ref(track)));
                 }
             });
         });
     }
+    fn queue_row(&mut self, ui: &mut Ui, rect: Rect, track: &Track, over: bool) {
+        if over { ui.painter().rect_filled(rect, 11.0, white(0.07)); }
+        let art = Rect::from_center_size(rect.left_center() + vec2(30.0, 0.0), Vec2::splat(40.0));
+        self.cover(ui, art, &track.art.small, 8.0);
+        let width = rect.width() - 112.0;
+        line(ui, pos2(art.right() + 11.0, rect.center().y - 9.0), Align2::LEFT_CENTER, width, &track.name, medium(13.5), TEXT);
+        line(ui, pos2(art.right() + 11.0, rect.center().y + 9.5), Align2::LEFT_CENTER, width, &track.artist_line(), regular(12.5), SECOND);
+        if !over { line(ui, rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, 50.0, &clock(track.duration_ms), regular(12.0), SECOND); }
+    }
 
+    /// Where the cover, or the record with its arm, goes in a mini player this big.
+    fn mini_art(&self, window: Rect) -> Rect {
+        let size = (window.width() - 72.0).min(window.height() - 226.0).max(80.0);
+        let art = Rect::from_center_size(pos2(window.center().x, window.top() + 46.0 + size / 2.0), Vec2::splat(size));
+        if self.settings.look != Look::Vinyl { return art; }
+        Rect::from_center_size(art.center(), vec2((size * record::WIDE / 2.0).min(window.width() - 28.0), size))
+    }
     pub fn mini_player(&mut self, ui: &mut Ui, window: Rect) {
         self.paint_backdrop(ui, window, CornerRadius::same(12));
+        let track = self.now.track.clone();
+        let look = self.settings.look;
+        if look == Look::Poster && let Some(cover) = track.as_ref().and_then(|t| self.covers.get(&t.art.large)) {
+            let area = Rect::from_min_size(window.min, vec2(window.width(), window.height() * 0.8));
+            ui.painter().add(melted(area, cover.texture.id(), 12.0, |_, y| 1.0 - ease((y - 0.5) / 0.5)));
+        }
         ui.painter().rect_stroke(window, 12, Stroke::new(1.0, white(0.12)), StrokeKind::Inside);
-        self.visualizer(ui, Rect::from_min_max(pos2(window.left() + 2.0, window.bottom() - 84.0), window.max - vec2(2.0, 1.0)), 1.0);
-        if self.icon_button(ui, "mini-close", Icon::Close, pos2(window.right() - 24.0, window.top() + 22.0), 14.0, white(0.75), "Close the mini player").clicked() { self.set_mini(ui.ctx(), false); }
-        let Some(track) = self.now.track.clone() else {
+        self.visualizer(ui, Rect::from_min_max(pos2(window.left() + 6.0, window.bottom() - 84.0), window.max - vec2(6.0, 1.0)), 1.0);
+        let top = window.top() + 22.0;
+        if self.icon_button(ui, "mini-close", Icon::Close, pos2(window.right() - 24.0, top), 14.0, white(0.8), "Close the mini player").clicked() { self.set_mini(ui.ctx(), false); }
+        if self.icon_button(ui, "mini-big", Icon::Max, pos2(window.right() - 54.0, top), 14.0, white(0.8), "Open the big player").clicked() { self.unfold(ui.ctx()); }
+        self.look_button(ui, "mini-look", pos2(window.left() + 24.0, top), 16.0);
+        let Some(track) = track else {
             line(ui, window.center(), Align2::CENTER_CENTER, window.width() - 40.0, "Pick something to play.", medium(14.0), white(0.7));
             return;
         };
-        let size = (window.width() - 72.0).min(window.height() - 226.0).max(80.0);
-        let art = Rect::from_center_size(pos2(window.center().x, window.top() + 42.0 + size / 2.0), Vec2::splat(size));
-        ui.painter().add(egui::Shadow { offset: [0, 10], blur: 36, spread: 0, color: Color32::from_black_alpha(110) }.as_shape(art, 8));
-        self.cover(ui, art, &track.art.large, 8.0);
+        let art = self.mini_art(window);
+        match look {
+            Look::Cover => self.song_cover(ui, art, 16.0, 1.0),
+            Look::Vinyl => self.record(ui, "mini", art, &track),
+            Look::Poster => {}
+        }
         let (left, right) = (window.left() + 26.0, window.right() - 26.0);
-        let mut y = art.bottom() + 26.0;
-        line(ui, pos2(left, y), Align2::LEFT_CENTER, right - left - 40.0, &track.name, bold(15.0), TEXT);
-        line(ui, pos2(left, y + 20.0), Align2::LEFT_CENTER, right - left - 40.0, &track.artist_line(), regular(13.0), white(0.62));
-        let liked = self.liked.get(&track.uri).copied().unwrap_or(false);
-        if self.icon_button(ui, "mini-star", if liked { Icon::StarFilled } else { Icon::Star }, pos2(right - 8.0, y + 10.0), 17.0, if liked { TEXT } else { white(0.7) }, "Like").clicked() { self.like(&track.uri); }
+        let mut y = art.bottom() + 24.0;
+        line(ui, pos2(left, y), Align2::LEFT_CENTER, right - left - 40.0, &track.name, bold(15.5), TEXT);
+        line(ui, pos2(left, y + 20.0), Align2::LEFT_CENTER, right - left - 40.0, &track.artist_line(), regular(13.0), white(0.66));
+        self.star(ui, "mini-star", pos2(right - 8.0, y + 10.0), 17.0, &track.uri);
         y += 46.0;
         self.seek_bar(ui, "mini-seek", Rect::from_min_max(pos2(left, y - 2.0), pos2(right, y + 2.0)));
         y += 34.0;
         self.transport(ui, "mini", pos2(window.center().x, y), 26.0, 56.0);
         self.shuffle_button(ui, "mini", pos2(left + 8.0, y), 16.0, white(0.6));
         self.repeat_button(ui, "mini", pos2(right - 8.0, y), 16.0, white(0.6));
-        let words = self.lyrics.as_ref().and_then(|(_, l)| l.as_ref()?.as_ref().ok()?.as_ref()).and_then(|l| Some(l.lines[self.sung(l)?].1.clone())).unwrap_or_default();
+        let words = self.sung_line();
         line(ui, pos2(window.center().x, (y + 44.0).min(window.bottom() - 18.0)), Align2::CENTER_CENTER, window.width() - 36.0, &words, semibold(13.0), white(0.9));
     }
 
@@ -346,24 +668,39 @@ impl App {
     fn visualizer(&mut self, ui: &Ui, rect: Rect, strength: f32) {
         let levels = self.analyzer.shown;
         if levels.iter().all(|v| *v < 0.003) { return; }
+        let blur = self.settings.visualizer_blur.min(24);
         match self.settings.visualizer {
             Visualizer::Off => {}
             Visualizer::Bars => {
                 let texture = self.kept(ui.ctx(), "bars", || egui::ColorImage::new([1, 64], (0..64).map(|y| white(egui::lerp(0.48..=0.05, y as f32 / 63.0))).collect()));
-                let slot = rect.width() / (BANDS * 2) as f32;
-                let wide = (slot * 0.56).min(14.0);
-                for i in 0..BANDS * 2 {
-                    let height = mirrored(&levels, i) * rect.height() * 0.82;
+                // Thin bars about nine points apart, however wide the window is.
+                let count = ((rect.width() / if rect.width() > 500.0 { 9.0 } else { 6.5 }) as usize / 2 * 2).max(8);
+                let slot = rect.width() / count as f32;
+                let wide = slot * 0.5;
+                let mut soft = (blur > 0).then(|| soft::Soft::new(rect, blur));
+                for (i, level) in mirrored(&levels, count).into_iter().enumerate() {
+                    let height = (level * rect.height() * 0.88).max(wide * level.min(0.02) * 50.0);
                     if height < 1.0 { continue; }
                     let x = rect.left() + (i as f32 + 0.5) * slot;
                     let bar = Rect::from_min_max(pos2(x - wide / 2.0, rect.bottom() - height), pos2(x + wide / 2.0, rect.bottom()));
-                    let radius = (wide / 2.0).min(height / 2.0) as u8;
+                    if let Some(soft) = &mut soft {
+                        soft.strip(bar.left(), bar.right(), bar.top(), |y| strength / 1.6 * egui::lerp(0.48..=0.05, ((y - bar.top()) / height).clamp(0.0, 1.0)));
+                        continue;
+                    }
+                    let radius = (wide / 2.0).min(height / 2.0).round() as u8;
                     ui.painter().add(RectShape::filled(bar, CornerRadius { nw: radius, ne: radius, sw: 0, se: 0 }, TEXT.gamma_multiply(strength / 1.6)).with_round_to_pixels(false).with_texture(texture, UV));
                 }
+                if let Some(soft) = soft { soft.paint(ui); }
             }
             Visualizer::Wave => {
                 let points = wave(&levels, rect);
                 let crest = points.iter().map(|p| p.y).fold(f32::MAX, f32::min);
+                if blur > 0 {
+                    let down = |y: f32| ((y - crest) / (rect.bottom() - crest).max(1.0)).clamp(0.0, 1.0);
+                    let mut soft = soft::Soft::new(rect, blur);
+                    soft.wave(&points, 1.6, |y| strength * egui::lerp(0.5..=0.0, down(y)), |y| strength * egui::lerp(0.18..=0.01, down(y)));
+                    return soft.paint(ui);
+                }
                 let mut mesh = Mesh::default();
                 for p in &points {
                     let at = (p.y - crest) / (rect.bottom() - crest).max(1.0);
@@ -382,7 +719,7 @@ impl App {
                     white(t * t * (3.0 - 2.0 * t))
                 }).collect()));
                 let mean = |r: std::ops::Range<usize>| levels[r.clone()].iter().sum::<f32>() / r.len() as f32;
-                let (bass, mids) = (mean(0..4), mean(6..BANDS));
+                let (bass, mids) = (mean(0..BANDS / 6), mean(BANDS / 4..BANDS));
                 for (w, h, alpha) in [(0.46 + 0.24 * bass, 0.7 + 0.3 * bass, 0.10 + 0.42 * bass), (0.2 + 0.12 * mids, 0.45 + 0.2 * mids, 0.05 + 0.36 * mids)] {
                     let size = vec2(rect.width() * w * 2.0, rect.height() * h * 1.3);
                     ui.painter().with_clip_rect(rect.expand2(vec2(0.0, 80.0))).image(texture, Rect::from_min_size(pos2(rect.center().x - size.x / 2.0, rect.bottom() - size.y), size), UV, white(alpha * strength.min(1.0)));
@@ -392,17 +729,58 @@ impl App {
     }
     #[cfg(debug_assertions)]
     pub fn pretend_levels(&mut self) {
-        self.analyzer.shown = std::array::from_fn(|i| (0.85 - i as f32 * 0.026) * (0.62 + 0.38 * (i as f32 * 1.9).sin().abs()));
+        self.analyzer.shown = std::array::from_fn(|i| (0.85 - i as f32 * 0.0088) * (0.5 + 0.3 * (i as f32 * 0.9).sin().abs() + 0.2 * (i as f32 * 2.7).cos().abs()));
     }
 }
-/// The picture is mirrored, with the bass in the middle.
-fn mirrored(levels: &[f32; BANDS], i: usize) -> f32 {
-    if i < BANDS { levels[BANDS - 1 - i] } else { levels[(i - BANDS).min(BANDS - 1)] }
+/// The capsule inside the strip at the window's foot, and the cover inside that.
+pub fn bar_of(area: Rect) -> Rect {
+    Rect::from_min_max(area.min + vec2(10.0, 6.0), area.max - vec2(10.0, 10.0))
+}
+fn bar_art(bar: Rect) -> Rect {
+    Rect::from_center_size(pos2(bar.left() + 41.0, bar.center().y), Vec2::splat(58.0))
+}
+/// A square cover filling `area` unstretched, as see-through as `alpha` says at each spot.
+fn melted(area: Rect, texture: egui::TextureId, round: f32, alpha: impl Fn(f32, f32) -> f32) -> Mesh {
+    const N: u32 = 24;
+    let ratio = area.width() / area.height();
+    let (u, v) = if ratio < 1.0 { (ratio, 1.0) } else { (1.0, 1.0 / ratio) };
+    let mut mesh = Mesh::with_texture(texture);
+    for row in 0..=N {
+        for column in 0..=N {
+            let (x, y) = (column as f32 / N as f32, row as f32 / N as f32);
+            // Tucked in at the window's round corners.
+            let tuck = |edge: u32| if (row == 0 || row == N) && column == edge { round * 0.3 } else { 0.0 };
+            let pos = area.lerp_inside(vec2(x, y)) + vec2(tuck(0) - tuck(N), (tuck(0) + tuck(N)) * if row == 0 { 1.0 } else { -1.0 });
+            mesh.vertices.push(egui::epaint::Vertex { pos, uv: pos2(0.5 + (x - 0.5) * u, 0.5 + (y - 0.5) * v), color: white(alpha(x, y)) });
+            if row < N && column < N {
+                let i = row * (N + 1) + column;
+                mesh.add_triangle(i, i + 1, i + N + 1);
+                mesh.add_triangle(i + 1, i + N + 1, i + N + 2);
+            }
+        }
+    }
+    mesh
+}
+/// `count` bars from the bands, mirrored, with the bass in the middle.
+fn mirrored(levels: &[f32; BANDS], count: usize) -> Vec<f32> {
+    let half = count / 2;
+    let step = BANDS as f32 / half as f32;
+    let one = |i: usize| {
+        let (from, to) = (i as f32 * step, (i + 1) as f32 * step);
+        if step > 1.0 {
+            // Several bands to a bar: the loudest one shows.
+            return levels[from as usize..(to.ceil() as usize).min(BANDS)].iter().copied().fold(0.0, f32::max);
+        }
+        let at = ((from + to) / 2.0 - 0.5).clamp(0.0, (BANDS - 1) as f32);
+        egui::lerp(levels[at as usize]..=levels[(at as usize + 1).min(BANDS - 1)], at.fract())
+    };
+    (0..half).rev().chain(0..half).map(one).collect()
 }
 fn wave(levels: &[f32; BANDS], rect: Rect) -> Vec<Pos2> {
-    let slots = BANDS * 2;
+    let slots = 48;
     let floor = rect.bottom() - 2.0;
-    let level = |i: isize| mirrored(levels, i.clamp(0, slots as isize - 1) as usize);
+    let calm = mirrored(levels, slots);
+    let level = |i: isize| calm[i.clamp(0, slots as isize - 1) as usize];
     let mut knots = vec![pos2(rect.left(), floor)];
     knots.extend((0..slots as isize).map(|k| {
         let soft = 0.25 * level(k - 1) + 0.5 * level(k) + 0.25 * level(k + 1);
@@ -420,4 +798,19 @@ fn wave(levels: &[f32; BANDS], rect: Rect) -> Vec<Pos2> {
     }
     points.push(knots[knots.len() - 1]);
     points
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn any_number_of_bars_is_mirrored_with_the_bass_in_the_middle() {
+        let levels = std::array::from_fn(|i| 1.0 - i as f32 / BANDS as f32);
+        for count in [8, 50, 144, 420] {
+            let bars = mirrored(&levels, count);
+            assert_eq!(bars.len(), count);
+            assert!((0..count).all(|i| bars[i] == bars[count - 1 - i]));
+            assert!(bars[count / 2] > 0.95 && bars[0] <= 0.25);
+        }
+    }
 }

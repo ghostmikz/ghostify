@@ -38,6 +38,14 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
 pub fn ease(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
 }
+/// Slow at both ends, for things that travel.
+pub fn glide(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (2.0 - 2.0 * t).powi(3) / 2.0 }
+}
+pub fn between(a: Rect, b: Rect, t: f32) -> Rect {
+    Rect::from_min_max(a.min.lerp(b.min, t), a.max.lerp(b.max, t))
+}
 pub fn textured(ui: &Ui, rect: Rect, radius: impl Into<CornerRadius>, texture: egui::TextureId, tint: Color32) {
     ui.painter().add(RectShape::filled(rect, radius, tint).with_texture(texture, UV));
 }
@@ -49,7 +57,7 @@ impl App {
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
         let hover = ui.ctx().animate_bool_with_time(response.id.with("h"), response.hovered(), 0.12);
         let press = ui.ctx().animate_bool_with_time(response.id.with("p"), response.is_pointer_button_down_on(), 0.08);
-        if hover > 0.0 { ui.painter().rect_filled(rect, 7.0, white(0.09 * hover)); }
+        if hover > 0.0 { ui.painter().circle_filled(center, rect.width() / 2.0, white(0.11 * hover)); }
         self.icons.paint(ui.painter(), icon, center, size * (1.0 - 0.08 * press), mix(color, TEXT, hover * 0.7));
         response
     }
@@ -70,8 +78,8 @@ impl App {
         let press = ui.ctx().animate_bool_with_time(response.id.with("p"), response.is_pointer_button_down_on(), 0.08);
         let rect = rect.shrink(press);
         let (fill, ink) = if strong { (mix(TEXT, Color32::from_gray(205), hover), BLACK) } else { (mix(white(0.08), white(0.17), hover), TEXT) };
-        ui.painter().rect_filled(rect, 8.0, fill);
-        let galley = ui.painter().layout_no_wrap(text.to_owned(), semibold(13.5), ink);
+        ui.painter().rect_filled(rect, rect.height() / 2.0, fill);
+        let galley = ui.painter().layout_no_wrap(text.to_owned(), semibold(14.5), ink);
         let gap = if icon.is_some() { 22.0 } else { 0.0 };
         let left = rect.center().x - (galley.size().x + gap) / 2.0;
         if let Some(icon) = icon {
@@ -83,17 +91,17 @@ impl App {
     /// A strip of choices with a sliding marker. Returns the newly picked index.
     pub fn choice(&mut self, ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, rect: Rect, names: &[&str], picked: usize) -> Option<usize> {
         let id = ui.scope_id().with(id);
-        ui.painter().rect_filled(rect, 8.0, CARD);
+        ui.painter().rect_filled(rect, rect.height() / 2.0, CARD);
         let width = rect.width() / names.len() as f32;
         let slot = |i: f32| Rect::from_min_size(rect.min + vec2(i * width, 0.0), vec2(width, rect.height())).shrink(3.0);
         let at = ui.ctx().animate_value_with_time(id, picked as f32, 0.16);
-        ui.painter().rect_filled(slot(at), 6.0, SELECTED);
+        ui.painter().rect_filled(slot(at), slot(at).height() / 2.0, SELECTED);
         let mut choice = None;
         for (i, name) in names.iter().enumerate() {
             let response = ui.interact(slot(i as f32), id.with(i), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, i == picked, *name));
             let color = if i == picked || response.hovered() { TEXT } else { SECOND };
-            line(ui, slot(i as f32).center(), Align2::CENTER_CENTER, width - 8.0, name, medium(12.5), color);
+            line(ui, slot(i as f32).center(), Align2::CENTER_CENTER, width - 8.0, name, medium(13.0), color);
             if response.clicked() && i != picked { choice = Some(i); }
         }
         choice
@@ -140,7 +148,7 @@ impl App {
     }
     /// A labelled box of text to type in.
     pub fn field(&mut self, ui: &mut Ui, rect: Rect, text: &mut String, hint: &str, secret: bool) -> Response {
-        ui.painter().rect(rect, 8.0, CARD, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        ui.painter().rect(rect, 14.0, CARD_HIGH, Stroke::new(1.0, BORDER), StrokeKind::Inside);
         ui.place(rect.shrink2(vec2(14.0, 0.0)), egui::TextEdit::singleline(text).hint_text(egui::RichText::new(hint).color(SECOND)).password(secret)
             .font(regular(14.5)).frame(egui::Frame::NONE).align(egui::Align2::LEFT_CENTER).desired_width(rect.width() - 28.0))
     }
