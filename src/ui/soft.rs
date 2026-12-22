@@ -68,11 +68,11 @@ impl Soft {
             }
         }
     }
-    pub fn paint(mut self, ui: &egui::Ui) {
+    pub fn paint(mut self, ui: &egui::Ui, id: &str) {
         self.blur();
         let image = ColorImage::new([self.width, self.height], self.light.iter().map(|v| Color32::from_white_alpha((v.clamp(0.0, 1.0) * 255.0).round() as u8)).collect());
-        // Each window keeps one picture and repaints it.
-        let id = egui::Id::unique(("soft", ui.ctx().viewport_id()));
+        // Each place keeps one picture and repaints it.
+        let id = egui::Id::unique(("soft", id));
         let kept = ui.ctx().data(|d| d.get_temp::<TextureHandle>(id));
         let texture = match kept {
             Some(mut texture) => { texture.set(image, TextureOptions::LINEAR); texture }

@@ -89,6 +89,8 @@ impl App {
             if let Some(cover) = cover { ui.painter().add(RectShape::filled(bar, 22.0, white(alpha)).with_texture(cover.backdrop.id(), Rect::from_min_max(pos2(0.0, 0.42), pos2(1.0, 0.58)))); }
         }
         ui.painter().rect(bar, 22.0, Color32::from_black_alpha(70), Stroke::new(1.0, white(0.10)), StrokeKind::Inside);
+        // Behind the buttons, and clear of the round corners.
+        self.visualizer(ui, "bar", Rect::from_min_max(bar.min + vec2(20.0, 8.0), bar.max - vec2(20.0, 1.0)), 1.1);
         let soft = white(0.66);
         let y = bar.center().y;
         let center = bar.center().x;
@@ -98,9 +100,9 @@ impl App {
             self.cover(ui, art, &track.art.small, 13.0);
             let cover = ui.interact(art, Id::unique("bar-cover"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Open the big player");
             cover.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Open the big player"));
-            if cover.hovered() {
+            if cover.hovered() || self.mini_hover {
                 ui.painter().rect_filled(art, 13.0, Color32::from_black_alpha(130));
-                self.icons.paint(ui.painter(), Icon::Max, art.center(), 19.0, fg());
+                self.icons.paint(ui.painter(), Icon::Up, art.center(), 24.0, fg());
             }
             if cover.clicked() {
                 self.open = true;
@@ -250,17 +252,18 @@ impl App {
             return;
         };
         let body = Rect::from_min_max(view.min + vec2(64.0, TOP + 16.0), view.max - vec2(64.0, 64.0));
-        // A record needs room for its arm.
-        let ratio = if look == Look::Vinyl { record::WIDE / 2.0 } else { 1.0 };
-        let gap = (body.width() * 0.06).clamp(36.0, 88.0);
-        let tall = body.height().min(body.width() * 0.46 / ratio).clamp(150.0, 640.0);
-        let beside = (body.width() - tall * ratio - gap).min(560.0);
-        let alone = Rect::from_min_size(pos2(body.center().x - (tall * ratio + gap + beside) / 2.0, body.center().y - tall / 2.0), vec2(tall * ratio, tall));
+        let tall = body.height().min(body.width() * 0.46).clamp(150.0, 640.0);
+        // A record sits just where the cover would; its arm needs room beside it.
+        let arm = if look == Look::Vinyl { record::ARM / 2.0 } else { 0.0 };
+        let space = (body.width() * 0.06).clamp(36.0, 88.0);
+        let gap = if arm > 0.0 { space.max(tall * arm + 30.0) } else { space };
+        let beside = (body.width() - tall - gap).min(560.0);
+        let alone = Rect::from_min_size(pos2(body.center().x - (tall + gap + beside) / 2.0, body.center().y - tall / 2.0), Vec2::splat(tall));
         // Beside the lyrics, its buttons go underneath.
         const UNDER: f32 = 196.0;
         let column = (body.width() * 0.36).clamp(240.0, 450.0);
-        let slim = (column / ratio).min(body.height() - UNDER).max(110.0);
-        let paired = Rect::from_min_size(pos2(body.left() + (column - slim * ratio) / 2.0, body.center().y - (slim + UNDER) / 2.0), vec2(slim * ratio, slim));
+        let slim = (column / (1.0 + arm * 2.0)).min(body.height() - UNDER).max(110.0);
+        let paired = Rect::from_min_size(pos2(body.left() + (column - slim) / 2.0, body.center().y - (slim + UNDER) / 2.0), Vec2::splat(slim));
         let art = between(alone, paired, split);
 
         ui.scope(|ui| {
@@ -268,7 +271,7 @@ impl App {
             if look == Look::Poster { self.poster(ui, view, &track, egui::lerp(0.56..=0.46, split), round as u8, !words); }
             if self.settings.visualizer != Visualizer::Off {
                 let high = (view.height() * 0.2).clamp(80.0, 180.0);
-                self.visualizer(ui, Rect::from_min_max(pos2(view.left(), view.bottom() - high), view.max).translate(slide), 1.3);
+                self.visualizer(ui, "big", Rect::from_min_max(pos2(view.left(), view.bottom() - high), view.max).translate(slide), 1.3);
             }
         });
         // The cover travels between its place in the bar or mini player and here.
@@ -313,7 +316,7 @@ impl App {
                 let panel = Rect::from_min_size(pos2(body.left(), paired.bottom() + 22.0), vec2(column, 174.0)).translate(slide);
                 self.controls(ui, "npw", panel, &track, false);
             });
-            let side = Rect::from_min_max(pos2(body.left() + column + gap, body.top()), body.max).translate(slide);
+            let side = Rect::from_min_max(pos2(body.left() + column + space, body.top()), body.max).translate(slide);
             ui.scope_builder(egui::UiBuilder::new().max_rect(side).id_salt("side"), |ui| {
                 ui.set_opacity(show);
                 self.lyrics_view(ui, side, (side.width() * 0.05).clamp(24.0, 38.0));
@@ -628,15 +631,15 @@ impl App {
         match shape {
             Shape::Strip => {
                 let size = window.height() - 26.0;
-                Rect::from_min_size(window.min + vec2(9.0, 8.0), vec2(size * if vinyl { record::WIDE / 2.0 } else { 1.0 }, size))
+                Rect::from_min_size(window.min + vec2(9.0, 8.0), Vec2::splat(size))
             }
-            Shape::Cover if vinyl => window.shrink(10.0),
+            Shape::Cover if vinyl => Rect::from_center_size(window.center(), Vec2::splat((window.height() - 20.0).min((window.width() - 12.0) / (1.0 + record::ARM)))),
             Shape::Cover => window,
             Shape::Full => {
                 let size = (window.width() - 72.0).min(window.height() - 226.0).max(80.0);
                 let art = Rect::from_center_size(pos2(window.center().x, window.top() + 46.0 + size / 2.0), Vec2::splat(size));
                 if !vinyl { return art; }
-                Rect::from_center_size(art.center(), vec2((size * record::WIDE / 2.0).min(window.width() - 28.0), size))
+                Rect::from_center_size(art.center(), Vec2::splat(size.min((window.width() - 12.0) / (1.0 + record::ARM))))
             }
         }
     }
@@ -676,7 +679,7 @@ impl App {
     }
     /// One thin row: cover, names, buttons and the time along the foot.
     fn mini_strip(&mut self, ui: &mut Ui, window: Rect, track: &Track) {
-        self.visualizer(ui, Rect::from_min_max(pos2(window.left() + 6.0, window.top() + 14.0), window.max - vec2(6.0, 1.0)), 0.6);
+        self.visualizer(ui, "mini", Rect::from_min_max(pos2(window.left() + 6.0, window.top() + 14.0), window.max - vec2(6.0, 1.0)), 0.6);
         let art = self.mini_art(window, Shape::Strip);
         if self.settings.look == Look::Vinyl { self.record(ui, "mini", art, track); } else { self.song_cover(ui, art, 9.0, 0.0); }
         let y = art.center().y;
@@ -684,7 +687,7 @@ impl App {
         let gap = size * 1.7;
         let middle = window.right() - 16.0 - gap - size / 2.0;
         self.transport(ui, "mini", pos2(middle, y), size, gap);
-        let left = art.right() + 12.0;
+        let left = art.right() + 12.0 + if self.settings.look == Look::Vinyl { art.width() / 2.0 * record::ARM } else { 0.0 };
         let width = middle - gap - size / 2.0 - 12.0 - left;
         line(ui, pos2(left, y - 9.0), Align2::LEFT_CENTER, width, &track.name, semibold(13.5), fg());
         // Under the pointer the artist makes way for the window's buttons.
@@ -714,7 +717,7 @@ impl App {
             ui.painter().add(melted(area, cover.texture.id(), 12.0, |_, y| 1.0 - ease((y - 0.5) / 0.5)));
         }
         ui.painter().rect_stroke(window, 12, Stroke::new(1.0, white(0.12)), StrokeKind::Inside);
-        self.visualizer(ui, Rect::from_min_max(pos2(window.left() + 6.0, window.bottom() - 84.0), window.max - vec2(6.0, 1.0)), 1.0);
+        self.visualizer(ui, "mini", Rect::from_min_max(pos2(window.left() + 6.0, window.bottom() - 84.0), window.max - vec2(6.0, 1.0)), 1.0);
         let top = window.top() + 22.0;
         self.mini_tools(ui, pos2(window.right() - 82.0, top), 29.0, Shape::Full);
         self.look_button(ui, "mini-look", pos2(window.left() + 24.0, top), 16.0);
@@ -744,7 +747,7 @@ impl App {
     }
 
     // ---- the visualizer: Ghostly's three styles ----
-    fn visualizer(&mut self, ui: &Ui, rect: Rect, strength: f32) {
+    fn visualizer(&mut self, ui: &Ui, id: &str, rect: Rect, strength: f32) {
         let levels = self.analyzer.shown;
         if levels.iter().all(|v| *v < 0.003) { return; }
         let blur = self.settings.visualizer_blur.min(24);
@@ -769,7 +772,7 @@ impl App {
                     let radius = (wide / 2.0).min(height / 2.0).round() as u8;
                     ui.painter().add(RectShape::filled(bar, CornerRadius { nw: radius, ne: radius, sw: 0, se: 0 }, fg().gamma_multiply(strength / 1.6)).with_round_to_pixels(false).with_texture(texture, UV));
                 }
-                if let Some(soft) = soft { soft.paint(ui); }
+                if let Some(soft) = soft { soft.paint(ui, id); }
             }
             Visualizer::Wave => {
                 let points = wave(&levels, rect);
@@ -778,7 +781,7 @@ impl App {
                     let down = |y: f32| ((y - crest) / (rect.bottom() - crest).max(1.0)).clamp(0.0, 1.0);
                     let mut soft = soft::Soft::new(rect, blur);
                     soft.wave(&points, 1.6, |y| strength * egui::lerp(0.5..=0.0, down(y)), |y| strength * egui::lerp(0.18..=0.01, down(y)));
-                    return soft.paint(ui);
+                    return soft.paint(ui, id);
                 }
                 let mut mesh = Mesh::default();
                 for p in &points {

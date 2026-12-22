@@ -21,6 +21,11 @@ const PANEL: f32 = 310.0;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Side { None, Lyrics }
 
+/// How often a window draws while music plays. The bar's small visualizer is
+/// fine with half, which spares the battery.
+#[derive(Clone, Copy)]
+enum Pace { Full, Half }
+
 /// What a mini window of some size has room for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Shape { Full, Cover, Strip }
@@ -131,7 +136,7 @@ pub struct App {
     resized: Option<Instant>,
     /// The theme egui's own parts were last given.
     dressed: Option<bool>,
-    /// Pretends the pointer is over the mini player, for a screenshot.
+    /// Pretends the pointer is over the mini player or the bar's cover, for a screenshot.
     mini_hover: bool,
     /// Holds the fold still, to look at it in a screenshot.
     morph: Option<f32>,
@@ -666,7 +671,7 @@ impl App {
     fn sidebar(&mut self, ui: &mut Ui, area: Rect) {
         const LIST: f32 = 52.0;
         let x = area.left();
-        self.icons.paint(ui.painter(), Icon::Ghost, pos2(x + 30.0, area.top() + 28.0), 26.0, fg());
+        self.logo(ui, pos2(x + 30.0, area.top() + 28.0), 26.0);
         line(ui, pos2(x + 52.0, area.top() + 28.0), Align2::LEFT_CENTER, 150.0, "Ghostly", heavy(19.0), fg());
         let mut y = area.top() + TOP + 8.0;
         let page = self.page().to_owned();
@@ -791,18 +796,20 @@ impl App {
 }
 
 impl App {
-    /// Keeps the picture moving while `showing` a visualizer, and otherwise only as often as the clock needs.
-    fn animate(&mut self, ctx: &egui::Context, showing: bool) {
+    /// Keeps the visualizer moving, and otherwise draws only as often as the clock needs.
+    fn animate(&mut self, ctx: &egui::Context, pace: Pace) {
         let dt = self.last_frame.elapsed().as_secs_f32().min(0.1);
         self.last_frame = Instant::now();
         let on = self.settings.visualizer != Visualizer::Off;
-        if let Some(core) = &self.core { core.tap.wanted.store((self.open || self.mini) && on && self.now.playing, Ordering::Relaxed); }
+        if let Some(core) = &self.core { core.tap.wanted.store(on && self.now.playing, Ordering::Relaxed); }
         // A mini window nobody can see isn't redrawn, so it can't finish leaving by itself.
         if self.mini_leaving.is_some_and(|at| at.elapsed() > Duration::from_millis(350)) { self.end_mini(ctx); }
         let playing = self.now.playing;
-        if showing && on && let Some(core) = &self.core {
+        if on && let Some(core) = &self.core {
             let moving = self.analyzer.step(&core.tap, playing, dt);
-            if playing || moving { ctx.request_repaint(); }
+            if playing || moving {
+                match pace { Pace::Full => ctx.request_repaint(), Pace::Half => ctx.request_repaint_after(Duration::from_millis(33)) }
+            }
         }
         if playing { ctx.request_repaint_after(Duration::from_millis(250)); }
         self.update_backdrop(ctx);
@@ -816,7 +823,7 @@ impl App {
         }
         self.keys(&ctx);
         self.dress(&ctx);
-        self.animate(&ctx, self.open);
+        self.animate(&ctx, if self.open { Pace::Full } else { Pace::Half });
         let window = ui.max_rect();
         let round = self.round(&ctx);
         let (max, full) = ctx.input(|i| (i.viewport().maximized.unwrap_or(false), i.viewport().fullscreen.unwrap_or(false)));
@@ -872,7 +879,7 @@ impl App {
         self.covers.update(&ctx);
         self.keys(&ctx);
         self.dress(&ctx);
-        self.animate(&ctx, true);
+        self.animate(&ctx, Pace::Full);
         let _cover = on_cover(true);
         let window = ui.max_rect();
         if self.mini_leaving.is_none() && self.mini_shown == 1.0 { self.remember(&ctx, Sizes { mini: window.size().into(), ..self.settings.sizes }); }
@@ -994,6 +1001,7 @@ impl App {
             "select" => { self.go("spotify:playlist:0"); self.picked = ("spotify:playlist:0".into(), [1, 2, 4].into()); self.sort = Some((Sort::Title, true)); }
             "dialog" => { self.go("home"); self.dialog = Some((Dialog::New(vec![]), "Winter nights".into())); }
             "failed" => { self.go("home"); self.status = Status::Failed("The player keeps stopping.".into()); }
+            "barhover" => self.mini_hover = true,
             s if s.starts_with("morph") => {
                 // Halfway through the way between the bar or the mini window and the big player.
                 self.settings.look = if s.contains("vinyl") { Look::Vinyl } else { Look::Cover };

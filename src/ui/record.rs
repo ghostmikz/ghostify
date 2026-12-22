@@ -3,25 +3,24 @@
 use super::*;
 use eframe::egui::{ColorImage, Pos2, TextureId, epaint::{Mesh, Vertex}};
 
-/// How wide the record and its arm are together, against the record's radius.
-pub const WIDE: f32 = 2.26;
+/// How far the arm reaches past the record's right edge, against its radius.
+pub const ARM: f32 = 0.3;
 const LABEL: f32 = 0.513;
 const REACH: f32 = 1.24;
 const SPIN: f32 = 28.0;
 
-/// Where the record and its arm sit.
+/// Where the record sits: in the middle of its area, with the arm reaching out of it.
 #[derive(Clone, Copy)]
 pub struct Place { pub center: Pos2, pub radius: f32, pivot: Pos2 }
 impl Place {
     pub fn new(area: Rect) -> Self {
-        let radius = (area.height() * 0.5).min(area.width() / WIDE);
-        let center = pos2(area.center().x - radius * (WIDE / 2.0 - 1.0), area.center().y);
+        let (center, radius) = (area.center(), area.size().min_elem() / 2.0);
         Self { center, radius, pivot: center + vec2(1.11, -0.62) * radius }
     }
     /// The space for a record whose label is `label`.
     pub fn around(label: Rect) -> Rect {
         let radius = label.width() / 2.0 / LABEL;
-        Rect::from_center_size(label.center() + vec2(radius * (WIDE / 2.0 - 1.0), 0.0), vec2(WIDE, 2.0) * radius)
+        Rect::from_center_size(label.center(), Vec2::splat(radius * 2.0))
     }
     pub fn label(&self) -> Rect { Rect::from_center_size(self.center, Vec2::splat(self.radius * LABEL * 2.0)) }
     /// The arm's direction with the needle `part` of the way through the song.

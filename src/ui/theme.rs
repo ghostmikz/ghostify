@@ -128,7 +128,7 @@ macro_rules! icons {
 icons! {
     Play => "play", Pause => "pause", Next => "next", Previous => "previous", Star => "star", StarFilled => "star_filled",
     Shuffle => "shuffle", Repeat => "repeat", Home => "home", Library => "library", Search => "search", Queue => "queue",
-    Lyrics => "lyrics", Back => "back", Right => "right", Down => "down", Close => "close", Min => "min", Max => "max",
+    Lyrics => "lyrics", Back => "back", Right => "right", Down => "down", Up => "up", Close => "close", Min => "min", Max => "max",
     Mini => "mini", Volume => "volume", Quiet => "quiet", Plus => "plus", Wave => "wave", Settings => "settings",
     More => "more", Note => "note", Ghost => "ghost",
     Clock => "clock", Devices => "devices", Disc => "disc", Replay => "replay",

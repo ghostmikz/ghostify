@@ -6,7 +6,7 @@ impl App {
     pub fn sign_in(&mut self, ui: &mut Ui, window: Rect) {
         let center = window.center();
         let mut y = center.y - 220.0;
-        self.icons.paint(ui.painter(), Icon::Ghost, pos2(center.x, y + 20.0), 92.0, fg());
+        self.logo(ui, pos2(center.x, y + 20.0), 92.0);
         y += 96.0;
         line(ui, pos2(center.x, y), Align2::CENTER_CENTER, 500.0, "Ghostly", heavy(34.0), fg());
         y += 44.0;

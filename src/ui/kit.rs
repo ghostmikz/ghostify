@@ -51,6 +51,12 @@ pub fn textured(ui: &Ui, rect: Rect, radius: impl Into<CornerRadius>, texture: e
 }
 
 impl App {
+    /// The white ghost, on its black tile where the page is white.
+    pub fn logo(&mut self, ui: &Ui, center: Pos2, size: f32) {
+        if !light() { return self.icons.paint(ui.painter(), Icon::Ghost, center, size, fg()); }
+        ui.painter().rect_filled(Rect::from_center_size(center, Vec2::splat(size * 1.1)), size * 0.27, Color32::BLACK);
+        self.icons.paint(ui.painter(), Icon::Ghost, center, size * 0.86, Color32::WHITE);
+    }
     pub fn icon_button(&mut self, ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, icon: Icon, center: Pos2, size: f32, color: Color32, label: &str) -> Response {
         let rect = Rect::from_center_size(center, Vec2::splat((size + 12.0).max(28.0)));
         let response = ui.interact(rect, ui.scope_id().with(id), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(label);
