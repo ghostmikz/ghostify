@@ -1,73 +1,145 @@
-# Ghostly for desktop
+<div align="center">
 
-A Spotify player for Linux with the look of Ghostly for Android. Written from scratch in Rust.
+<img src="assets/ghostly.svg" width="96" alt="">
 
-## What it does
+# Ghostly
 
-- Home, search, library, liked songs, playlists, albums and artists
-- A full player with three looks (cover, spinning record, poster) and large lyrics that follow the song
-- Three calm visualizers: bars, wave and glow, as sharp or blurred as you like
-- A mini player in its own window, with the current lyric line. Shrink it to just the cover or a thin strip
-- Light and dark themes, following the desktop if you like, and windows that open at the size you left them
-- A queue you can rearrange, "Play next", and a sleep timer
-- Make, rename and delete playlists, sort them, and pick several songs at once
-- Drag songs onto a playlist in the sidebar, or up and down inside your own playlists
-- Save albums and follow artists
-- Keeps playing similar songs when the music runs out (can be turned off)
-- Plays on your phone or speakers too
-- Replay: your top songs, artists and albums
-- Stays in the top bar when you close the window
-- Lossless sound, if your plan has it
-- If Soloist won't play, it can use Spotify's own app instead
+**A Spotify player for the Linux desktop, written from scratch in Rust.**<br>
+The player takes its colours from the album you're listening to.
+
+[Install](#install) &nbsp;·&nbsp; [First start](#first-start) &nbsp;·&nbsp; [Shortcuts](#shortcuts) &nbsp;·&nbsp; [How it works](#how-it-works)
+
+<br>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/hero-dark.webp">
+  <img src="docs/readme/hero-light.webp" width="100%" alt="Ghostly's home page, with the mini player floating in front">
+</picture>
+
+</div>
+
+## The player
+
+<img src="docs/readme/player.webp" width="100%" alt="The full player: a spinning record, lyrics that follow the song and a visualizer, changing colour with each album">
+
+Lyrics follow the song, and clicking a line jumps to it. The record turns while the music plays, and you can pick up the needle and put it down anywhere in the song.
+
+<br>
+
+<img src="docs/readme/looks.webp" width="100%" alt="Four albums in the full player, each in its own colours">
+
+Show the album as a **cover**, a **record** or a **poster**. Behind it, pick a visualizer: **bars**, **wave** or **glow**, as sharp or as soft as you like.
+
+## The mini player
+
+<img src="docs/readme/mini.webp" width="100%" alt="The mini player as a card, a small square cover and a thin strip">
+
+A window of its own that shows the line being sung. Shrink it down to just the cover, or to a thin strip.
+
+## Your library
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/readme/playlist.webp" alt="A playlist page"></td>
+    <td width="50%"><img src="docs/readme/queue.webp" alt="The queue beside a playlist, in the light theme"></td>
+  </tr>
+  <tr>
+    <td valign="top"><b>Playlists</b><br>Make, rename, sort, filter and delete them. Save albums and follow artists.</td>
+    <td valign="top"><b>Queue, light or dark</b><br>Rearrange what's next, or drop a song in with "Play next". The theme can follow your desktop.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/readme/drag.webp" alt="Dragging three songs onto a playlist in the sidebar"></td>
+    <td><img src="docs/readme/replay.webp" alt="Replay, showing the top song and top artists"></td>
+  </tr>
+  <tr>
+    <td valign="top"><b>Drag and drop</b><br>Pick several songs and drop them on a playlist, or move them around inside your own.</td>
+    <td valign="top"><b>Replay</b><br>Your top songs, artists and albums, over 4 weeks, 6 months or a year.</td>
+  </tr>
+</table>
+
+**And the rest**
+
+- **Lossless sound**, if your plan has it
+- **Keeps playing** similar songs when the music runs out, unless you turn that off
+- **Other devices**: send the music to your phone or speakers
+- **Sleep timer**, media keys and a top bar icon, so closing the window doesn't stop the music
+- **A backup**: if Spotify's player component won't run, Ghostly can use Spotify's own app instead
 
 ## Install
 
-You need Rust, Spotify Premium and a desktop with PipeWire.
+You need **Spotify Premium**, a 64-bit Intel or AMD computer, a desktop with **PipeWire**, and **Rust 1.95** or newer.
 
-    ./install.sh
+```sh
+git clone https://github.com/ghostmikz/ghostly-desktop
+cd ghostly-desktop
+./install.sh
+```
+
+Ghostly then appears among your apps. `./install.sh remove` takes it out again.
 
 ## First start
 
-1. Paste the Client ID of your app from https://developer.spotify.com/dashboard. Its redirect address must be `http://127.0.0.1:8989/login`. The app you made for Spotifast works.
-2. Paste a Soloist key from https://developer.spotify.com/dashboard/soloist.
-3. In the Spotify app, open the list of devices and choose Ghostly. This is needed once.
+1. **Connect your account.** Create an app in the [Spotify dashboard](https://developer.spotify.com/dashboard), set its redirect address to `http://127.0.0.1:8989/login`, and paste its Client ID into Ghostly.
+2. **Turn on the sound.** Paste a key from the [Soloist page](https://developer.spotify.com/dashboard/soloist).
+3. **Choose Ghostly once.** Open the list of devices in the Spotify app and pick Ghostly. After that it remembers.
 
 ## Shortcuts
 
-| Key | Does |
-| --- | --- |
-| Space | Play or pause |
-| Ctrl+Left, Ctrl+Right | Previous, next |
-| Ctrl+Up, Ctrl+Down | Volume |
-| Ctrl+F | Search |
-| Ctrl+L | Lyrics |
-| Ctrl+U | Queue |
-| Ctrl+M | Mini player |
-| Alt+Left, Alt+Right | Back, forward |
-| F11 | Full screen |
-| Ctrl+click, Shift+click, Ctrl+A | Pick several songs |
-| Delete | Take the picked songs off your playlist |
-| Enter | Play the selected song |
-| Ctrl+Q | Quit |
-| Esc | Close the big player |
+| Playing | | Getting around | |
+| :-- | :-- | :-- | :-- |
+| Play or pause | <kbd>Space</kbd> | Search | <kbd>Ctrl</kbd> <kbd>F</kbd> |
+| Previous, next | <kbd>Ctrl</kbd> <kbd>←</kbd> <kbd>→</kbd> | Lyrics | <kbd>Ctrl</kbd> <kbd>L</kbd> |
+| Volume | <kbd>Ctrl</kbd> <kbd>↑</kbd> <kbd>↓</kbd> | Queue | <kbd>Ctrl</kbd> <kbd>U</kbd> |
+| Play the selected song | <kbd>Enter</kbd> | Mini player | <kbd>Ctrl</kbd> <kbd>M</kbd> |
+| Full screen | <kbd>F11</kbd> | Back, forward | <kbd>Alt</kbd> <kbd>←</kbd> <kbd>→</kbd> |
+| Close the big player | <kbd>Esc</kbd> | Quit | <kbd>Ctrl</kbd> <kbd>Q</kbd> |
+
+In a list, <kbd>Ctrl</kbd> or <kbd>Shift</kbd> click picks several songs, <kbd>Ctrl</kbd> <kbd>A</kbd> picks them all, and <kbd>Delete</kbd> takes them off your playlist.
 
 ## How it works
 
-Sound comes from Soloist, Spotify's own player, which Ghostly downloads, starts, updates and restarts if it stops. It plays straight to your speakers. The visualizer only listens to a copy, so it can't disturb the music. Lyrics come from LRCLIB.
+```mermaid
+flowchart LR
+    S([Spotify]) --> P[Soloist<br>Spotify's own player] --> O([Your speakers])
+    P -. a copy .-> V[Visualizer]
+    S --> G[Ghostly]
+    L([LRCLIB lyrics]) --> G
+    G -- runs and controls --> P
+    V --> G
+```
 
-- `src/soloist.rs` runs the player
-- `src/spotify.rs` signs in and asks Spotify's Web API
-- `src/core.rs` connects those to the window
-- `src/tray.rs` is the icon in the top bar
-- `src/backup.rs` opens Spotify's own app
-- `src/history.rs` counts what you play here, for Replay. It stays on your computer
-- `src/ui/` is the window
+The sound comes from Soloist, Spotify's own player. Ghostly downloads it, starts it, keeps it up to date and restarts it if it stops. It plays straight to your speakers, and the visualizer only listens to a copy, so it can't disturb the music.
 
-## Tests
+For Replay, Ghostly also keeps its own count of what you play. That count stays on your computer.
 
-    cargo test
-    cargo test real_ -- --ignored
+<details>
+<summary><b>For developers</b></summary>
+
+<br>
+
+| File | What it does |
+| :-- | :-- |
+| `src/soloist.rs` | Runs the player |
+| `src/spotify.rs` | Signs in and talks to Spotify's Web API |
+| `src/core.rs` | Connects those to the window |
+| `src/spectrum.rs` | Turns the sound into the visualizer |
+| `src/lyrics.rs` | Finds and times the lyrics |
+| `src/history.rs` | Counts what you play here, for Replay |
+| `src/tray.rs` | The icon in the top bar |
+| `src/backup.rs` | Opens Spotify's own app |
+| `src/ui/` | The window, drawn with [egui](https://github.com/emilk/egui) |
+
+```sh
+cargo test
+cargo test real_ -- --ignored
+```
 
 The second line downloads the real player, plays a test tone to a silent output and asks LRCLIB for lyrics.
 
-GPL-3.0-or-later. The font is Inter, under the SIL Open Font License. The record and its arm come from Ghostly for Android, which adapted them from [ReChord](https://github.com/dabestakoh/ReChord) (GPLv3).
+</details>
+
+## Credits
+
+Ghostly is free software under the [GPL, version 3 or later](LICENSE). It isn't made or endorsed by Spotify.
+
+The record and its arm come from [Ghostly for Android](https://github.com/ghostmikz/ghostly), which adapted them from [ReChord](https://github.com/dabestakoh/ReChord) (GPLv3). The typeface is [Inter](https://rsms.me/inter/), under the SIL Open Font License. The music in the pictures is Creative Commons: see [who made it](docs/readme/CREDITS.md).
