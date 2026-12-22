@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Ghostly
+Comment=Play your Spotify music
+Exec=ghostly
+Icon=dev.ghostmikz.Ghostly
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=music;spotify;lyrics;
+StartupWMClass=dev.ghostmikz.Ghostly

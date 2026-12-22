@@ -1,0 +1,150 @@
+//! Files and secrets. Every file is replaced whole, so a crash or a full disk
+//! can't leave half a settings file behind.
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::{io::Write, path::{Path, PathBuf}};
+
+#[derive(Clone, Debug)]
+pub struct Dirs {
+    pub config: PathBuf,
+    pub state: PathBuf,
+    pub cache: PathBuf,
+}
+impl Dirs {
+    pub fn new() -> anyhow::Result<Self> {
+        let home = PathBuf::from(std::env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("HOME is not set"))?);
+        let at = |var: &str, fallback: &str| {
+            std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(fallback)).join("ghostly-desktop")
+        };
+        let dirs = Self {
+            config: at("XDG_CONFIG_HOME", ".config"),
+            state: at("XDG_STATE_HOME", ".local/state"),
+            cache: at("XDG_CACHE_HOME", ".cache"),
+        };
+        for dir in [&dirs.config, &dirs.state, &dirs.cache] {
+            private_dir(dir)?;
+        }
+        Ok(dirs)
+    }
+}
+
+pub fn private_dir(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+}
+
+pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let staged = path.with_extension(format!("tmp{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let result = (|| {
+        let mut file = std::fs::File::create(&staged)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&staged, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&staged);
+    }
+    result
+}
+pub fn save<T: Serialize>(path: &Path, value: &T) {
+    if let Err(error) = serde_json::to_vec_pretty(value).map_err(std::io::Error::from).and_then(|b| write(path, &b)) {
+        log::warn!("Couldn't save {}: {error}", path.display());
+    }
+}
+/// Reads a JSON file. One that can't be read is set aside, not overwritten.
+pub fn load<T: DeserializeOwned + Default>(path: &Path) -> T {
+    let Ok(bytes) = std::fs::read(path) else { return T::default() };
+    serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+        log::warn!("{} is damaged ({error}); starting fresh", path.display());
+        let _ = std::fs::rename(path, path.with_extension("damaged"));
+        T::default()
+    })
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Visualizer {
+    Off,
+    #[default]
+    Bars,
+    Wave,
+    Glow,
+}
+impl Visualizer {
+    pub const ALL: [Self; 4] = [Self::Bars, Self::Wave, Self::Glow, Self::Off];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Bars => "Bars",
+            Self::Wave => "Wave",
+            Self::Glow => "Glow",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub client_id: String,
+    pub volume: u8,
+    pub visualizer: Visualizer,
+    /// Spotify's own quality number, 2 (normal) to 5 (lossless). None leaves it to Spotify.
+    pub quality: Option<u8>,
+    pub normalize: bool,
+    /// Moves lyrics against the music, for Bluetooth speakers that lag.
+    pub lyrics_offset_ms: i64,
+    pub player_key_saved: bool,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            client_id: String::new(),
+            volume: 50,
+            visualizer: Visualizer::Bars,
+            quality: None,
+            normalize: true,
+            lyrics_offset_ms: 0,
+            player_key_saved: false,
+        }
+    }
+}
+
+const ATTRIBUTES: [(&str, &str); 2] = [("app", "ghostly-desktop"), ("kind", "spotify-refresh-token")];
+
+pub async fn read_token() -> anyhow::Result<Option<String>> {
+    let keyring = oo7::Keyring::new().await?;
+    keyring.unlock().await?;
+    let Some(item) = keyring.search_items(&ATTRIBUTES).await?.into_iter().next() else { return Ok(None) };
+    Ok(Some(String::from_utf8(item.secret().await?.as_bytes().to_vec())?))
+}
+pub async fn save_token(token: &str) -> anyhow::Result<()> {
+    let keyring = oo7::Keyring::new().await?;
+    keyring.unlock().await?;
+    keyring.create_item("Ghostly: Spotify sign-in", &ATTRIBUTES, token, true).await?;
+    Ok(())
+}
+pub async fn delete_token() -> anyhow::Result<()> {
+    oo7::Keyring::new().await?.delete(&ATTRIBUTES).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn settings_survive_a_round_trip_and_damage_is_set_aside() {
+        let dir = std::env::temp_dir().join(format!("ghostly-store-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let settings = Settings { volume: 7, ..Default::default() };
+        save(&path, &settings);
+        assert_eq!(load::<Settings>(&path), settings);
+        std::fs::write(&path, r#"{"volume": 9, "from_the_future": 1}"#).unwrap();
+        assert_eq!(load::<Settings>(&path).volume, 9);
+        std::fs::write(&path, "{half").unwrap();
+        assert_eq!(load::<Settings>(&path), Settings::default());
+        assert!(path.with_extension("damaged").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
