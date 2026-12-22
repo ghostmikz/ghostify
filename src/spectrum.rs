@@ -58,11 +58,18 @@ pub async fn listen(tap: Arc<Tap>) {
             wait = (wait * 2).min(Duration::from_secs(8));
             continue;
         };
-        wait = Duration::from_secs(1);
+        let started = std::time::Instant::now();
         if let Err(error) = record(&tap, serial, pid).await {
             log::debug!("Visualizer: {error}");
         }
         tap.clear();
+        if started.elapsed() > Duration::from_secs(3) {
+            wait = Duration::from_secs(1);
+        } else if tap.wanted.load(Ordering::Relaxed) {
+            // It ended at once, so trying again right away would only do the same.
+            tokio::time::sleep(wait).await;
+            wait = (wait * 2).min(Duration::from_secs(30));
+        }
     }
 }
 async fn find(pid: u32) -> Option<u64> {
@@ -81,13 +88,16 @@ fn stream_of(dump: &Value, pid: u32) -> Option<u64> {
     objects.iter().find_map(|o| {
         let p = props(o);
         let ours = same(&p["application.process.id"]) || p["client.id"].as_u64().is_some_and(|c| clients.contains(&c));
-        (p["media.class"] == "Stream/Output/Audio" && ours).then(|| p["object.serial"].as_u64())?
+        // The player's own client entry carries the same media class, but only the node can be heard.
+        (o["type"] == "PipeWire:Interface:Node" && p["media.class"] == "Stream/Output/Audio" && ours).then(|| p["object.serial"].as_u64())?
     })
 }
+/// Marked internal, since this is the player's own sound and never a microphone:
+/// otherwise the desktop shows its microphone icon.
 async fn record(tap: &Tap, serial: u64, pid: u32) -> anyhow::Result<()> {
     let mut child = Command::new("pw-record")
         .args(["--target", &serial.to_string(), "--raw", "--format", "f32", "--rate", "48000", "--channels", "2", "--latency", "20ms"])
-        .args(["-P", "{ node.name=ghostly-visualizer node.passive=true node.dont-reconnect=true node.dont-fallback=true }", "-"])
+        .args(["-P", "{ media.class=Stream/Input/Audio/Internal node.name=ghostly-visualizer node.passive=true node.dont-reconnect=true node.dont-fallback=true }", "-"])
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null())
         .kill_on_drop(true).spawn()?;
     let mut out = child.stdout.take().ok_or_else(|| anyhow::anyhow!("no output"))?;
@@ -184,7 +194,7 @@ mod tests {
     #[test]
     fn only_the_players_own_stream_is_picked() {
         let dump = json!([
-            {"id":5,"type":"PipeWire:Interface:Client","info":{"props":{"pipewire.sec.pid":42}}},
+            {"id":5,"type":"PipeWire:Interface:Client","info":{"props":{"pipewire.sec.pid":42,"application.process.id":42,"media.class":"Stream/Output/Audio","object.serial":89}}},
             {"id":8,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Stream/Output/Audio","application.process.id":"7","object.serial":80}}},
             {"id":9,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Stream/Output/Audio","client.id":5,"object.serial":90}}}]);
         assert_eq!(stream_of(&dump, 42), Some(90));

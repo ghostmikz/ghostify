@@ -10,6 +10,7 @@ pub const TEXT: Color32 = Color32::WHITE;
 pub const SECOND: Color32 = Color32::from_rgb(142, 142, 147);
 pub const BORDER: Color32 = Color32::from_rgb(42, 42, 45);
 pub const SELECTED: Color32 = Color32::from_rgb(90, 90, 94);
+pub const LINE: Color32 = Color32::from_rgb(30, 30, 33);
 pub const FAINT: Color32 = Color32::from_rgb(90, 90, 94);
 pub const ACCENT: Color32 = Color32::from_rgb(250, 45, 72);
 
@@ -48,21 +49,21 @@ pub fn install(ctx: &egui::Context) {
         style.interaction.selectable_labels = false;
         style.spacing.item_spacing = egui::Vec2::ZERO;
         style.spacing.menu_margin = egui::Margin::same(6);
-        style.spacing.button_padding = egui::vec2(10.0, 7.0);
+        style.spacing.button_padding = egui::vec2(10.0, 5.0);
         style.spacing.scroll = egui::style::ScrollStyle::floating();
         style.text_styles.insert(egui::TextStyle::Body, regular(14.0));
-        style.text_styles.insert(egui::TextStyle::Button, medium(13.5));
+        style.text_styles.insert(egui::TextStyle::Button, regular(13.5));
         let v = &mut style.visuals;
         v.override_text_color = Some(TEXT);
         v.panel_fill = BLACK;
         v.window_fill = CARD;
         v.window_stroke = egui::Stroke::new(1.0, BORDER);
-        v.menu_corner_radius = 12.into();
+        v.menu_corner_radius = 10.into();
         v.extreme_bg_color = CARD;
         v.selection.bg_fill = Color32::from_rgb(70, 70, 76);
         v.popup_shadow = egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(140) };
         for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
-            w.corner_radius = 8.into();
+            w.corner_radius = 6.into();
             w.bg_stroke = egui::Stroke::NONE;
             w.expansion = 0.0;
         }

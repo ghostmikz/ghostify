@@ -44,12 +44,13 @@ pub fn textured(ui: &Ui, rect: Rect, radius: impl Into<CornerRadius>, texture: e
 
 impl App {
     pub fn icon_button(&mut self, ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, icon: Icon, center: Pos2, size: f32, color: Color32, label: &str) -> Response {
-        let rect = Rect::from_center_size(center, Vec2::splat((size + 14.0).max(30.0)));
+        let rect = Rect::from_center_size(center, Vec2::splat((size + 12.0).max(28.0)));
         let response = ui.interact(rect, ui.scope_id().with(id), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(label);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
         let hover = ui.ctx().animate_bool_with_time(response.id.with("h"), response.hovered(), 0.12);
         let press = ui.ctx().animate_bool_with_time(response.id.with("p"), response.is_pointer_button_down_on(), 0.08);
-        self.icons.paint(ui.painter(), icon, center, size * (1.0 + 0.06 * hover - 0.12 * press), mix(color, TEXT, hover * 0.7));
+        if hover > 0.0 { ui.painter().rect_filled(rect, 7.0, white(0.09 * hover)); }
+        self.icons.paint(ui.painter(), icon, center, size * (1.0 - 0.08 * press), mix(color, TEXT, hover * 0.7));
         response
     }
     /// A round button on its own disc, like Ghostly's top buttons.
@@ -67,43 +68,43 @@ impl App {
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
         let hover = ui.ctx().animate_bool_with_time(response.id.with("h"), response.hovered(), 0.12);
         let press = ui.ctx().animate_bool_with_time(response.id.with("p"), response.is_pointer_button_down_on(), 0.08);
-        let rect = rect.shrink(press * 1.5);
+        let rect = rect.shrink(press);
         let (fill, ink) = if strong { (mix(TEXT, Color32::from_gray(205), hover), BLACK) } else { (mix(white(0.08), white(0.17), hover), TEXT) };
-        ui.painter().rect_filled(rect, rect.height() / 2.0, fill);
-        let galley = ui.painter().layout_no_wrap(text.to_owned(), semibold(14.0), ink);
-        let gap = if icon.is_some() { 24.0 } else { 0.0 };
+        ui.painter().rect_filled(rect, 8.0, fill);
+        let galley = ui.painter().layout_no_wrap(text.to_owned(), semibold(13.5), ink);
+        let gap = if icon.is_some() { 22.0 } else { 0.0 };
         let left = rect.center().x - (galley.size().x + gap) / 2.0;
         if let Some(icon) = icon {
-            self.icons.paint(ui.painter(), icon, pos2(left + 8.0, rect.center().y), 17.0, ink);
+            self.icons.paint(ui.painter(), icon, pos2(left + 7.0, rect.center().y), 14.0, ink);
         }
         ui.painter().galley(pos2(left + gap, rect.center().y - galley.size().y / 2.0), galley, ink);
         response
     }
-    /// Ghostly's sliding choice strip. Returns the newly picked index.
+    /// A strip of choices with a sliding marker. Returns the newly picked index.
     pub fn choice(&mut self, ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, rect: Rect, names: &[&str], picked: usize) -> Option<usize> {
         let id = ui.scope_id().with(id);
-        ui.painter().rect_filled(rect, rect.height() / 2.0, CARD);
+        ui.painter().rect_filled(rect, 8.0, CARD);
         let width = rect.width() / names.len() as f32;
         let slot = |i: f32| Rect::from_min_size(rect.min + vec2(i * width, 0.0), vec2(width, rect.height())).shrink(3.0);
         let at = ui.ctx().animate_value_with_time(id, picked as f32, 0.16);
-        ui.painter().rect_filled(slot(at), rect.height() / 2.0, SELECTED);
+        ui.painter().rect_filled(slot(at), 6.0, SELECTED);
         let mut choice = None;
         for (i, name) in names.iter().enumerate() {
             let response = ui.interact(slot(i as f32), id.with(i), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, i == picked, *name));
             let color = if i == picked || response.hovered() { TEXT } else { SECOND };
-            line(ui, slot(i as f32).center(), Align2::CENTER_CENTER, width - 8.0, name, semibold(13.0), color);
+            line(ui, slot(i as f32).center(), Align2::CENTER_CENTER, width - 8.0, name, medium(12.5), color);
             if response.clicked() && i != picked { choice = Some(i); }
         }
         choice
     }
     pub fn toggle(&mut self, ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, center: Pos2, on: bool, label: &str) -> bool {
-        let rect = Rect::from_center_size(center, vec2(44.0, 26.0));
+        let rect = Rect::from_center_size(center, vec2(38.0, 22.0));
         let response = ui.interact(rect, ui.scope_id().with(id), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, label));
         let t = ui.ctx().animate_bool_with_time(response.id, on, 0.15);
-        ui.painter().rect_filled(rect, 13.0, mix(Color32::from_rgb(57, 57, 61), TEXT, t));
-        ui.painter().circle_filled(pos2(egui::lerp(rect.left() + 13.0..=rect.right() - 13.0, t), center.y), 10.5, mix(TEXT, BLACK, t));
+        ui.painter().rect_filled(rect, 11.0, mix(Color32::from_rgb(57, 57, 61), TEXT, t));
+        ui.painter().circle_filled(pos2(egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, t), center.y), 8.5, mix(TEXT, BLACK, t));
         response.clicked()
     }
     /// A thin bar that thickens under the pointer. `Some` while it's dragged,
@@ -139,7 +140,7 @@ impl App {
     }
     /// A labelled box of text to type in.
     pub fn field(&mut self, ui: &mut Ui, rect: Rect, text: &mut String, hint: &str, secret: bool) -> Response {
-        ui.painter().rect(rect, 12.0, CARD, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        ui.painter().rect(rect, 8.0, CARD, Stroke::new(1.0, BORDER), StrokeKind::Inside);
         ui.place(rect.shrink2(vec2(14.0, 0.0)), egui::TextEdit::singleline(text).hint_text(egui::RichText::new(hint).color(SECOND)).password(secret)
             .font(regular(14.5)).frame(egui::Frame::NONE).align(egui::Align2::LEFT_CENTER).desired_width(rect.width() - 28.0))
     }

@@ -90,9 +90,6 @@ impl Art {
         // The 64 px size is too soft for list rows on a sharp screen.
         Self { small: at_least(120), medium: at_least(300), large: at_least(640) }
     }
-    pub fn is_empty(&self) -> bool {
-        self.small.is_empty()
-    }
 }
 
 impl Track {
@@ -233,7 +230,7 @@ mod tests {
         assert!(Track::from_api(&json!(null), None).is_none());
         let track = Track::from_api(&json!({"uri":"spotify:track:x","album":null}), None).unwrap();
         assert_eq!(track.name, "");
-        assert!(track.art.is_empty());
+        assert!(track.art == Art::default());
         assert!(Playback::from_soloist(&json!({}), 5).track.is_none());
     }
     #[test]

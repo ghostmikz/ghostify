@@ -1,6 +1,6 @@
 //! Pretend music for looking at every screen without an account.
 //! `ghostly --demo <folder with 1.png to 4.png> <folder for screenshots> [scene,scene]`
-use crate::{core::{Account, Content}, lyrics::{self, Lyrics}, model::*, store::{Dirs, Settings, Visualizer}, ui::App};
+use crate::{core::{Account, Content}, lyrics::{self, Lyrics}, model::*, store::{Dirs, Settings, Visualizer}, ui::{App, Windows}};
 use eframe::egui::{self, ScreenshotCallback, ViewportCommand};
 use std::{path::PathBuf, sync::{Arc, atomic::{AtomicUsize, Ordering}}, time::{Duration, Instant}};
 
@@ -31,7 +31,7 @@ impl Pretend {
 }
 
 struct Demo {
-    app: App,
+    windows: Windows,
     pretend: Pretend,
     out: PathBuf,
     scene: usize,
@@ -40,7 +40,7 @@ struct Demo {
     done: Arc<AtomicUsize>,
     scenes: Vec<String>,
 }
-const SCENES: [&str; 13] = ["home", "playlist", "library", "search", "settings", "player", "lyrics", "queue", "wave", "glow", "mini", "setup", "signin"];
+const SCENES: [&str; 14] = ["home", "playlist", "library", "search", "settings", "player", "lyrics", "queue", "lyricsqueue", "wave", "glow", "mini", "setup", "signin"];
 
 impl Demo {
     fn set(&mut self, ctx: &egui::Context) {
@@ -51,7 +51,7 @@ impl Demo {
         let words = "[00:01.00]Every line arrives on time\n[00:08.00]Soft and slow and never loud\n[00:15.00]This one is long enough that it has to wrap onto a second row\n[00:22.00]The current line is bright\n[00:29.00]And the others wait\n[00:36.00]\n[00:43.00]Click a line to jump to it\n[00:50.00]Scroll and it lets you read\n[00:57.00]Then finds its place again\n[01:04.00]One more to fill the page";
         let name = self.scenes[self.scene].clone();
         let name = name.as_str();
-        self.app.demo(name, ctx, Lyrics { lines: lyrics::parse(words), synced: true, instrumental: false }, playlists.clone(), tracks.clone(), match name {
+        self.windows.app().demo(name, ctx, Lyrics { lines: lyrics::parse(words), synced: true, instrumental: false }, playlists.clone(), tracks.clone(), match name {
             "home" => vec![("home".into(), page(Card::default(), tracks, vec![("Recently Played", cards.clone()), ("Your Artists", artists.clone())]))],
             "playlist" => vec![(playlists[0].uri.clone(), page(playlists[0].clone(), tracks, vec![]))],
             "library" => vec![("library".into(), page(Card::default(), &[], vec![("Albums", cards.clone()), ("Artists", artists)]))],
@@ -60,8 +60,27 @@ impl Demo {
         });
     }
 }
+/// The mini window must keep going while the big one is hidden, and close when told.
+fn check_windows(windows: Windows, ctx: egui::Context) {
+    std::thread::spawn(move || {
+        let age = || windows.app().frame_age();
+        let nap = |ms| std::thread::sleep(Duration::from_millis(ms));
+        nap(1500);
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::Minimized(true));
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+        nap(1500);
+        let worst = (0..40).map(|_| { nap(50); age() }).fold(0.0, f32::max);
+        println!("big window hidden: longest gap between mini frames {worst:.2} s");
+        ctx.send_viewport_cmd_to(crate::ui::mini_id(), ViewportCommand::Close);
+        ctx.request_repaint_of(crate::ui::mini_id());
+        nap(2500);
+        let open = windows.app().mini_open();
+        println!("after closing: mini open {open}, last frame {:.1} s ago", age());
+        std::process::exit(0);
+    });
+}
 impl eframe::App for Demo {
-    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) { self.app.logic(ctx, frame); }
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) { self.windows.logic(ctx, frame); }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if self.done.load(Ordering::SeqCst) > self.scene {
@@ -71,19 +90,20 @@ impl eframe::App for Demo {
             if self.scene == self.scenes.len() { std::process::exit(0); }
             self.set(&ctx);
         }
-        self.app.pretend_levels();
-        self.app.ui(ui, frame);
-        if self.since.elapsed() > Duration::from_millis(1500) && !self.asked {
+        self.windows.app().pretend_levels();
+        self.windows.ui(ui, frame);
+        if self.since.elapsed() > Duration::from_millis(1500) && !self.asked && self.scenes[0] != "hidden" {
             self.asked = true;
             let (path, done) = (self.out.join(format!("{}.png", self.scenes[self.scene])), self.done.clone());
-            ctx.send_viewport_cmd(ViewportCommand::Screenshot(ScreenshotCallback::new(move |image| {
+            let window = if self.scenes[self.scene] == "mini" { crate::ui::mini_id() } else { egui::ViewportId::ROOT };
+            ctx.send_viewport_cmd_to(window, ViewportCommand::Screenshot(ScreenshotCallback::new(move |image| {
                 let bytes: Vec<u8> = image.pixels().iter().flat_map(|p| p.to_array()).collect();
                 let [w, h] = image.resolution();
                 if let Err(error) = image::save_buffer(&path, &bytes, w as u32, h as u32, image::ColorType::Rgba8) { eprintln!("{error}"); }
                 done.fetch_add(1, Ordering::SeqCst);
             })));
         }
-        ctx.request_repaint();
+        if self.scenes[0] != "hidden" { ctx.request_repaint(); }
     }
 }
 pub fn run(dirs: Dirs, options: eframe::NativeOptions) -> anyhow::Result<()> {
@@ -93,9 +113,11 @@ pub fn run(dirs: Dirs, options: eframe::NativeOptions) -> anyhow::Result<()> {
     std::fs::create_dir_all(&out)?;
     eframe::run_native("Ghostly", options, Box::new(move |cc| {
         let settings = Settings { visualizer: Visualizer::Bars, ..Default::default() };
-        let mut demo = Demo { app: App::new(&cc.egui_ctx, dirs, settings, false)?, pretend: Pretend::new(&covers), out, scene: 0, since: Instant::now(), asked: false, done: Default::default(), scenes };
-        demo.app.demo_account(Account { id: "g".into(), name: "ghostmikz".into(), premium: true });
+        let mut app = App::new(&cc.egui_ctx, dirs, settings, false)?;
+        app.demo_account(Account { id: "g".into(), name: "ghostmikz".into(), premium: true });
+        let mut demo = Demo { windows: Windows::new(app), pretend: Pretend::new(&covers), out, scene: 0, since: Instant::now(), asked: false, done: Default::default(), scenes };
         demo.set(&cc.egui_ctx);
+        if demo.scenes[0] == "hidden" { check_windows(Windows(demo.windows.0.clone()), cc.egui_ctx.clone()); }
         Ok(Box::new(demo))
     })).map_err(|e| anyhow::anyhow!("{e}"))
 }

@@ -7,7 +7,7 @@ A Spotify player for Linux with the look of Ghostly for Android. Written from sc
 - Home, search, library, liked songs, playlists, albums and artists
 - A full player with large lyrics that follow the song. Click a line to jump to it
 - Three calm visualizers: bars, wave and glow
-- A mini player with the current lyric line
+- A mini player in its own window, with the current lyric line
 - Queue, likes, adding to playlists, media keys and desktop controls
 - Lossless sound, if your plan has it
 
@@ -32,10 +32,12 @@ You need Rust, Spotify Premium and a desktop with PipeWire.
 | Ctrl+Up, Ctrl+Down | Volume |
 | Ctrl+F | Search |
 | Ctrl+L | Lyrics |
+| Ctrl+U | Queue |
 | Ctrl+M | Mini player |
 | Alt+Left, Alt+Right | Back, forward |
 | F11 | Full screen |
-| Esc | Close the player |
+| Enter | Play the selected song |
+| Esc | Close the big player |
 
 ## How it works
 

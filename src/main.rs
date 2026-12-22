@@ -50,6 +50,6 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     };
     let settings: store::Settings = store::load(&dirs.config.join("settings.json"));
-    eframe::run_native("Ghostly", options, Box::new(move |cc| Ok(Box::new(ui::App::new(&cc.egui_ctx, dirs, settings, true)?))))
+    eframe::run_native("Ghostly", options, Box::new(move |cc| Ok(Box::new(ui::Windows::new(ui::App::new(&cc.egui_ctx, dirs, settings, true)?)))))
         .map_err(|error| anyhow::anyhow!("The window couldn't open: {error}"))
 }
