@@ -1,25 +1,32 @@
-//! Runs Spotify's Soloist player and keeps it running.
-//!
-//! Soloist plays straight to the desktop's own output. Nothing here touches
-//! its sound, so nothing here can make it silent. All we do is start it, talk
-//! to it over its local websocket, and start it again if it ever stops.
-//!
-//! The rest of the app only sees [`Cmd`] and [`Event`], so another player can
-//! stand in here later.
-use crate::{model::{Playback, Repeat, Track}, spotify::Backoff, store};
+//! Runs Spotify's Soloist player as a child process and restarts it when it stops. It plays
+//! directly to the desktop's audio output and is controlled over a local websocket.
+use crate::{
+    model::{Playback, Repeat, Track},
+    spotify::Backoff,
+    store,
+};
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{io::Read, path::{Path, PathBuf}, process::Stdio, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
-use tokio::{io::AsyncWriteExt, process::{Child, Command}, sync::mpsc::{UnboundedReceiver, UnboundedSender}};
-use tokio_tungstenite::tungstenite::Message;
+use std::{
+    io::Read,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use tokio::{
+    io::AsyncWriteExt,
+    process::{Child, Command},
+    sync::mpsc::{UnboundedReceiver, UnboundedSender},
+};
+use tokio_tungstenite::tungstenite::{self, Message};
 
-const DOWNLOAD: &str = "https://soloist-builds.spotifycdn.com/soloist_release_x86_64.tar.gz";
-const MAX_ARCHIVE: usize = 80 << 20;
-const MAX_FILE: u64 = 160 << 20;
-const DAY: u64 = 86_400;
+const DOWNLOAD_URL: &str = "https://soloist-builds.spotifycdn.com/soloist_release_x86_64.tar.gz";
+const MAX_ARCHIVE_BYTES: usize = 80 << 20;
+const MAX_FILE_BYTES: u64 = 160 << 20;
+const SECONDS_PER_DAY: u64 = 86_400;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Status {
@@ -46,11 +53,15 @@ pub enum Cmd {
     Activate,
     SetKey(String),
     Configure(Prefs),
-    /// Starts a player that has given up, without waiting.
+    /// Restarts a failed player without waiting for the backoff.
     Retry,
     Quit,
 }
 #[derive(Clone, Debug, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "at most a few events are in flight"
+)]
 pub enum Event {
     Status(Status),
     KeySaved,
@@ -79,36 +90,60 @@ struct Build {
 pub fn device_name() -> String {
     let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
     let host = host.trim();
-    if host.is_empty() { "Ghostly".into() } else { format!("Ghostly ({host})") }
+    if host.is_empty() {
+        "Ghostly".into()
+    } else {
+        format!("Ghostly ({host})")
+    }
 }
-fn now() -> Duration {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default()
+fn unix_time() -> Duration {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
 }
 
 pub struct Player {
-    /// Builds, Soloist's own data and its log.
+    /// Holds the builds, Soloist's data and its log.
     pub root: PathBuf,
     pub http: reqwest::Client,
     pub prefs: Prefs,
-    pub rx: UnboundedReceiver<Cmd>,
-    pub tx: UnboundedSender<Event>,
-    /// Tests run a stand-in instead of the real player.
+    pub commands: UnboundedReceiver<Cmd>,
+    pub events: UnboundedSender<Event>,
+    /// Overrides the downloaded player in tests.
     pub program: Option<PathBuf>,
 }
 #[derive(Debug, PartialEq)]
-enum End {
+enum ExitReason {
     Quit,
     Restart,
     Expired,
     Crashed,
 }
-type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+impl ExitReason {
+    fn from_status(status: std::process::ExitStatus) -> Self {
+        const BUILD_EXPIRED: i32 = 10;
+        if status.code() == Some(BUILD_EXPIRED) {
+            Self::Expired
+        } else {
+            Self::Crashed
+        }
+    }
+}
+
+enum Step {
+    Continue,
+    Reconnect,
+    Exit(ExitReason),
+}
+
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 impl Player {
-    fn tell(&self, event: Event) {
-        let _ = self.tx.send(event);
+    fn send_event(&self, event: Event) {
+        let _ = self.events.send(event);
     }
-    fn data(&self) -> PathBuf {
+    fn data_dir(&self) -> PathBuf {
         self.root.join("data")
     }
 
@@ -117,111 +152,148 @@ impl Player {
         let mut force_download = false;
         loop {
             if !self.prefs.key_saved {
-                self.tell(Event::Status(Status::NeedsKey));
-                match self.rx.recv().await {
+                self.send_event(Event::Status(Status::NeedsKey));
+                match self.commands.recv().await {
                     None | Some(Cmd::Quit) => return,
-                    Some(Cmd::Configure(prefs)) => self.prefs = Prefs { key_saved: self.prefs.key_saved, ..prefs },
-                    Some(Cmd::SetKey(key)) => {
-                        if let Err(error) = self.save_key(&key).await {
-                            self.tell(Event::Status(Status::Failed(format!("{error:#}"))));
-                            self.tell(Event::Problem(format!("{error:#}")));
+                    Some(Cmd::Configure(prefs)) => {
+                        self.prefs = Prefs {
+                            key_saved: self.prefs.key_saved,
+                            ..prefs
                         }
                     }
-                    Some(_) => self.tell(Event::Problem("Set up the player first.".into())),
+                    Some(Cmd::SetKey(key)) => {
+                        if let Err(error) = self.save_key(&key).await {
+                            self.send_event(Event::Status(Status::Failed(format!("{error:#}"))));
+                            self.send_event(Event::Problem(format!("{error:#}")));
+                        }
+                    }
+                    Some(_) => self.send_event(Event::Problem("Set up the player first.".into())),
                 }
                 continue;
             }
             let started = Instant::now();
-            let end = match self.program(force_download).await {
+            let end = match self.ensure_program(force_download).await {
                 Ok(program) => {
                     force_download = false;
-                    self.tell(Event::Status(match backoff.failures() {
+                    self.send_event(Event::Status(match backoff.failures() {
                         0 => Status::Starting,
                         1 | 2 => Status::Restarting,
                         _ => Status::Failed("Spotify's player keeps stopping.".into()),
                     }));
-                    let end = self.once(&program).await;
-                    self.tell(Event::Pid(None));
+                    let end = self.run_once(&program).await;
+                    self.send_event(Event::Pid(None));
                     end
                 }
                 Err(error) => Err(error),
             };
             match end {
-                Ok(End::Quit) => return,
-                Ok(End::Restart) => {
+                Ok(ExitReason::Quit) => return,
+                Ok(ExitReason::Restart) => {
                     backoff.reset();
                     continue;
                 }
-                Ok(End::Expired) => {
+                Ok(ExitReason::Expired) => {
                     log::info!("This Soloist build has expired");
                     force_download = true;
                 }
-                Ok(End::Crashed) => {}
+                Ok(ExitReason::Crashed) => {}
                 Err(error) => {
                     log::warn!("Player: {error:#}");
-                    self.tell(Event::Status(Status::Failed(format!("{error:#}"))));
+                    self.send_event(Event::Status(Status::Failed(format!("{error:#}"))));
                 }
             }
-            // A good long run earns a quick restart.
             if started.elapsed() > Duration::from_secs(60) {
                 backoff.reset();
             }
-            let wait = backoff.fail();
+            let wait = backoff.next_delay();
             log::info!("Starting the player again in {} s", wait.as_secs());
-            let resume = tokio::time::Instant::now() + wait;
-            loop {
-                tokio::select! {
-                    _ = tokio::time::sleep_until(resume) => break,
-                    cmd = self.rx.recv() => match cmd {
-                        None | Some(Cmd::Quit) => return,
-                        Some(Cmd::Configure(prefs)) => { self.prefs = prefs; break }
-                        Some(Cmd::SetKey(key)) => match self.save_key(&key).await {
-                            Ok(()) => break,
-                            Err(error) => self.tell(Event::Problem(format!("{error:#}"))),
-                        },
-                        Some(Cmd::Retry) => { backoff.reset(); break }
-                        Some(Cmd::Volume(v)) => self.prefs.volume = v,
-                        // A press while it's down is a good reason to try now.
-                        Some(_) => break,
-                    },
-                }
+            if !self.wait_before_restart(wait, &mut backoff).await {
+                return;
             }
         }
     }
 
-    /// Hands the key to Soloist over stdin, which stores it itself. It never
-    /// appears on a command line, where every program could read it.
+    /// Waits for the next attempt; most commands cut the wait short. Returns false to quit.
+    async fn wait_before_restart(&mut self, wait: Duration, backoff: &mut Backoff) -> bool {
+        let restart_at = tokio::time::Instant::now() + wait;
+        while let Ok(cmd) = tokio::time::timeout_at(restart_at, self.commands.recv()).await {
+            match cmd {
+                None | Some(Cmd::Quit) => return false,
+                Some(Cmd::Volume(volume)) => {
+                    self.prefs.volume = volume;
+                    continue;
+                }
+                Some(Cmd::Configure(prefs)) => self.prefs = prefs,
+                Some(Cmd::SetKey(key)) => {
+                    if let Err(error) = self.save_key(&key).await {
+                        self.send_event(Event::Problem(format!("{error:#}")));
+                        continue;
+                    }
+                }
+                Some(Cmd::Retry) => backoff.reset(),
+                Some(_) => {}
+            }
+            break;
+        }
+        true
+    }
+
+    /// Passes the key over stdin, because command lines are visible to other programs.
     async fn save_key(&mut self, key: &str) -> Result<()> {
         let key = key.trim();
-        ensure!(!key.is_empty() && key.len() <= 4096 && key.bytes().all(|b| b.is_ascii_graphic()), "That doesn't look like a Soloist key.");
-        let program = self.program(false).await?;
-        store::private_dir(&self.data())?;
+        ensure!(
+            !key.is_empty() && key.len() <= 4096 && key.bytes().all(|b| b.is_ascii_graphic()),
+            "That doesn't look like a Soloist key."
+        );
+        let program = self.ensure_program(false).await?;
+        store::private_dir(&self.data_dir())?;
         let mut child = Command::new(program)
-            .arg("setup-api-key").arg("--data-dir").arg(self.data())
-            .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true)
-            .spawn().context("The player couldn't start")?;
-        child.stdin.take().context("no stdin")?.write_all(format!("{key}\n").as_bytes()).await?;
-        let output = tokio::time::timeout(Duration::from_secs(15), child.wait_with_output()).await.context("The player took too long")??;
+            .arg("setup-api-key")
+            .arg("--data-dir")
+            .arg(self.data_dir())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .context("The player couldn't start")?;
+        child
+            .stdin
+            .take()
+            .context("no stdin")?
+            .write_all(format!("{key}\n").as_bytes())
+            .await?;
+        let output = tokio::time::timeout(Duration::from_secs(15), child.wait_with_output())
+            .await
+            .context("The player took too long")??;
         ensure!(output.status.success(), "Soloist didn't accept the key.");
         self.prefs.key_saved = true;
-        self.tell(Event::KeySaved);
+        self.send_event(Event::KeySaved);
         Ok(())
     }
 
-    async fn program(&self, force: bool) -> Result<PathBuf> {
+    async fn ensure_program(&self, force: bool) -> Result<PathBuf> {
         if let Some(program) = &self.program {
             return Ok(program.clone());
         }
         let builds = self.root.join("builds");
         store::private_dir(&builds)?;
-        let current: Build = store::load(&builds.join("current.json"));
+        let current: Build = store::load_json(&builds.join("current.json"));
         let path = builds.join(&current.digest).join("soloist");
-        let at = now().as_secs();
-        let usable = !current.digest.is_empty() && at < current.built + 90 * DAY && path.is_file();
+        let at = unix_time().as_secs();
+        let usable = !current.digest.is_empty()
+            && at < current.built + 90 * SECONDS_PER_DAY
+            && path.is_file();
         if usable && !force {
-            // Fetch the next build in the background; it's used at the next start.
-            if at > current.built + 60 * DAY && at > current.checked + DAY {
-                store::save(&builds.join("current.json"), &Build { checked: at, ..current });
+            // Download the new build in the background and use it at the next start.
+            if at > current.built + 60 * SECONDS_PER_DAY && at > current.checked + SECONDS_PER_DAY {
+                store::save_json(
+                    &builds.join("current.json"),
+                    &Build {
+                        checked: at,
+                        ..current
+                    },
+                );
                 let (http, builds) = (self.http.clone(), builds.clone());
                 tokio::spawn(async move {
                     match download(&http, &builds, |_| {}).await {
@@ -232,16 +304,18 @@ impl Player {
             }
             return Ok(path);
         }
-        self.tell(Event::Status(Status::Downloading(0.0)));
-        let tx = self.tx.clone();
+        self.send_event(Event::Status(Status::Downloading(0.0)));
+        let tx = self.events.clone();
         let build = download(&self.http, &builds, move |part| {
             let _ = tx.send(Event::Status(Status::Downloading(part)));
-        }).await.context("Couldn't download the player from Spotify")?;
+        })
+        .await
+        .context("Couldn't download the player from Spotify")?;
         Ok(builds.join(build.digest).join("soloist"))
     }
 
-    fn spawn(&self, program: &Path) -> Result<Child> {
-        let data = self.data();
+    fn spawn_player(&self, program: &Path) -> Result<Child> {
+        let data = self.data_dir();
         store::private_dir(&data)?;
         for file in ["ws.addr", "ws.port"] {
             let _ = std::fs::remove_file(data.join(file));
@@ -250,11 +324,24 @@ impl Player {
         let log = std::fs::File::create(self.root.join("soloist.log"))?;
         let mut command = Command::new(program);
         command
-            .args(["--device-name", &self.prefs.name, "--ws", "127.0.0.1:0", "--cache-size", "1024"])
+            .args([
+                "--device-name",
+                &self.prefs.name,
+                "--ws",
+                "127.0.0.1:0",
+                "--cache-size",
+                "1024",
+            ])
             .args(["--initial-volume", &self.prefs.volume.to_string()])
-            .arg("--data-dir").arg(&data).arg("--cache-dir").arg(data.join("cache"))
-            .stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log).kill_on_drop(true);
-        // If Ghostly dies in any way, the player goes with it.
+            .arg("--data-dir")
+            .arg(&data)
+            .arg("--cache-dir")
+            .arg(data.join("cache"))
+            .stdin(Stdio::null())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .kill_on_drop(true);
+        // Stop the player when Ghostly dies, however that happens.
         unsafe {
             command.pre_exec(|| {
                 libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
@@ -264,157 +351,280 @@ impl Player {
         command.spawn().context("The player couldn't start")
     }
 
-    /// One life of the player, from start to exit.
-    async fn once(&mut self, program: &Path) -> Result<End> {
-        let mut child = self.spawn(program)?;
-        self.tell(Event::Pid(child.id()));
-        let end = self.drive(&mut child).await;
+    async fn run_once(&mut self, program: &Path) -> Result<ExitReason> {
+        let mut child = self.spawn_player(program)?;
+        self.send_event(Event::Pid(child.id()));
+        let end = self.drive_connection(&mut child).await;
         if matches!(child.try_wait(), Ok(None)) {
             if let Some(pid) = child.id() {
                 unsafe { libc::kill(pid as i32, libc::SIGTERM) };
             }
-            if tokio::time::timeout(Duration::from_secs(3), child.wait()).await.is_err() {
+            if tokio::time::timeout(Duration::from_secs(3), child.wait())
+                .await
+                .is_err()
+            {
                 let _ = child.kill().await;
             }
         }
         end
     }
 
-    async fn drive(&mut self, child: &mut Child) -> Result<End> {
-        let data = self.data();
-        let deadline = Instant::now() + Duration::from_secs(25);
-        let port = loop {
-            if let Some(exit) = child.try_wait()? {
-                log::warn!("Soloist stopped while starting: {exit}");
-                return if exit.code() == Some(10) { Ok(End::Expired) } else { bail!("The player stopped while starting ({exit})") };
-            }
-            if let Some(port) = std::fs::read_to_string(data.join("ws.port")).ok().and_then(|t| t.trim().parse::<u16>().ok()).filter(|p| *p != 0) {
-                break port;
-            }
-            ensure!(Instant::now() < deadline, "The player took too long to start");
-            tokio::time::sleep(Duration::from_millis(50)).await;
+    async fn drive_connection(&mut self, child: &mut Child) -> Result<ExitReason> {
+        let Some(port) = self.wait_for_port(child).await? else {
+            return Ok(ExitReason::Expired);
         };
-        let mut socket = connect(port).await?;
-        let mut dropped: Option<Instant> = None;
-        let mut logged_in = false;
-        let mut paired_now = false;
-        let mut refresh: Option<tokio::time::Instant> = None;
-        let mut want_queue = true;
+        let mut connection = Connection::open(port).await?;
+        let mut dropped_at: Option<Instant> = None;
         let mut tick = tokio::time::interval(Duration::from_secs(20));
-        send(&mut socket, json!({"command":"get_auth_state"})).await?;
         loop {
-            let broken = tokio::select! {
+            let refresh_at = connection.refresh_at;
+            let step = tokio::select! {
                 exit = child.wait() => {
                     let exit = exit?;
                     log::warn!("Soloist stopped: {exit}");
-                    return Ok(if exit.code() == Some(10) { End::Expired } else { End::Crashed });
+                    return Ok(ExitReason::from_status(exit));
                 }
-                cmd = self.rx.recv() => {
-                    let Some(cmd) = cmd else { return Ok(End::Quit) };
-                    match cmd {
-                        Cmd::Quit => return Ok(End::Quit),
-                        Cmd::Configure(prefs) => {
-                            let restart = (prefs.quality, prefs.normalize) != (self.prefs.quality, self.prefs.normalize);
-                            self.prefs = prefs;
-                            if restart { return Ok(End::Restart); }
-                            false
-                        }
-                        Cmd::SetKey(key) => match self.save_key(&key).await {
-                            Ok(()) => return Ok(End::Restart),
-                            Err(error) => { self.tell(Event::Problem(format!("{error:#}"))); false }
-                        },
-                        Cmd::Retry => false,
-                        _ if !logged_in => { self.tell(Event::Problem("The player isn't connected to Spotify yet.".into())); false }
-                        cmd => {
-                            if let Cmd::Volume(v) = cmd { self.prefs.volume = v; }
-                            let mut broken = false;
-                            for body in messages(&cmd) { broken |= send(&mut socket, body).await.is_err(); }
-                            refresh.get_or_insert(tokio::time::Instant::now() + Duration::from_millis(120));
-                            broken
-                        }
-                    }
-                }
-                _ = tokio::time::sleep_until(refresh.unwrap_or_else(tokio::time::Instant::now)), if refresh.is_some() => {
-                    refresh = None;
-                    let mut broken = send(&mut socket, json!({"command":"get_state"})).await.is_err();
-                    if std::mem::take(&mut want_queue) {
-                        broken |= send(&mut socket, json!({"command":"get_queue","limit":0})).await.is_err();
-                    }
-                    broken
-                }
-                _ = tick.tick() => {
-                    if !logged_in && key_refused(&self.root.join("soloist.log")) {
-                        self.prefs.key_saved = false;
-                        bail!("Spotify didn't accept the Soloist key. Paste it again.");
-                    }
-                    send(&mut socket, json!({"command": if logged_in { "get_state" } else { "get_auth_state" }})).await.is_err()
-                }
-                message = socket.next() => match message {
-                    Some(Ok(Message::Text(text))) => {
-                        let message: Value = serde_json::from_str(&text).unwrap_or_default();
-                        match message["type"].as_str().unwrap_or_default() {
-                            "auth_state" => {
-                                let yes = message["logged_in"].as_bool().unwrap_or(false);
-                                paired_now |= !yes;
-                                if !yes { self.tell(Event::Status(Status::Pairing(self.prefs.name.clone()))); }
-                                if yes && !logged_in {
-                                    // A new sign-in starts with Spotify's own sound settings; ours are read at the next start.
-                                    if paired_now && (self.prefs.quality.is_some() || !self.prefs.normalize) {
-                                        tokio::time::sleep(Duration::from_secs(2)).await;
-                                        return Ok(End::Restart);
-                                    }
-                                    self.tell(Event::Status(Status::Ready));
-                                    want_queue = true;
-                                    refresh = Some(tokio::time::Instant::now());
-                                }
-                                logged_in = yes;
-                            }
-                            "playback_state" => self.tell(Event::State(Playback::from_soloist(&message, now().as_millis() as u64))),
-                            "queue_changed" if message["upcoming"].is_array() => {
-                                let tracks = message["upcoming"].as_array().into_iter().flatten().filter_map(|e| Track::from_soloist(&e["item"]));
-                                self.tell(Event::Queue(tracks.take(200).collect()));
-                            }
-                            "error" => {
-                                log::warn!("Soloist refused a command: {}", message["message"].as_str().unwrap_or("no reason given"));
-                                self.tell(Event::Problem("The player couldn't do that.".into()));
-                            }
-                            kind if kind.ends_with("_changed") || kind == "position_sync" => {
-                                want_queue |= matches!(kind, "queue_changed" | "track_changed" | "options_changed" | "context_changed");
-                                // Events come in bursts; one read afterwards answers them all.
-                                refresh.get_or_insert(tokio::time::Instant::now() + Duration::from_millis(60));
-                            }
-                            _ => {}
-                        }
-                        false
-                    }
-                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => true,
-                    Some(Ok(_)) => false,
+                cmd = self.commands.recv() => match cmd {
+                    Some(cmd) => self.handle_command(&mut connection, cmd).await,
+                    None => return Ok(ExitReason::Quit),
                 },
-            };
-            if broken {
-                if dropped.is_some_and(|at| at.elapsed() < Duration::from_secs(5)) {
-                    bail!("The player keeps dropping its connection");
+                _ = tokio::time::sleep_until(refresh_at.unwrap_or_else(tokio::time::Instant::now)),
+                    if refresh_at.is_some() => connection.refresh().await,
+                _ = tick.tick() => self.poll_state(&mut connection).await?,
+                message = connection.socket.next() => {
+                    self.handle_socket_message(&mut connection, message).await
                 }
-                dropped = Some(Instant::now());
-                socket = connect(port).await?;
-                want_queue = true;
-                refresh = Some(tokio::time::Instant::now());
-                send(&mut socket, json!({"command":"get_auth_state"})).await?;
+            };
+            match step {
+                Step::Continue => {}
+                Step::Exit(reason) => return Ok(reason),
+                Step::Reconnect => {
+                    if dropped_at.is_some_and(|at| at.elapsed() < Duration::from_secs(5)) {
+                        bail!("The player keeps dropping its connection");
+                    }
+                    dropped_at = Some(Instant::now());
+                    connection.reconnect(port).await?;
+                }
             }
         }
+    }
+
+    /// `None` means the build has expired and a new one is needed.
+    async fn wait_for_port(&self, child: &mut Child) -> Result<Option<u16>> {
+        let port_file = self.data_dir().join("ws.port");
+        let deadline = Instant::now() + Duration::from_secs(25);
+        loop {
+            if let Some(exit) = child.try_wait()? {
+                log::warn!("Soloist stopped while starting: {exit}");
+                if ExitReason::from_status(exit) == ExitReason::Expired {
+                    return Ok(None);
+                }
+                bail!("The player stopped while starting ({exit})");
+            }
+            let port = std::fs::read_to_string(&port_file)
+                .ok()
+                .and_then(|text| text.trim().parse::<u16>().ok())
+                .filter(|port| *port != 0);
+            if let Some(port) = port {
+                return Ok(Some(port));
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "The player took too long to start"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    async fn poll_state(&mut self, connection: &mut Connection) -> Result<Step> {
+        if !connection.logged_in && key_refused(&self.root.join("soloist.log")) {
+            self.prefs.key_saved = false;
+            bail!("Spotify didn't accept the Soloist key. Paste it again.");
+        }
+        let command = if connection.logged_in {
+            "get_state"
+        } else {
+            "get_auth_state"
+        };
+        Ok(connection.send_all([json!({"command": command})]).await)
+    }
+
+    async fn handle_command(&mut self, connection: &mut Connection, cmd: Cmd) -> Step {
+        match cmd {
+            Cmd::Quit => Step::Exit(ExitReason::Quit),
+            Cmd::Configure(prefs) => {
+                let needs_restart =
+                    (prefs.quality, prefs.normalize) != (self.prefs.quality, self.prefs.normalize);
+                self.prefs = prefs;
+                if needs_restart {
+                    Step::Exit(ExitReason::Restart)
+                } else {
+                    Step::Continue
+                }
+            }
+            Cmd::SetKey(key) => match self.save_key(&key).await {
+                Ok(()) => Step::Exit(ExitReason::Restart),
+                Err(error) => {
+                    self.send_event(Event::Problem(format!("{error:#}")));
+                    Step::Continue
+                }
+            },
+            Cmd::Retry => Step::Continue,
+            _ if !connection.logged_in => {
+                self.send_event(Event::Problem(
+                    "The player isn't connected to Spotify yet.".into(),
+                ));
+                Step::Continue
+            }
+            cmd => {
+                if let Cmd::Volume(volume) = cmd {
+                    self.prefs.volume = volume;
+                }
+                let step = connection.send_all(command_messages(&cmd)).await;
+                connection.schedule_refresh(Duration::from_millis(120));
+                step
+            }
+        }
+    }
+
+    async fn handle_socket_message(
+        &mut self,
+        connection: &mut Connection,
+        message: Option<Result<Message, tungstenite::Error>>,
+    ) -> Step {
+        let text = match message {
+            Some(Ok(Message::Text(text))) => text,
+            Some(Ok(Message::Close(_)) | Err(_)) | None => return Step::Reconnect,
+            Some(Ok(_)) => return Step::Continue,
+        };
+        let message: Value = serde_json::from_str(&text).unwrap_or_default();
+        match message["type"].as_str().unwrap_or_default() {
+            "auth_state" => {
+                let logged_in = message["logged_in"].as_bool().unwrap_or(false);
+                return self.handle_auth_state(connection, logged_in).await;
+            }
+            "playback_state" => {
+                let now_ms = unix_time().as_millis() as u64;
+                self.send_event(Event::State(Playback::from_soloist(&message, now_ms)));
+            }
+            "queue_changed" if message["upcoming"].is_array() => {
+                let tracks = message["upcoming"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|entry| Track::from_soloist(&entry["item"]))
+                    .take(200)
+                    .collect();
+                self.send_event(Event::Queue(tracks));
+            }
+            "error" => {
+                let reason = message["message"].as_str().unwrap_or("no reason given");
+                log::warn!("Soloist refused a command: {reason}");
+                self.send_event(Event::Problem("The player couldn't do that.".into()));
+            }
+            kind if kind.ends_with("_changed") || kind == "position_sync" => {
+                connection.queue_outdated |= matches!(
+                    kind,
+                    "queue_changed" | "track_changed" | "options_changed" | "context_changed"
+                );
+                // Events come in bursts; one read afterwards covers them all.
+                connection.schedule_refresh(Duration::from_millis(60));
+            }
+            _ => {}
+        }
+        Step::Continue
+    }
+
+    async fn handle_auth_state(&mut self, connection: &mut Connection, logged_in: bool) -> Step {
+        if !logged_in {
+            connection.was_pairing = true;
+            self.send_event(Event::Status(Status::Pairing(self.prefs.name.clone())));
+        } else if !connection.logged_in {
+            // A fresh sign-in resets the sound settings, and Soloist only reads ours at start.
+            if connection.was_pairing && (self.prefs.quality.is_some() || !self.prefs.normalize) {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                return Step::Exit(ExitReason::Restart);
+            }
+            self.send_event(Event::Status(Status::Ready));
+            connection.queue_outdated = true;
+            connection.refresh_at = Some(tokio::time::Instant::now());
+        }
+        connection.logged_in = logged_in;
+        Step::Continue
+    }
+}
+
+struct Connection {
+    socket: Socket,
+    logged_in: bool,
+    was_pairing: bool,
+    refresh_at: Option<tokio::time::Instant>,
+    queue_outdated: bool,
+}
+impl Connection {
+    async fn open(port: u16) -> Result<Self> {
+        let mut socket = connect(port).await?;
+        send_message(&mut socket, json!({"command": "get_auth_state"})).await?;
+        Ok(Self {
+            socket,
+            logged_in: false,
+            was_pairing: false,
+            refresh_at: None,
+            queue_outdated: true,
+        })
+    }
+
+    async fn reconnect(&mut self, port: u16) -> Result<()> {
+        self.socket = connect(port).await?;
+        self.queue_outdated = true;
+        self.refresh_at = Some(tokio::time::Instant::now());
+        send_message(&mut self.socket, json!({"command": "get_auth_state"})).await
+    }
+
+    async fn send_all(&mut self, messages: impl IntoIterator<Item = Value>) -> Step {
+        let mut failed = false;
+        for message in messages {
+            failed |= send_message(&mut self.socket, message).await.is_err();
+        }
+        if failed {
+            Step::Reconnect
+        } else {
+            Step::Continue
+        }
+    }
+
+    fn schedule_refresh(&mut self, delay: Duration) {
+        self.refresh_at
+            .get_or_insert(tokio::time::Instant::now() + delay);
+    }
+
+    async fn refresh(&mut self) -> Step {
+        self.refresh_at = None;
+        let mut messages = vec![json!({"command": "get_state"})];
+        if std::mem::take(&mut self.queue_outdated) {
+            messages.push(json!({"command": "get_queue", "limit": 0}));
+        }
+        self.send_all(messages).await
     }
 }
 
 async fn connect(port: u16) -> Result<Socket> {
     let connect = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}"));
-    Ok(tokio::time::timeout(Duration::from_secs(5), connect).await.context("The player didn't answer")??.0)
+    Ok(tokio::time::timeout(Duration::from_secs(5), connect)
+        .await
+        .context("The player didn't answer")??
+        .0)
 }
-async fn send(socket: &mut Socket, mut body: Value) -> Result<()> {
+async fn send_message(socket: &mut Socket, mut body: Value) -> Result<()> {
     body["type"] = json!("command");
-    tokio::time::timeout(Duration::from_secs(5), socket.send(Message::Text(body.to_string().into()))).await??;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        socket.send(Message::Text(body.to_string().into())),
+    )
+    .await??;
     Ok(())
 }
-fn messages(cmd: &Cmd) -> Vec<Value> {
+fn command_messages(cmd: &Cmd) -> Vec<Value> {
     let one = |body| vec![body];
     match cmd {
         Cmd::Play => one(json!({"command":"play"})),
@@ -442,34 +652,59 @@ fn key_refused(log: &Path) -> bool {
 fn write_prefs(data: &Path, prefs: &Prefs) {
     let settings = data.join("settings");
     let _ = std::fs::create_dir_all(&settings);
-    let users = std::fs::read_dir(settings.join("Users")).into_iter().flatten().flatten().map(|u| u.path().join("prefs")).filter(|p| p.is_file());
+    let users = std::fs::read_dir(settings.join("Users"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|u| u.path().join("prefs"))
+        .filter(|p| p.is_file());
     for path in std::iter::once(settings.join("prefs")).chain(users) {
         let old = std::fs::read_to_string(&path).unwrap_or_default();
         let new = merge_prefs(&old, prefs);
-        if new != old && let Err(error) = store::write(&path, new.as_bytes()) {
+        if new != old
+            && let Err(error) = store::write_atomic(&path, new.as_bytes())
+        {
             log::warn!("Couldn't set the sound quality: {error}");
         }
     }
 }
 fn merge_prefs(old: &str, prefs: &Prefs) -> String {
-    let quality = prefs.quality.filter(|q| (2..=5).contains(q)).map(|q| q.to_string());
+    let quality = prefs
+        .quality
+        .filter(|q| (2..=5).contains(q))
+        .map(|q| q.to_string());
     let ours = [
         ("audio.play_bitrate_enumeration", quality.clone()),
         ("audio.play_bitrate_non_metered_enumeration", quality),
         ("audio.normalize_v2", Some(prefs.normalize.to_string())),
     ];
-    let mut lines: Vec<String> = old.lines().filter(|l| !ours.iter().any(|(k, _)| l.split('=').next() == Some(k))).map(str::to_owned).collect();
-    lines.extend(ours.into_iter().filter_map(|(k, v)| Some(format!("{k}={}", v?))));
+    let mut lines: Vec<String> = old
+        .lines()
+        .filter(|l| !ours.iter().any(|(k, _)| l.split('=').next() == Some(k)))
+        .map(str::to_owned)
+        .collect();
+    lines.extend(
+        ours.into_iter()
+            .filter_map(|(k, v)| Some(format!("{k}={}", v?))),
+    );
     lines.join("\n") + "\n"
 }
 
 async fn download(http: &reqwest::Client, builds: &Path, progress: impl Fn(f32)) -> Result<Build> {
-    let mut response = http.get(DOWNLOAD).timeout(Duration::from_secs(300)).send().await?.error_for_status()?;
+    let mut response = http
+        .get(DOWNLOAD_URL)
+        .timeout(Duration::from_secs(300))
+        .send()
+        .await?
+        .error_for_status()?;
     let total = response.content_length().unwrap_or(0);
     let mut bytes = Vec::new();
     let mut told = Instant::now();
     while let Some(chunk) = response.chunk().await? {
-        ensure!(bytes.len() + chunk.len() <= MAX_ARCHIVE, "The download is far too big");
+        ensure!(
+            bytes.len() + chunk.len() <= MAX_ARCHIVE_BYTES,
+            "The download is far too big"
+        );
         bytes.extend_from_slice(&chunk);
         if told.elapsed() > Duration::from_millis(100) {
             told = Instant::now();
@@ -486,43 +721,76 @@ async fn install(bytes: Vec<u8>, stage: &Path, builds: &Path) -> Result<Build> {
     let program = stage.join("soloist");
     let to = program.clone();
     let digest = tokio::task::spawn_blocking(move || extract(&bytes, &to)).await??;
-    let output = tokio::time::timeout(Duration::from_secs(10), Command::new(&program).arg("--version").kill_on_drop(true).output()).await??;
-    ensure!(output.status.success(), "The downloaded player doesn't run on this computer");
+    let output = tokio::time::timeout(
+        Duration::from_secs(10),
+        Command::new(&program)
+            .arg("--version")
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await??;
+    ensure!(
+        output.status.success(),
+        "The downloaded player doesn't run on this computer"
+    );
     let (version, built) = read_version(&String::from_utf8_lossy(&output.stdout))?;
-    let at = now().as_secs();
-    ensure!(at < built + 90 * DAY, "Spotify's current build has expired. Is the computer's date right?");
-    let build = Build { version, built, digest, checked: at };
+    let at = unix_time().as_secs();
+    ensure!(
+        at < built + 90 * SECONDS_PER_DAY,
+        "Spotify's current build has expired. Is the computer's date right?"
+    );
+    let build = Build {
+        version,
+        built,
+        digest,
+        checked: at,
+    };
     let home = builds.join(&build.digest);
     if !home.join("soloist").is_file() {
         let _ = std::fs::remove_dir_all(&home);
         std::fs::rename(stage, &home)?;
     }
-    store::save(&builds.join("current.json"), &build);
+    store::save_json(&builds.join("current.json"), &build);
     log::info!("Installed Soloist {}", build.version);
     Ok(build)
 }
-/// Takes only the player out of the archive, so nothing else in it matters.
+/// Extracts only the player binary and ignores everything else.
 fn extract(bytes: &[u8], to: &Path) -> Result<String> {
     use std::os::unix::fs::PermissionsExt;
     let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes));
     for entry in archive.entries()?.take(64) {
         let entry = entry?;
-        if entry.header().entry_type().is_file() && entry.path()?.file_name().is_some_and(|n| n == "soloist") {
-            ensure!(entry.size() <= MAX_FILE, "The player is far too big");
+        if entry.header().entry_type().is_file()
+            && entry.path()?.file_name().is_some_and(|n| n == "soloist")
+        {
+            ensure!(entry.size() <= MAX_FILE_BYTES, "The player is far too big");
             let mut content = Vec::new();
-            entry.take(MAX_FILE).read_to_end(&mut content)?;
+            entry.take(MAX_FILE_BYTES).read_to_end(&mut content)?;
             std::fs::write(to, &content)?;
             std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o700))?;
-            return Ok(Sha256::digest(&content).iter().map(|b| format!("{b:02x}")).collect());
+            return Ok(Sha256::digest(&content)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect());
         }
     }
     bail!("The player is missing from the download")
 }
 fn read_version(text: &str) -> Result<(String, u64)> {
     let words: Vec<_> = text.split_whitespace().collect();
-    ensure!(words.first() == Some(&"soloist"), "Unexpected answer from the player");
-    let build = words.iter().position(|w| *w == "build").and_then(|i| words.get(i + 1)).context("No build date")?;
-    Ok((words.get(1).context("No version")?.to_string(), build.parse()?))
+    ensure!(
+        words.first() == Some(&"soloist"),
+        "Unexpected answer from the player"
+    );
+    let build = words
+        .iter()
+        .position(|w| *w == "build")
+        .and_then(|i| words.get(i + 1))
+        .context("No build date")?;
+    Ok((
+        words.get(1).context("No version")?.to_string(),
+        build.parse()?,
+    ))
 }
 
 #[cfg(test)]
@@ -531,7 +799,13 @@ mod tests {
     use tokio::{net::TcpListener, sync::mpsc};
 
     fn prefs() -> Prefs {
-        Prefs { name: "Ghostly (test)".into(), volume: 33, quality: Some(5), normalize: true, key_saved: true }
+        Prefs {
+            name: "Ghostly (test)".into(),
+            volume: 33,
+            quality: Some(5),
+            normalize: true,
+            key_saved: true,
+        }
     }
     struct Rig {
         root: PathBuf,
@@ -540,8 +814,7 @@ mod tests {
         server: TcpListener,
         task: tokio::task::JoinHandle<()>,
     }
-    /// The real supervisor around a stand-in player: a script that reports our
-    /// server's port, then runs `rest`.
+    /// Runs the supervisor with a script that reports our server's port, then runs `rest`.
     async fn rig(name: &str, key_saved: bool, rest: &str) -> Rig {
         use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!("ghostly-{name}-{}", std::process::id()));
@@ -550,44 +823,90 @@ mod tests {
         let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = server.local_addr().unwrap().port();
         let program = root.join("fake");
-        std::fs::write(&program, format!("#!/bin/sh\nD='{}'\necho \"$@\" >> $D/args\nif [ \"$1\" = setup-api-key ]; then cat > $D/key; exit 0; fi\necho {port} > $D/data/ws.port\n{rest}\n", root.display())).unwrap();
+        let script = format!(
+            "#!/bin/sh\nD='{}'\necho \"$@\" >> $D/args\n\
+             if [ \"$1\" = setup-api-key ]; then cat > $D/key; exit 0; fi\n\
+             echo {port} > $D/data/ws.port\n{rest}\n",
+            root.display()
+        );
+        std::fs::write(&program, script).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
         let (cmd, rx) = mpsc::unbounded_channel();
         let (tx, events) = mpsc::unbounded_channel();
-        let player = Player { root: root.clone(), http: reqwest::Client::new(), prefs: Prefs { key_saved, ..prefs() }, rx, tx, program: Some(program) };
-        Rig { root, cmd, events, server, task: tokio::spawn(player.run()) }
+        let player = Player {
+            root: root.clone(),
+            http: reqwest::Client::new(),
+            prefs: Prefs {
+                key_saved,
+                ..prefs()
+            },
+            commands: rx,
+            events: tx,
+            program: Some(program),
+        };
+        Rig {
+            root,
+            cmd,
+            events,
+            server,
+            task: tokio::spawn(player.run()),
+        }
     }
     impl Rig {
         async fn accept(&self) -> tokio_tungstenite::WebSocketStream<tokio::net::TcpStream> {
-            let stream = tokio::time::timeout(Duration::from_secs(10), self.server.accept()).await.expect("player connected").unwrap().0;
+            let stream = tokio::time::timeout(Duration::from_secs(10), self.server.accept())
+                .await
+                .expect("player connected")
+                .unwrap()
+                .0;
             tokio_tungstenite::accept_async(stream).await.unwrap()
         }
         async fn until(&mut self, want: impl Fn(&Event) -> bool) -> Event {
             tokio::time::timeout(Duration::from_secs(10), async {
                 loop {
                     let event = self.events.recv().await.expect("still running");
-                    if want(&event) { return event; }
+                    if want(&event) {
+                        return event;
+                    }
                 }
-            }).await.expect("event in time")
+            })
+            .await
+            .expect("event in time")
         }
         async fn finish(self) {
             self.cmd.send(Cmd::Quit).unwrap();
-            tokio::time::timeout(Duration::from_secs(8), self.task).await.expect("quits promptly").unwrap();
+            tokio::time::timeout(Duration::from_secs(8), self.task)
+                .await
+                .expect("quits promptly")
+                .unwrap();
             std::fs::remove_dir_all(self.root).unwrap();
         }
     }
-    async fn heard(socket: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>, command: &str) -> Value {
+    async fn heard(
+        socket: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+        command: &str,
+    ) -> Value {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 if let Message::Text(text) = socket.next().await.unwrap().unwrap() {
                     let value: Value = serde_json::from_str(&text).unwrap();
-                    if value["command"] == command { return value; }
+                    if value["command"] == command {
+                        return value;
+                    }
                 }
             }
-        }).await.unwrap_or_else(|_| panic!("never heard {command}"))
+        })
+        .await
+        .unwrap_or_else(|_| panic!("never heard {command}"))
     }
-    async fn say(socket: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>, value: Value) {
-        socket.send(Message::Text(value.to_string().into())).await.unwrap();
+    async fn say(
+        socket: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+        value: Value,
+    ) {
+        socket
+            .send(Message::Text(value.to_string().into()))
+            .await
+            .unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -604,10 +923,20 @@ mod tests {
         assert_eq!(heard(&mut ws, "seek").await["position_ms"], 4200);
         say(&mut ws, json!({"type":"track_changed"})).await;
         heard(&mut ws, "get_state").await;
-        say(&mut ws, json!({"type":"playback_state","is_active":true,"status":"playing","volume":33})).await;
-        let Event::State(state) = rig.until(|e| matches!(e, Event::State(_))).await else { panic!() };
+        say(
+            &mut ws,
+            json!({"type":"playback_state","is_active":true,"status":"playing","volume":33}),
+        )
+        .await;
+        let Event::State(state) = rig.until(|e| matches!(e, Event::State(_))).await else {
+            panic!()
+        };
         assert!(state.playing);
-        assert!(std::fs::read_to_string(rig.root.join("args")).unwrap().contains("--initial-volume 33"));
+        assert!(
+            std::fs::read_to_string(rig.root.join("args"))
+                .unwrap()
+                .contains("--initial-volume 33")
+        );
         rig.finish().await;
     }
     #[tokio::test(flavor = "multi_thread")]
@@ -623,15 +952,33 @@ mod tests {
     }
     #[tokio::test(flavor = "multi_thread")]
     async fn a_crashed_player_comes_back() {
-        let mut rig = rig("crash", true, "if [ ! -e $D/once ]; then touch $D/once; sleep 0.5; exit 1; fi\nexec sleep 60").await;
+        let mut rig = rig(
+            "crash",
+            true,
+            "if [ ! -e $D/once ]; then touch $D/once; sleep 0.5; exit 1; fi\nexec sleep 60",
+        )
+        .await;
         drop(rig.accept().await);
         rig.until(|e| *e == Event::Status(Status::Restarting)).await;
-        // The first life may have reconnected once before it ended.
+        // The first run may have reconnected once before it ended.
         let mut ready = false;
         for _ in 0..3 {
             let mut ws = rig.accept().await;
-            if ws.send(Message::Text(json!({"type":"auth_state","logged_in":true}).to_string().into())).await.is_ok()
-                && tokio::time::timeout(Duration::from_secs(2), heard(&mut ws, "get_state")).await.is_ok() { ready = true; break; }
+            if ws
+                .send(Message::Text(
+                    json!({"type":"auth_state","logged_in":true})
+                        .to_string()
+                        .into(),
+                ))
+                .await
+                .is_ok()
+                && tokio::time::timeout(Duration::from_secs(2), heard(&mut ws, "get_state"))
+                    .await
+                    .is_ok()
+            {
+                ready = true;
+                break;
+            }
         }
         assert!(ready);
         rig.finish().await;
@@ -645,30 +992,56 @@ mod tests {
         rig.cmd.send(Cmd::SetKey(" secret-key-1 ".into())).unwrap();
         rig.until(|e| *e == Event::KeySaved).await;
         let _ws = rig.accept().await;
-        assert_eq!(std::fs::read_to_string(rig.root.join("key")).unwrap(), "secret-key-1\n");
-        assert!(!std::fs::read_to_string(rig.root.join("args")).unwrap().contains("secret-key-1"));
+        assert_eq!(
+            std::fs::read_to_string(rig.root.join("key")).unwrap(),
+            "secret-key-1\n"
+        );
+        assert!(
+            !std::fs::read_to_string(rig.root.join("args"))
+                .unwrap()
+                .contains("secret-key-1")
+        );
         rig.finish().await;
     }
     #[test]
     fn preferences_keep_lines_that_are_not_ours() {
         let new = merge_prefs("autologin=1\naudio.normalize_v2=false\n", &prefs());
-        assert_eq!(new, "autologin=1\naudio.play_bitrate_enumeration=5\naudio.play_bitrate_non_metered_enumeration=5\naudio.normalize_v2=true\n");
+        assert_eq!(
+            new,
+            "autologin=1\naudio.play_bitrate_enumeration=5\n\
+             audio.play_bitrate_non_metered_enumeration=5\naudio.normalize_v2=true\n"
+        );
         assert_eq!(merge_prefs(&new, &prefs()), new);
         let data = std::env::temp_dir().join(format!("ghostly-prefs-{}", std::process::id()));
         std::fs::create_dir_all(data.join("settings/Users/someone")).unwrap();
         std::fs::write(data.join("settings/Users/someone/prefs"), "kept=1\n").unwrap();
         write_prefs(&data, &prefs());
-        assert!(std::fs::read_to_string(data.join("settings/Users/someone/prefs")).unwrap().starts_with("kept=1\naudio.play_bitrate_enumeration=5\n"));
+        assert!(
+            std::fs::read_to_string(data.join("settings/Users/someone/prefs"))
+                .unwrap()
+                .starts_with("kept=1\naudio.play_bitrate_enumeration=5\n")
+        );
         std::fs::remove_dir_all(&data).unwrap();
-        assert!(!merge_prefs(&new, &Prefs { quality: None, ..prefs() }).contains("bitrate"));
+        assert!(
+            !merge_prefs(
+                &new,
+                &Prefs {
+                    quality: None,
+                    ..prefs()
+                }
+            )
+            .contains("bitrate")
+        );
     }
     #[test]
     fn version_line_is_understood() {
-        assert_eq!(read_version("soloist 2.0.0 build 1790000000\n").unwrap(), ("2.0.0".into(), 1_790_000_000));
+        assert_eq!(
+            read_version("soloist 2.0.0 build 1790000000\n").unwrap(),
+            ("2.0.0".into(), 1_790_000_000)
+        );
         assert!(read_version("something else").is_err());
     }
 
-    /// Spotify's real player: download, key over stdin, start, and talk to it.
     /// Run by hand: cargo test real_ -- --ignored
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "downloads Soloist from Spotify"]
@@ -677,22 +1050,46 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let (cmd, rx) = mpsc::unbounded_channel();
         let (tx, mut events) = mpsc::unbounded_channel();
-        let player = Player { root: root.clone(), http: reqwest::Client::new(), prefs: Prefs { key_saved: false, ..prefs() }, rx, tx, program: None };
+        let player = Player {
+            root: root.clone(),
+            http: reqwest::Client::new(),
+            prefs: Prefs {
+                key_saved: false,
+                ..prefs()
+            },
+            commands: rx,
+            events: tx,
+            program: None,
+        };
         let task = tokio::spawn(player.run());
         cmd.send(Cmd::SetKey("not-a-real-key".into())).unwrap();
         let mut pid = None;
         tokio::time::timeout(Duration::from_secs(50), async {
             while let Some(event) = events.recv().await {
-                if let Event::Pid(p) = event { pid = p; }
-                if !matches!(event, Event::Status(Status::Downloading(_))) { eprintln!("{event:?}"); }
-                if matches!(event, Event::Status(Status::Pairing(_))) { return; }
+                if let Event::Pid(p) = event {
+                    pid = p;
+                }
+                if !matches!(event, Event::Status(Status::Downloading(_))) {
+                    eprintln!("{event:?}");
+                }
+                if matches!(event, Event::Status(Status::Pairing(_))) {
+                    return;
+                }
             }
-        }).await.expect("the player answers over its websocket");
+        })
+        .await
+        .expect("the player answers over its websocket");
         let line = std::fs::read(format!("/proc/{}/cmdline", pid.unwrap())).unwrap();
         assert!(!String::from_utf8_lossy(&line).contains("not-a-real-key"));
         cmd.send(Cmd::Quit).unwrap();
-        tokio::time::timeout(Duration::from_secs(8), task).await.unwrap().unwrap();
-        assert!(!Path::new(&format!("/proc/{}", pid.unwrap())).exists(), "the player is gone after quitting");
+        tokio::time::timeout(Duration::from_secs(8), task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            !Path::new(&format!("/proc/{}", pid.unwrap())).exists(),
+            "the player is gone after quitting"
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

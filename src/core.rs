@@ -1,87 +1,140 @@
-//! Everything that waits on the network or the player, away from the window.
-//! The window sends an [`Ask`] and hears back through [`News`]; it never waits.
-use crate::{history::History, lyrics::{self, Lyrics}, model::*, soloist::{self, Cmd, Event, Status}, spectrum::{self, Tap}, spotify::{ApiError, Spotify}, store::{self, Dirs, Settings}, tray};
+//! Runs everything that waits on the network or the player, off the UI thread. The window sends an
+//! [`Ask`] and hears back through [`News`].
+use crate::{
+    history::History,
+    lyrics::{self, Lyrics},
+    model::*,
+    soloist::{self, Cmd, Event, Status},
+    spectrum::{self, AudioTap},
+    spotify::{ApiError, Spotify},
+    store::{self, Dirs, Settings},
+    tray,
+};
 use futures_util::{StreamExt, stream};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::{HashMap, HashSet, VecDeque}, path::PathBuf, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, mpsc as std_mpsc}, time::{Duration, Instant}};
-use tokio::sync::{mpsc, watch};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc as std_mpsc,
+    },
+    time::{Duration, Instant},
+};
+use tokio::{
+    sync::{mpsc, watch},
+    task::JoinHandle,
+};
 
 #[derive(Clone, Debug)]
 pub enum Ask {
     SignIn(String),
     SignOut,
     Player(Cmd),
-    /// Puts songs in Ghostly's own queue: first in line, or last.
-    Queue { tracks: Vec<Track>, first: bool },
-    /// The queue as rearranged by hand.
+    Queue {
+        tracks: Vec<Track>,
+        first: bool,
+    },
     SetQueue(Vec<Track>),
     Sleep(Option<Sleep>),
     Devices,
-    /// Opens Spotify's own app and plays through it.
-    Backup,
-    /// Plays on another device. None comes back to this computer.
+    OpenBackupPlayer,
+    /// `None` moves playback back to this computer.
     UseDevice(Option<Device>),
-    /// Plays a playlist, album, artist, Liked Songs or a lone song.
-    Play { context: String, from: Option<String>, shuffle: bool, around: Vec<String> },
+    Play {
+        context: String,
+        from: Option<String>,
+        shuffle: bool,
+        around: Vec<String>,
+    },
     Load(String),
     Like(Vec<String>, bool),
     CheckLiked(String),
-    AddToPlaylist { playlist: Card, uris: Vec<String> },
-    RemoveFromPlaylist { playlist: String, uris: Vec<String> },
-    NewPlaylist { name: String, uris: Vec<String> },
-    RenamePlaylist { uri: String, name: String },
-    /// Moves songs within a playlist: runs of (first, how many, put before), done in order.
-    /// `version` is the playlist the places were counted in.
-    MoveInPlaylist { playlist: String, version: String, moves: Vec<Move> },
-    /// Spotify has no real delete: this takes the playlist out of the library.
-    DropPlaylist(String),
+    AddToPlaylist {
+        playlist: Card,
+        uris: Vec<String>,
+    },
+    RemoveFromPlaylist {
+        playlist: String,
+        uris: Vec<String>,
+    },
+    NewPlaylist {
+        name: String,
+        uris: Vec<String>,
+    },
+    RenamePlaylist {
+        uri: String,
+        name: String,
+    },
+    /// `moves` are applied in order. `version` is the snapshot their positions refer to.
+    MoveInPlaylist {
+        playlist: String,
+        version: String,
+        moves: Vec<Move>,
+    },
+    /// Spotify has no delete, so this removes the playlist from the library.
+    UnfollowPlaylist(String),
     Lyrics(Track),
     Settings(Settings),
     Quit,
 }
+/// `Ok(None)` means the song has no lyrics.
+pub type LyricsResult = Result<Option<Lyrics>, String>;
+
 pub type Move = (usize, usize, usize);
-/// The moves that bring the songs at `picked` together in front of place `to`.
-pub fn moves(picked: &[usize], to: usize) -> Vec<Move> {
+/// Plans the moves that gather the songs at `picked` in front of position `to`. Each move is
+/// `(first, count, insert_before)`.
+pub fn plan_moves(picked: &[usize], to: usize) -> Vec<Move> {
     let mut runs: Vec<(usize, usize)> = vec![];
     for &at in picked {
         match runs.last_mut() {
-            // A run that reaches across `to` is two: one goes down, one goes up.
+            // A run spanning `to` is split: one part moves down, the other up.
             Some((first, many)) if *first + *many == at && at != to => *many += 1,
             _ => runs.push((at, 1)),
         }
     }
     let (above, below): (Vec<_>, Vec<_>) = runs.into_iter().partition(|(first, _)| *first < to);
     let mut all = vec![];
-    // Outwards from `to`, so no move shifts the songs of a later one.
+    // Working outwards from `to` keeps later positions valid.
     let mut before = to;
     for (first, many) in above.into_iter().rev() {
-        if first + many != before { all.push((first, many, before)); }
+        if first + many != before {
+            all.push((first, many, before));
+        }
         before -= many;
     }
     let mut before = to;
     for (first, many) in below {
-        if first != before { all.push((first, many, before)); }
+        if first != before {
+            all.push((first, many, before));
+        }
         before += many;
     }
     all
 }
-pub fn apply<T>(list: &mut [T], moves: &[Move]) {
+pub fn apply_moves<T>(list: &mut [T], moves: &[Move]) {
     for &(first, many, before) in moves {
-        if first + many > list.len() || before > list.len() { return; }
-        if before > first { list[first..before].rotate_left(many); } else { list[before..first + many].rotate_right(many); }
+        if first + many > list.len() || before > list.len() {
+            return;
+        }
+        if before > first {
+            list[first..before].rotate_left(many);
+        } else {
+            list[before..first + many].rotate_right(many);
+        }
     }
 }
 
-/// What plays once the list runs out.
+/// The similar song that plays once the queue runs out.
 #[derive(Default)]
-struct After {
-    /// The song this was decided for.
-    song: String,
-    next: Option<String>,
-    /// The listener stepped in, so nothing starts by itself.
-    off: bool,
+struct Autoplay {
+    after_uri: String,
+    next_uri: Option<String>,
+    /// The user skipped or paused, so nothing starts by itself.
+    cancelled: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -91,24 +144,21 @@ pub enum News {
     SignInFailed(String),
     Player(Event),
     Playlists(Vec<Card>),
-    /// Songs were added to this playlist, so what's known of it is old.
-    Added(String),
+    PlaylistChanged(String),
     Queue(Vec<Track>),
-    /// The sleep timer finished, or was called off.
-    Slept,
+    /// The sleep timer finished or was cancelled.
+    SleepEnded,
     Devices(Vec<Device>),
     Quit,
-    /// The tray icon can't be seen any more.
     TrayLost,
-    /// Where the music plays now. None is this computer.
+    /// `None` means this computer.
     Route(Option<Device>),
     Page(String, Content),
-    More(String, Vec<Track>, bool),
+    MoreTracks(String, Vec<Track>, bool),
     Liked(String, bool),
-    Lyrics(String, Result<Option<Lyrics>, String>),
+    Lyrics(String, LyricsResult),
     Toast(String),
-    /// A song that was asked for didn't start.
-    DidntPlay,
+    PlayFailed,
     Raise,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -117,7 +167,7 @@ pub struct Account {
     pub name: String,
     pub premium: bool,
 }
-/// One page of the app: a header, songs and shelves of covers, any of them empty.
+/// One page of the app. Any part may be empty.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Content {
@@ -126,13 +176,13 @@ pub struct Content {
     pub shelves: Vec<(String, Vec<Card>)>,
     pub done: bool,
     pub error: Option<String>,
-    /// On the Replay page: how many songs were played here in all.
+    /// Total songs played on this computer, for the Replay page.
     pub plays: usize,
 }
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-struct Last {
+struct LastPlayed {
     track: Option<Track>,
     context: String,
     position_ms: u64,
@@ -151,539 +201,918 @@ struct Shared {
     wake: Box<dyn Fn() + Send + Sync>,
     player: mpsc::UnboundedSender<Cmd>,
     account: Mutex<Account>,
-    device: Mutex<Option<String>>,
+    device_id: Mutex<Option<String>>,
     state: Mutex<Playback>,
-    last: Mutex<Last>,
-    /// Only the newest request to play may finish.
-    turn: std::sync::atomic::AtomicU64,
-    /// Songs picked by hand. Soloist can only add to the end of its queue, so
-    /// Ghostly keeps its own and hands over one song at a time.
+    last_played: Mutex<LastPlayed>,
+    /// Incremented on each play request; only the newest one may finish.
+    play_request: std::sync::atomic::AtomicU64,
+    /// Songs queued by hand. Soloist can only append to its own queue, so Ghostly keeps this one
+    /// and hands over one song at a time.
     queue: Mutex<Vec<Track>>,
-    /// The song during which one was last handed over.
-    fed: Mutex<String>,
+    /// The song that was playing when the last hand-over happened.
+    handed_over_during: Mutex<String>,
     sleep: Mutex<Option<Sleep>>,
     route: Mutex<Option<Device>>,
-    routed: Mutex<Instant>,
-    /// When `state` was true.
-    seen: Mutex<Instant>,
+    route_changed_at: Mutex<Instant>,
+    state_updated_at: Mutex<Instant>,
     history: Mutex<History>,
-    /// Go on with similar songs when the list runs out.
-    keep: AtomicBool,
-    /// What the player here still has lined up, once it has said so.
-    ahead: Mutex<Option<Vec<Track>>>,
-    after: Mutex<After>,
-    /// The songs heard lately, so that keeping on doesn't mean repeating.
-    heard: Mutex<VecDeque<String>>,
-    /// How the player here is doing.
+    keep_playing: AtomicBool,
+    /// Upcoming songs in the local player. `None` until it has reported them.
+    player_queue: Mutex<Option<Vec<Track>>>,
+    autoplay: Mutex<Autoplay>,
+    /// Recently played songs, so autoplay doesn't repeat them.
+    recent_uris: Mutex<VecDeque<String>>,
     status: Mutex<Status>,
-    /// The newest reading of each page. Older ones that are still going keep quiet.
-    loads: Mutex<HashMap<String, u64>>,
+    /// Newest load ID per page; older loads stop when they see a higher one.
+    page_loads: Mutex<HashMap<String, u64>>,
 }
 type Core = Arc<Shared>;
 
 pub struct Handle {
     pub ask: mpsc::UnboundedSender<Ask>,
     pub news: std_mpsc::Receiver<News>,
-    pub tap: Arc<Tap>,
+    pub audio_tap: Arc<AudioTap>,
     pub tray: Arc<tray::Flags>,
     runtime: Option<tokio::runtime::Runtime>,
-    main: Option<tokio::task::JoinHandle<()>>,
+    main_task: Option<JoinHandle<()>>,
 }
 impl Handle {
-    pub fn start(dirs: Dirs, settings: Settings, wake: impl Fn() + Send + Sync + Clone + 'static) -> anyhow::Result<Self> {
-        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(3).enable_all().build()?;
+    pub fn start(
+        dirs: Dirs,
+        settings: Settings,
+        wake: impl Fn() + Send + Sync + Clone + 'static,
+    ) -> anyhow::Result<Self> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(3)
+            .enable_all()
+            .build()?;
         let (ask, asks) = mpsc::unbounded_channel();
         let (news_tx, news) = std_mpsc::channel();
         let (player, player_rx) = mpsc::unbounded_channel();
         let (events_tx, events) = mpsc::unbounded_channel();
-        let tap = Arc::new(Tap::default());
+        let tap = Arc::new(AudioTap::default());
         let api = Spotify::new()?;
         let supervisor = soloist::Player {
             root: dirs.state.join("soloist"),
             http: api.http.clone(),
             prefs: player_prefs(&settings),
-            rx: player_rx,
-            tx: events_tx,
+            commands: player_rx,
+            events: events_tx,
             program: None,
         };
         let played = History::load(&dirs.state.join("history.jsonl"));
         let core: Core = Arc::new(Shared {
-            last: Mutex::new(store::load(&dirs.state.join("last.json"))),
-            account: Mutex::new(store::load(&dirs.cache.join("account.json"))),
-            api, dirs, news: news_tx, wake: Box::new(wake.clone()), player,
-            device: Default::default(), state: Default::default(), turn: Default::default(), queue: Default::default(), fed: Default::default(), sleep: Default::default(), route: Default::default(), routed: Mutex::new(Instant::now()), seen: Mutex::new(Instant::now()), history: Mutex::new(played), keep: AtomicBool::new(settings.keep_playing), ahead: Default::default(), after: Default::default(), heard: Default::default(), status: Mutex::new(Status::Starting), loads: Default::default(),
+            last_played: Mutex::new(store::load_json(&dirs.state.join("last.json"))),
+            account: Mutex::new(store::load_json(&dirs.cache.join("account.json"))),
+            api,
+            dirs,
+            news: news_tx,
+            wake: Box::new(wake.clone()),
+            player,
+            device_id: Default::default(),
+            state: Default::default(),
+            play_request: Default::default(),
+            queue: Default::default(),
+            handed_over_during: Default::default(),
+            sleep: Default::default(),
+            route: Default::default(),
+            route_changed_at: Mutex::new(Instant::now()),
+            state_updated_at: Mutex::new(Instant::now()),
+            history: Mutex::new(played),
+            keep_playing: AtomicBool::new(settings.keep_playing),
+            player_queue: Default::default(),
+            autoplay: Default::default(),
+            recent_uris: Default::default(),
+            status: Mutex::new(Status::Starting),
+            page_loads: Default::default(),
         });
         let (now, now_rx) = watch::channel(Playback::default());
         let flags = Arc::new(tray::Flags::default());
         flags.wanted.store(settings.tray, Ordering::Relaxed);
-        runtime.spawn(tray::run(flags.clone(), now_rx.clone(), ask.clone(), core.news.clone(), wake.clone()));
+        runtime.spawn(tray::run(
+            flags.clone(),
+            now_rx.clone(),
+            ask.clone(),
+            core.news.clone(),
+            wake.clone(),
+        ));
         let light_wake = wake.clone();
         crate::mpris::start(now_rx, ask.clone(), core.news.clone(), wake);
-        runtime.spawn(spectrum::listen(tap.clone()));
-        runtime.spawn(crate::scheme::follow(light_wake));
-        let main = runtime.spawn(main(core, settings, asks, events, now, tap.clone(), supervisor));
-        Ok(Self { ask, news, tap, tray: flags, runtime: Some(runtime), main: Some(main) })
+        runtime.spawn(spectrum::record_while_watched(tap.clone()));
+        runtime.spawn(crate::scheme::watch_color_scheme(light_wake));
+        let main = runtime.spawn(run(
+            core,
+            settings,
+            asks,
+            events,
+            now,
+            tap.clone(),
+            supervisor,
+        ));
+        Ok(Self {
+            ask,
+            news,
+            audio_tap: tap,
+            tray: flags,
+            runtime: Some(runtime),
+            main_task: Some(main),
+        })
     }
     pub fn send(&self, ask: Ask) {
         let _ = self.ask.send(ask);
     }
-    /// Lets the player close properly, but never holds up quitting for long.
+    /// Waits for a clean shutdown, but at most five seconds.
     pub fn stop(&mut self) {
         self.send(Ask::Quit);
-        if let (Some(runtime), Some(main)) = (self.runtime.take(), self.main.take()) {
-            let _ = runtime.block_on(async { tokio::time::timeout(Duration::from_secs(5), main).await });
+        if let (Some(runtime), Some(main)) = (self.runtime.take(), self.main_task.take()) {
+            let _ = runtime
+                .block_on(async { tokio::time::timeout(Duration::from_secs(5), main).await });
             runtime.shutdown_timeout(Duration::from_millis(300));
         }
     }
 }
 fn player_prefs(s: &Settings) -> soloist::Prefs {
-    soloist::Prefs { name: soloist::device_name(), volume: s.volume, quality: s.quality, normalize: s.normalize, key_saved: s.player_key_saved }
+    soloist::Prefs {
+        name: soloist::device_name(),
+        volume: s.volume,
+        quality: s.quality,
+        normalize: s.normalize,
+        key_saved: s.player_key_saved,
+    }
 }
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Shared {
-    fn tell(&self, news: News) {
+    fn send_news(&self, news: News) {
         let _ = self.news.send(news);
         (self.wake)();
     }
-    fn failed(&self, error: ApiError) {
-        self.tell(if error == ApiError::SignedOut { News::SignedOut } else { News::Toast(error.to_string()) });
+    fn report_error(&self, error: ApiError) {
+        self.send_news(if error == ApiError::SignedOut {
+            News::SignedOut
+        } else {
+            News::Toast(error.to_string())
+        });
     }
-    fn page_file(&self, key: &str) -> PathBuf {
+    fn page_path(&self, key: &str) -> PathBuf {
         use sha2::{Digest, Sha256};
-        let name: String = Sha256::digest(format!("{}/{key}", lock(&self.account).id)).iter().take(12).map(|b| format!("{b:02x}")).collect();
+        let name: String = Sha256::digest(format!("{}/{key}", lock(&self.account).id))
+            .iter()
+            .take(12)
+            .map(|b| format!("{b:02x}"))
+            .collect();
         self.dirs.cache.join("pages").join(name + ".json")
     }
-    /// Starts a new reading of a page, which makes any older one stop.
-    fn begin(&self, key: &str) -> u64 {
-        let mut loads = lock(&self.loads);
-        let turn = loads.entry(key.to_owned()).or_default();
-        *turn += 1;
-        *turn
+    fn begin_load(&self, key: &str) -> u64 {
+        let mut loads = lock(&self.page_loads);
+        let request = loads.entry(key.to_owned()).or_default();
+        *request += 1;
+        *request
     }
-    fn newest(&self, key: &str, turn: u64) -> bool {
-        lock(&self.loads).get(key) == Some(&turn)
+    fn is_latest_load(&self, key: &str, load_id: u64) -> bool {
+        lock(&self.page_loads).get(key) == Some(&load_id)
     }
-    fn liked_uri(&self) -> String {
+    fn is_playing_elsewhere(&self) -> bool {
+        lock(&self.route).is_some()
+    }
+    fn liked_songs_uri(&self) -> String {
         format!("spotify:user:{}:collection", lock(&self.account).id)
     }
 }
 
-async fn main(core: Core, mut settings: Settings, mut asks: mpsc::UnboundedReceiver<Ask>, mut events: mpsc::UnboundedReceiver<Event>, now: watch::Sender<Playback>, tap: Arc<Tap>, supervisor: soloist::Player) {
+/// How long Spotify may keep reporting the old device after a transfer.
+const TRANSFER_GRACE: Duration = Duration::from_secs(4);
+
+struct Worker {
+    core: Core,
+    settings: Settings,
+    playback_tx: watch::Sender<Playback>,
+    audio_tap: Arc<AudioTap>,
+    remote_commands: mpsc::UnboundedSender<Cmd>,
+    /// The player went down mid-song, so playback resumes once it's back.
+    resume_when_ready: bool,
+    last_played_saved_at: Instant,
+    sign_in_task: Option<JoinHandle<()>>,
+    like_task: Option<JoinHandle<()>>,
+}
+
+async fn run(
+    core: Core,
+    settings: Settings,
+    mut asks: mpsc::UnboundedReceiver<Ask>,
+    mut events: mpsc::UnboundedReceiver<Event>,
+    playback_tx: watch::Sender<Playback>,
+    audio_tap: Arc<AudioTap>,
+    supervisor: soloist::Player,
+) {
     let _ = std::fs::create_dir_all(core.dirs.cache.join("pages"));
     let player = tokio::spawn(supervisor.run());
     if settings.client_id.is_empty() {
-        core.tell(News::SignedOut);
+        core.send_news(News::SignedOut);
     } else {
-        let core = core.clone();
-        let id = settings.client_id.clone();
-        tokio::spawn(async move {
-            match store::read_token().await {
-                Ok(Some(token)) => {
-                    core.api.resume(&id, token).await;
-                    signed_in(core).await;
-                }
-                Ok(None) => core.tell(News::SignedOut),
-                Err(error) => {
-                    log::warn!("Keyring: {error:#}");
-                    core.tell(News::SignInFailed("Couldn't read your sign-in from the keyring. Unlock it, then sign in.".into()));
-                    core.tell(News::SignedOut);
-                }
-            }
-        });
+        tokio::spawn(restore_sign_in(core.clone(), settings.client_id.clone()));
     }
-    let mut signing: Option<tokio::task::JoinHandle<()>> = None;
-    let mut resume = false;
-    let mut saved = Instant::now();
-    let mut clock = tokio::time::interval(Duration::from_millis(500));
-    clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let (far, mut far_states) = mpsc::unbounded_channel::<Playback>();
-    let mut looked = Instant::now();
-    let (relayed, to_relay) = mpsc::unbounded_channel();
-    tokio::spawn(relay(core.clone(), to_relay, far.clone()));
-    let mut likes: Option<tokio::task::JoinHandle<()>> = None;
+    let mut ticker = tokio::time::interval(Duration::from_millis(500));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let (remote_tx, mut remote_states) = mpsc::unbounded_channel::<Playback>();
+    let mut last_polled_at = Instant::now();
+    let (remote_commands, commands_to_relay) = mpsc::unbounded_channel();
+    tokio::spawn(relay_commands(
+        core.clone(),
+        commands_to_relay,
+        remote_tx.clone(),
+    ));
+    let mut worker = Worker {
+        core: core.clone(),
+        settings,
+        playback_tx,
+        audio_tap,
+        remote_commands,
+        resume_when_ready: false,
+        last_played_saved_at: Instant::now(),
+        sign_in_task: None,
+        like_task: None,
+    };
     loop {
         tokio::select! {
-            _ = clock.tick() => {
-                watch_the_clock(&core);
-                if lock(&core.route).is_some() && looked.elapsed() > Duration::from_secs(4) {
-                    looked = Instant::now();
-                    tokio::spawn(look(core.clone(), far.clone()));
+            _ = ticker.tick() => {
+                on_tick(&core);
+                let is_due = last_polled_at.elapsed() > Duration::from_secs(4);
+                if core.is_playing_elsewhere() && is_due {
+                    last_polled_at = Instant::now();
+                    tokio::spawn(poll_remote_playback(core.clone(), remote_tx.clone()));
                 }
             }
-            state = far_states.recv() => if let Some(state) = state && lock(&core.route).is_some() {
-                notice(&core, &state, &now, &mut saved);
-                core.tell(News::Player(Event::State(state)));
+            state = remote_states.recv() => {
+                if let Some(state) = state {
+                    worker.handle_remote_state(state);
+                }
+            }
+            event = events.recv() => match event {
+                Some(event) => worker.handle_event(event),
+                None => break,
             },
-            event = events.recv() => {
-                let Some(event) = event else { break };
-                match &event {
-                    Event::Pid(pid) => {
-                        tap.pid.store(pid.unwrap_or(0), Ordering::Relaxed);
-                        if pid.is_none() {
-                            *lock(&core.device) = None;
-                            *lock(&core.ahead) = None;
-                            let mut status = lock(&core.status);
-                            if *status == Status::Ready { *status = Status::Restarting; }
-                            drop(status);
-                            // Music on another device doesn't mind.
-                            if lock(&core.route).is_none() {
-                                mark_place(&core);
-                                *lock(&core.after) = After::default();
-                                let was = std::mem::take(&mut *lock(&core.state));
-                                resume |= was.playing;
-                                let _ = now.send(Playback::default());
-                            }
-                        }
-                    }
-                    Event::Status(status) => {
-                        *lock(&core.status) = status.clone();
-                        if *status == Status::Ready && std::mem::take(&mut resume) && lock(&core.route).is_none() {
-                            log::info!("Picking up where the music stopped");
-                            tokio::spawn(carry_on(core.clone()));
-                        }
-                    }
-                    Event::State(state) => {
-                        if lock(&core.route).is_some() {
-                            // Another device has the music, unless it was just called back here.
-                            // Its last words from before the move don't count.
-                            if !(state.active && state.playing) || lock(&core.routed).elapsed() < Duration::from_secs(4) { continue; }
-                            back_here(&core);
-                        }
-                        notice(&core, state, &now, &mut saved);
-                    }
-                    Event::Queue(list) => {
-                        *lock(&core.ahead) = Some(list.clone());
-                        if lock(&core.route).is_some() { continue; }
-                    }
-                    _ => {}
-                }
-                core.tell(News::Player(event));
-            }
-            ask = asks.recv() => {
-                let Some(ask) = ask else { break };
-                let core = core.clone();
-                match &ask {
-                    Ask::Player(Cmd::Play) => *lock(&core.after) = After::default(),
-                    Ask::Player(Cmd::Pause | Cmd::Next | Cmd::Previous) | Ask::Play { .. } | Ask::UseDevice(_) | Ask::SignOut => hands_off(&core),
-                    _ => {}
-                }
-                // Whatever the listener wants now goes before picking up the old song.
-                if matches!(ask, Ask::Player(Cmd::Play | Cmd::Pause) | Ask::Play { .. } | Ask::UseDevice(_) | Ask::SignOut) { resume = false; }
-                let far_away = lock(&core.route).is_some();
-                match ask {
-                    Ask::Quit => break,
-                    Ask::SignIn(id) => {
-                        if let Some(old) = signing.take() { old.abort(); let _ = old.await; }
-                        signing = Some(tokio::spawn(async move {
-                            match core.api.sign_in(&id).await {
-                                Ok(()) => signed_in(core).await,
-                                Err(error) => core.tell(News::SignInFailed(format!("{error:#}"))),
-                            }
-                        }));
-                    }
-                    Ask::SignOut => {
-                        let _ = core.player.send(Cmd::Pause);
-                        core.api.sign_out().await;
-                        *lock(&core.account) = Account::default();
-                        let _ = std::fs::remove_file(core.dirs.cache.join("account.json"));
-                        core.tell(News::SignedOut);
-                    }
-                    Ask::Player(Cmd::Play) if lock(&core.state).track.is_none() => { tokio::spawn(carry_on(core)); }
-                    // Nothing is loaded yet, so this only says where to start.
-                    Ask::Player(Cmd::Seek(ms)) if !far_away && lock(&core.state).track.is_none() => lock(&core.last).position_ms = ms,
-                    // A song handed over now would be lost.
-                    Ask::Player(Cmd::Next) if !far_away && *lock(&core.status) != Status::Ready => { let _ = core.player.send(Cmd::Retry); }
-                    Ask::Player(Cmd::Next) => { let relayed = relayed.clone(); tokio::spawn(async move {
-                        // Our own queue goes first, so the next song is handed over before the skip.
-                        if feed(&core).await { tokio::time::sleep(Duration::from_millis(250)).await; }
-                        else if let Some(track) = last_song(&core) {
-                            let turn = core.turn.fetch_add(1, Ordering::SeqCst) + 1;
-                            let found = tokio::time::timeout(Duration::from_secs(8), more_like(&core, &track)).await;
-                            // Something else was picked in the meantime.
-                            if core.turn.load(Ordering::SeqCst) != turn { return; }
-                            if let Ok(Some(next)) = found { return command(&core, Cmd::PlayUri(next)).await; }
-                        }
-                        if far_away { let _ = relayed.send(Cmd::Next); } else { command(&core, Cmd::Next).await; }
-                    }); }
-                    Ask::Player(cmd) => {
-                        // In order, straight away, unless another device has to be told over the internet.
-                        let ours = !far_away || matches!(cmd, Cmd::SetKey(_) | Cmd::Configure(_) | Cmd::Retry | Cmd::Quit);
-                        let _ = if ours { &core.player } else { &relayed }.send(cmd);
-                    }
-                    Ask::Play { context, from, shuffle, around } => { tokio::spawn(play(core, context, from, shuffle, around, 0)); }
-                    Ask::Load(key) => { tokio::spawn(load(core, key)); }
-                    Ask::Like(uris, on) => {
-                        // One after the other, so the last press is the one that stays.
-                        let before = likes.take();
-                        likes = Some(tokio::spawn(async move {
-                            if let Some(before) = before { let _ = before.await; }
-                            like(core, uris, on).await;
-                        }));
-                    }
-                    Ask::CheckLiked(uri) => { tokio::spawn(async move {
-                        if let Ok(answer) = core.api.get(&format!("/me/library/contains?uris={uri}")).await {
-                            core.tell(News::Liked(uri, answer[0] == true));
-                        }
-                    }); }
-                    Ask::AddToPlaylist { playlist, uris } => { tokio::spawn(async move {
-                        match edit(&core, Method::POST, &playlist.uri, &uris).await {
-                            Ok(()) => {
-                                core.tell(News::Toast(format!("Added to {}", playlist.name)));
-                                core.tell(News::Added(playlist.uri));
-                                playlists(core).await;
-                            }
-                            Err(error) => core.failed(error),
-                        }
-                    }); }
-                    Ask::RemoveFromPlaylist { playlist, uris } => { tokio::spawn(async move {
-                        let result = edit(&core, Method::DELETE, &playlist, &uris).await;
-                        let worked = result.is_ok();
-                        if worked { forget(&core, &playlist, &uris); }
-                        if let Err(error) = result { core.failed(error); }
-                        else { core.tell(News::Toast(if uris.len() == 1 { "Song removed".into() } else { format!("{} songs removed", uris.len()) })); }
-                        // Either way the page should show what Spotify has now.
-                        load(core.clone(), playlist).await;
-                        if worked { playlists(core).await; }
-                    }); }
-                    Ask::MoveInPlaylist { playlist, version, moves } => { tokio::spawn(shift(core, playlist, version, moves)); }
-                    Ask::NewPlaylist { name, uris } => { tokio::spawn(async move {
-                        let made = core.api.call(Method::POST, "/me/playlists", Some(json!({"name":name,"public":false}))).await;
-                        let result = match made {
-                            Ok(made) if !uris.is_empty() => edit(&core, Method::POST, made["uri"].as_str().unwrap_or_default(), &uris).await,
-                            other => other.map(|_| ()),
-                        };
-                        match result {
-                            Ok(()) => core.tell(News::Toast(format!("Created {name}"))),
-                            Err(error) => core.failed(error),
-                        }
-                        playlists(core).await;
-                    }); }
-                    Ask::RenamePlaylist { uri, name } => { tokio::spawn(async move {
-                        if let Err(error) = core.api.call(Method::PUT, &format!("/playlists/{}", id(&uri)), Some(json!({"name":name}))).await { core.failed(error); }
-                        playlists(core.clone()).await;
-                        load(core, uri).await;
-                    }); }
-                    Ask::DropPlaylist(uri) => { tokio::spawn(async move {
-                        if let Err(error) = core.api.call(Method::DELETE, &format!("/me/library?uris={uri}"), None).await { core.failed(error); }
-                        playlists(core).await;
-                    }); }
-                    Ask::Queue { tracks, first } => {
-                        let mut queue = lock(&core.queue);
-                        if first { for track in tracks.into_iter().rev() { queue.insert(0, track); } } else { queue.extend(tracks); }
-                        core.tell(News::Queue(queue.clone()));
-                    }
-                    Ask::SetQueue(tracks) => {
-                        *lock(&core.queue) = tracks.clone();
-                        core.tell(News::Queue(tracks));
-                    }
-                    Ask::Sleep(sleep) => *lock(&core.sleep) = sleep,
-                    Ask::Devices => { tokio::spawn(async move {
-                        match core.api.get("/me/player/devices").await {
-                            Ok(answer) => {
-                                let ours = soloist::device_name();
-                                core.tell(News::Devices(answer["devices"].as_array().into_iter().flatten().filter_map(Device::from_api).filter(|d| d.name != ours).collect()));
-                            }
-                            Err(error) => core.failed(error),
-                        }
-                    }); }
-                    Ask::Backup => { tokio::spawn(backup(core)); }
-                    Ask::UseDevice(to) => { tokio::spawn(move_to(core, to)); }
-                    Ask::Lyrics(track) => { tokio::spawn(async move {
-                        let result = lyrics::fetch(&core.api.http, &core.dirs.cache.join("lyrics"), &track).await;
-                        core.tell(News::Lyrics(track.uri, result.map_err(|_| "Couldn't reach the lyrics library.".to_owned())));
-                    }); }
-                    Ask::Settings(new) => {
-                        core.keep.store(new.keep_playing, Ordering::Relaxed);
-                        if player_prefs(&new) != player_prefs(&settings) { let _ = core.player.send(Cmd::Configure(player_prefs(&new))); }
-                        store::save(&core.dirs.config.join("settings.json"), &new);
-                        settings = new;
-                    }
-                }
-            }
+            ask = asks.recv() => match ask {
+                Some(Ask::Quit) | None => break,
+                Some(ask) => worker.handle_ask(ask).await,
+            },
         }
     }
-    mark_place(&core);
-    store::save(&core.dirs.state.join("last.json"), &*lock(&core.last));
+    record_position(&core);
+    store::save_json(
+        &core.dirs.state.join("last.json"),
+        &*lock(&core.last_played),
+    );
     let _ = core.player.send(Cmd::Quit);
     let _ = player.await;
 }
 
-/// Where the song is by now. Reports come up to 20 seconds apart.
-fn by_now(core: &Core, state: &Playback) -> u64 {
-    state.position_ms + if state.playing { lock(&core.seen).elapsed().as_millis() as u64 } else { 0 }
-}
-/// Notes how far the song got, to pick it up from there.
-fn mark_place(core: &Core) {
-    let state = lock(&core.state).clone();
-    let Some(track) = &state.track else { return };
-    let mut last = lock(&core.last);
-    if last.track.as_ref().is_some_and(|t| t.uri == track.uri) {
-        let at = by_now(core, &state);
-        last.position_ms = if track.duration_ms > 0 { at.min(track.duration_ms) } else { at };
+impl Worker {
+    fn handle_remote_state(&mut self, state: Playback) {
+        if !self.core.is_playing_elsewhere() {
+            return;
+        }
+        self.on_playback_change(&state);
+        self.core.send_news(News::Player(Event::State(state)));
     }
-}
-/// The music is on this computer again.
-fn back_here(core: &Core) {
-    *lock(&core.route) = None;
-    core.tell(News::Route(None));
-    let ahead = lock(&core.ahead).clone().unwrap_or_default();
-    core.tell(News::Player(Event::Queue(ahead)));
+
+    fn on_playback_change(&mut self, state: &Playback) {
+        on_playback_change(
+            &self.core,
+            state,
+            &self.playback_tx,
+            &mut self.last_played_saved_at,
+        );
+    }
+
+    fn handle_event(&mut self, event: Event) {
+        let core = self.core.clone();
+        match &event {
+            Event::Pid(pid) => {
+                self.audio_tap
+                    .pid
+                    .store(pid.unwrap_or(0), Ordering::Relaxed);
+                if pid.is_none() {
+                    self.on_player_exit();
+                }
+            }
+            Event::Status(status) => {
+                *lock(&core.status) = status.clone();
+                if *status == Status::Ready
+                    && std::mem::take(&mut self.resume_when_ready)
+                    && !core.is_playing_elsewhere()
+                {
+                    log::info!("Picking up where the music stopped");
+                    tokio::spawn(resume_last_played(core.clone()));
+                }
+            }
+            Event::State(state) => {
+                if core.is_playing_elsewhere() {
+                    // Reports from just before a transfer still arrive after it.
+                    let is_stale = lock(&core.route_changed_at).elapsed() < TRANSFER_GRACE;
+                    if !state.active || !state.playing || is_stale {
+                        return;
+                    }
+                    return_to_this_computer(&core);
+                }
+                self.on_playback_change(state);
+            }
+            Event::Queue(tracks) => {
+                *lock(&core.player_queue) = Some(tracks.clone());
+                if core.is_playing_elsewhere() {
+                    return;
+                }
+            }
+            _ => {}
+        }
+        core.send_news(News::Player(event));
+    }
+
+    fn on_player_exit(&mut self) {
+        let core = &self.core;
+        *lock(&core.device_id) = None;
+        *lock(&core.player_queue) = None;
+        {
+            let mut status = lock(&core.status);
+            if *status == Status::Ready {
+                *status = Status::Restarting;
+            }
+        }
+        if core.is_playing_elsewhere() {
+            return;
+        }
+        record_position(core);
+        *lock(&core.autoplay) = Autoplay::default();
+        let previous = std::mem::take(&mut *lock(&core.state));
+        self.resume_when_ready |= previous.playing;
+        let _ = self.playback_tx.send(Playback::default());
+    }
+
+    async fn handle_ask(&mut self, ask: Ask) {
+        let core = self.core.clone();
+        match &ask {
+            Ask::Player(Cmd::Play) => *lock(&core.autoplay) = Autoplay::default(),
+            Ask::Player(Cmd::Pause | Cmd::Next | Cmd::Previous)
+            | Ask::Play { .. }
+            | Ask::UseDevice(_)
+            | Ask::SignOut => cancel_autoplay(&core),
+            _ => {}
+        }
+        if matches!(
+            ask,
+            Ask::Player(Cmd::Play | Cmd::Pause)
+                | Ask::Play { .. }
+                | Ask::UseDevice(_)
+                | Ask::SignOut
+        ) {
+            self.resume_when_ready = false;
+        }
+        match ask {
+            Ask::Quit => {}
+            Ask::SignIn(client_id) => {
+                if let Some(previous) = self.sign_in_task.take() {
+                    previous.abort();
+                    let _ = previous.await;
+                }
+                self.sign_in_task = Some(tokio::spawn(sign_in(core, client_id)));
+            }
+            Ask::SignOut => {
+                let _ = core.player.send(Cmd::Pause);
+                core.api.sign_out().await;
+                *lock(&core.account) = Account::default();
+                let _ = std::fs::remove_file(core.dirs.cache.join("account.json"));
+                core.send_news(News::SignedOut);
+            }
+            Ask::Player(cmd) => self.handle_player_command(cmd),
+            Ask::Play {
+                context,
+                from,
+                shuffle,
+                around,
+            } => {
+                tokio::spawn(play(core, context, from, shuffle, around, 0));
+            }
+            Ask::Load(key) => {
+                tokio::spawn(load_page(core, key));
+            }
+            Ask::Like(uris, on) => {
+                // One request after the other, so the last press wins.
+                let previous = self.like_task.take();
+                self.like_task = Some(tokio::spawn(async move {
+                    if let Some(previous) = previous {
+                        let _ = previous.await;
+                    }
+                    set_liked(core, uris, on).await;
+                }));
+            }
+            Ask::CheckLiked(uri) => {
+                tokio::spawn(check_liked(core, uri));
+            }
+            Ask::AddToPlaylist { playlist, uris } => {
+                tokio::spawn(add_to_playlist(core, playlist, uris));
+            }
+            Ask::RemoveFromPlaylist { playlist, uris } => {
+                tokio::spawn(remove_from_playlist(core, playlist, uris));
+            }
+            Ask::MoveInPlaylist {
+                playlist,
+                version,
+                moves,
+            } => {
+                tokio::spawn(move_in_playlist(core, playlist, version, moves));
+            }
+            Ask::NewPlaylist { name, uris } => {
+                tokio::spawn(create_playlist(core, name, uris));
+            }
+            Ask::RenamePlaylist { uri, name } => {
+                tokio::spawn(rename_playlist(core, uri, name));
+            }
+            Ask::UnfollowPlaylist(uri) => {
+                tokio::spawn(unfollow_playlist(core, uri));
+            }
+            Ask::Queue { tracks, first } => {
+                let mut queue = lock(&core.queue);
+                let start_index = if first { 0 } else { queue.len() };
+                queue.splice(start_index..start_index, tracks);
+                core.send_news(News::Queue(queue.clone()));
+            }
+            Ask::SetQueue(tracks) => {
+                *lock(&core.queue) = tracks.clone();
+                core.send_news(News::Queue(tracks));
+            }
+            Ask::Sleep(sleep) => *lock(&core.sleep) = sleep,
+            Ask::Devices => {
+                tokio::spawn(list_devices(core));
+            }
+            Ask::OpenBackupPlayer => {
+                tokio::spawn(start_backup_player(core));
+            }
+            Ask::UseDevice(target) => {
+                tokio::spawn(transfer_playback(core, target));
+            }
+            Ask::Lyrics(track) => {
+                tokio::spawn(fetch_lyrics(core, track));
+            }
+            Ask::Settings(settings) => self.apply_settings(settings),
+        }
+    }
+
+    fn handle_player_command(&self, cmd: Cmd) {
+        let core = self.core.clone();
+        let is_remote = core.is_playing_elsewhere();
+        let nothing_loaded = lock(&core.state).track.is_none();
+        match cmd {
+            Cmd::Play if nothing_loaded => {
+                tokio::spawn(resume_last_played(core));
+            }
+            Cmd::Seek(ms) if !is_remote && nothing_loaded => {
+                lock(&core.last_played).position_ms = ms;
+            }
+            // A song handed over while the player is down would be lost.
+            Cmd::Next if !is_remote && *lock(&core.status) != Status::Ready => {
+                let _ = core.player.send(Cmd::Retry);
+            }
+            Cmd::Next => {
+                tokio::spawn(skip_to_next(core, self.remote_commands.clone(), is_remote));
+            }
+            Cmd::SetKey(_) | Cmd::Configure(_) | Cmd::Retry | Cmd::Quit => {
+                let _ = core.player.send(cmd);
+            }
+            _ if is_remote => {
+                let _ = self.remote_commands.send(cmd);
+            }
+            _ => {
+                let _ = core.player.send(cmd);
+            }
+        }
+    }
+
+    fn apply_settings(&mut self, settings: Settings) {
+        let core = &self.core;
+        core.keep_playing
+            .store(settings.keep_playing, Ordering::Relaxed);
+        let prefs = player_prefs(&settings);
+        if prefs != player_prefs(&self.settings) {
+            let _ = core.player.send(Cmd::Configure(prefs));
+        }
+        store::save_json(&core.dirs.config.join("settings.json"), &settings);
+        self.settings = settings;
+    }
 }
 
-/// Takes in what's playing: for the media keys, for next time, for the queue.
-fn notice(core: &Core, state: &Playback, now: &watch::Sender<Playback>, saved: &mut Instant) {
-    let before = std::mem::replace(&mut *lock(&core.state), state.clone());
-    let ran_out = before.track.as_ref().is_some_and(|t| t.duration_ms > 0 && by_now(core, &before) + 1_500 >= t.duration_ms);
-    *lock(&core.seen) = Instant::now();
-    let _ = now.send(state.clone());
+async fn restore_sign_in(core: Core, client_id: String) {
+    match store::read_token().await {
+        Ok(Some(token)) => {
+            core.api.resume(&client_id, token).await;
+            on_signed_in(core).await;
+        }
+        Ok(None) => core.send_news(News::SignedOut),
+        Err(error) => {
+            log::warn!("Keyring: {error:#}");
+            core.send_news(News::SignInFailed(
+                "Couldn't read your sign-in from the keyring. Unlock it, then sign in.".into(),
+            ));
+            core.send_news(News::SignedOut);
+        }
+    }
+}
+
+async fn sign_in(core: Core, client_id: String) {
+    match core.api.sign_in(&client_id).await {
+        Ok(()) => on_signed_in(core).await,
+        Err(error) => core.send_news(News::SignInFailed(format!("{error:#}"))),
+    }
+}
+
+async fn skip_to_next(core: Core, remote_commands: mpsc::UnboundedSender<Cmd>, is_remote: bool) {
+    if hand_over_next(&core).await {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    } else if let Some(track) = final_track(&core) {
+        let request = core.play_request.fetch_add(1, Ordering::SeqCst) + 1;
+        let similar =
+            tokio::time::timeout(Duration::from_secs(8), find_similar_track(&core, &track)).await;
+        if core.play_request.load(Ordering::SeqCst) != request {
+            return;
+        }
+        if let Ok(Some(uri)) = similar {
+            return send_command(&core, Cmd::PlayUri(uri)).await;
+        }
+    }
+    if is_remote {
+        let _ = remote_commands.send(Cmd::Next);
+    } else {
+        send_command(&core, Cmd::Next).await;
+    }
+}
+
+async fn check_liked(core: Core, uri: String) {
+    let path = format!("/me/library/contains?uris={uri}");
+    if let Ok(answer) = core.api.get(&path).await {
+        core.send_news(News::Liked(uri, answer[0] == true));
+    }
+}
+
+async fn add_to_playlist(core: Core, playlist: Card, uris: Vec<String>) {
+    if let Err(error) = edit_playlist(&core, Method::POST, &playlist.uri, &uris).await {
+        return core.report_error(error);
+    }
+    core.send_news(News::Toast(format!("Added to {}", playlist.name)));
+    core.send_news(News::PlaylistChanged(playlist.uri));
+    load_playlists(core).await;
+}
+
+async fn remove_from_playlist(core: Core, playlist: String, uris: Vec<String>) {
+    let result = edit_playlist(&core, Method::DELETE, &playlist, &uris).await;
+    let succeeded = result.is_ok();
+    match result {
+        Ok(()) => {
+            remove_from_saved_page(&core, &playlist, &uris);
+            core.send_news(News::Toast(match uris.len() {
+                1 => "Song removed".into(),
+                count => format!("{count} songs removed"),
+            }));
+        }
+        Err(error) => core.report_error(error),
+    }
+    load_page(core.clone(), playlist).await;
+    if succeeded {
+        load_playlists(core).await;
+    }
+}
+
+async fn create_playlist(core: Core, name: String, uris: Vec<String>) {
+    let body = json!({"name": name, "public": false});
+    let created = core
+        .api
+        .call(Method::POST, "/me/playlists", Some(body))
+        .await;
+    let result = match created {
+        Ok(playlist) if !uris.is_empty() => {
+            let uri = playlist["uri"].as_str().unwrap_or_default();
+            edit_playlist(&core, Method::POST, uri, &uris).await
+        }
+        other => other.map(|_| ()),
+    };
+    match result {
+        Ok(()) => core.send_news(News::Toast(format!("Created {name}"))),
+        Err(error) => core.report_error(error),
+    }
+    load_playlists(core).await;
+}
+
+async fn rename_playlist(core: Core, uri: String, name: String) {
+    let path = format!("/playlists/{}", uri_id(&uri));
+    let body = json!({"name": name});
+    if let Err(error) = core.api.call(Method::PUT, &path, Some(body)).await {
+        core.report_error(error);
+    }
+    load_playlists(core.clone()).await;
+    load_page(core, uri).await;
+}
+
+async fn unfollow_playlist(core: Core, uri: String) {
+    let path = format!("/me/library?uris={uri}");
+    if let Err(error) = core.api.call(Method::DELETE, &path, None).await {
+        core.report_error(error);
+    }
+    load_playlists(core).await;
+}
+
+fn parse_devices(answer: &Value) -> Vec<Device> {
+    answer["devices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Device::from_api)
+        .collect()
+}
+
+async fn list_devices(core: Core) {
+    match core.api.get("/me/player/devices").await {
+        Ok(answer) => {
+            let own_name = soloist::device_name();
+            let mut devices = parse_devices(&answer);
+            devices.retain(|d| d.name != own_name);
+            core.send_news(News::Devices(devices));
+        }
+        Err(error) => core.report_error(error),
+    }
+}
+
+async fn fetch_lyrics(core: Core, track: Track) {
+    let result = lyrics::fetch(&core.api.http, &core.dirs.cache.join("lyrics"), &track)
+        .await
+        .map_err(|_| "Couldn't reach the lyrics library.".to_owned());
+    core.send_news(News::Lyrics(track.uri, result));
+}
+
+/// Extrapolates from the last report, since reports come up to 20 seconds apart.
+fn current_position(core: &Core, state: &Playback) -> u64 {
+    state.position_ms
+        + if state.playing {
+            lock(&core.state_updated_at).elapsed().as_millis() as u64
+        } else {
+            0
+        }
+}
+fn record_position(core: &Core) {
+    let state = lock(&core.state).clone();
     let Some(track) = &state.track else { return };
-    let changed = before.track.as_ref().map(|t| &t.uri) != Some(&track.uri);
-    let mut last = lock(&core.last);
-    let new = Last { track: Some(track.clone()), context: state.context.clone(), position_ms: state.position_ms };
-    let moved = *last != new;
+    let mut last = lock(&core.last_played);
+    if last.track.as_ref().is_some_and(|t| t.uri == track.uri) {
+        let at = current_position(core, &state);
+        last.position_ms = if track.duration_ms > 0 {
+            at.min(track.duration_ms)
+        } else {
+            at
+        };
+    }
+}
+fn return_to_this_computer(core: &Core) {
+    *lock(&core.route) = None;
+    core.send_news(News::Route(None));
+    let ahead = lock(&core.player_queue).clone().unwrap_or_default();
+    core.send_news(News::Player(Event::Queue(ahead)));
+}
+
+fn on_playback_change(
+    core: &Core,
+    state: &Playback,
+    playback_tx: &watch::Sender<Playback>,
+    last_saved_at: &mut Instant,
+) {
+    let previous = std::mem::replace(&mut *lock(&core.state), state.clone());
+    let track_ended = previous.track.as_ref().is_some_and(|t| {
+        t.duration_ms > 0 && current_position(core, &previous) + 1_500 >= t.duration_ms
+    });
+    *lock(&core.state_updated_at) = Instant::now();
+    let _ = playback_tx.send(state.clone());
+    let Some(track) = &state.track else { return };
+    let track_changed = previous.track.as_ref().map(|t| &t.uri) != Some(&track.uri);
+    let mut last = lock(&core.last_played);
+    let new = LastPlayed {
+        track: Some(track.clone()),
+        context: state.context.clone(),
+        position_ms: state.position_ms,
+    };
+    let has_changed = *last != new;
     *last = new;
-    if moved && (changed || !state.playing || saved.elapsed() > Duration::from_secs(30)) {
-        *saved = Instant::now();
-        store::save(&core.dirs.state.join("last.json"), &*last);
+    if has_changed
+        && (track_changed || !state.playing || last_saved_at.elapsed() > Duration::from_secs(30))
+    {
+        *last_saved_at = Instant::now();
+        store::save_json(&core.dirs.state.join("last.json"), &*last);
     }
     drop(last);
-    // The same song can come twice in a row.
-    if changed || ran_out && state.position_ms < 5_000 { lock(&core.fed).clear(); }
-    if changed {
-        let mut heard = lock(&core.heard);
-        heard.push_back(track.uri.clone());
-        if heard.len() > 100 { heard.pop_front(); }
-        drop(heard);
-        // Skipping or picking a song isn't the end of one.
-        let by_hand = { let after = lock(&core.after); after.off && before.track.as_ref().is_some_and(|t| t.uri == after.song) };
-        if before.track.is_some() && !by_hand && *lock(&core.sleep) == Some(Sleep::EndOfSong) {
-            good_night(core.clone());
+    // The same song can be queued twice in a row.
+    if track_changed || track_ended && state.position_ms < 5_000 {
+        lock(&core.handed_over_during).clear();
+    }
+    if track_changed {
+        let mut recent = lock(&core.recent_uris);
+        recent.push_back(track.uri.clone());
+        if recent.len() > 100 {
+            recent.pop_front();
+        }
+        drop(recent);
+        let picked_by_user = {
+            let autoplay = lock(&core.autoplay);
+            autoplay.cancelled
+                && previous
+                    .track
+                    .as_ref()
+                    .is_some_and(|t| t.uri == autoplay.after_uri)
+        };
+        if previous.track.is_some()
+            && !picked_by_user
+            && *lock(&core.sleep) == Some(Sleep::EndOfSong)
+        {
+            fade_out_and_pause(core.clone());
         }
     }
-    lock(&core.history).see(state, &core.dirs.state.join("history.jsonl"));
+    lock(&core.history).record(state, &core.dirs.state.join("history.jsonl"));
 }
-/// Twice a second: hands over the next queued song near the end of this one, and minds the sleep timer.
-fn watch_the_clock(core: &Core) {
+fn on_tick(core: &Core) {
     let state = lock(&core.state).clone();
-    keep_going(core, &state);
+    prepare_autoplay(core, &state);
     let Some(track) = &state.track else { return };
-    let at = by_now(core, &state);
-    let left = track.duration_ms.saturating_sub(at);
-    if state.playing && state.repeat != Repeat::Track && left < 12_000 && *lock(&core.fed) != track.uri && !lock(&core.queue).is_empty() {
-        *lock(&core.fed) = track.uri.clone();
+    let position = current_position(core, &state);
+    let remaining = track.duration_ms.saturating_sub(position);
+    if state.playing
+        && state.repeat != Repeat::Track
+        && remaining < 12_000
+        && *lock(&core.handed_over_during) != track.uri
+        && !lock(&core.queue).is_empty()
+    {
+        *lock(&core.handed_over_during) = track.uri.clone();
         let core = core.clone();
-        tokio::spawn(async move { feed(&core).await });
+        tokio::spawn(async move { hand_over_next(&core).await });
     }
     let sleep = *lock(&core.sleep);
-    if matches!(sleep, Some(Sleep::At(at)) if Instant::now() >= at) || sleep == Some(Sleep::EndOfSong) && state.playing && track.duration_ms > 0 && left < 700 {
-        good_night(core.clone());
+    if matches!(sleep, Some(Sleep::At(at)) if Instant::now() >= at)
+        || sleep == Some(Sleep::EndOfSong)
+            && state.playing
+            && track.duration_ms > 0
+            && remaining < 700
+    {
+        fade_out_and_pause(core.clone());
     }
 }
-/// The song playing, when nothing comes after it and the music should go on anyway.
-fn last_song(core: &Core) -> Option<Track> {
+/// The current song, if it is the last one and autoplay should follow it.
+fn final_track(core: &Core) -> Option<Track> {
     let state = lock(&core.state);
-    let last = core.keep.load(Ordering::Relaxed) && state.repeat == Repeat::Off && lock(&core.ahead).as_ref().is_some_and(Vec::is_empty)
-        && lock(&core.route).is_none() && lock(&core.queue).is_empty() && *lock(&core.sleep) != Some(Sleep::EndOfSong);
-    state.track.clone().filter(|t| last && kind(&t.uri) == "track")
+    let is_last = core.keep_playing.load(Ordering::Relaxed)
+        && state.repeat == Repeat::Off
+        && lock(&core.player_queue).as_ref().is_some_and(Vec::is_empty)
+        && !core.is_playing_elsewhere()
+        && lock(&core.queue).is_empty()
+        && *lock(&core.sleep) != Some(Sleep::EndOfSong);
+    state
+        .track
+        .clone()
+        .filter(|t| is_last && uri_kind(&t.uri) == "track")
 }
-/// The listener pressed something, so the end of this song isn't ours to fill.
-fn hands_off(core: &Core) {
-    let song = lock(&core.state).track.as_ref().map(|t| t.uri.clone()).unwrap_or_default();
-    *lock(&core.after) = After { song, next: None, off: true };
+fn cancel_autoplay(core: &Core) {
+    let song = lock(&core.state)
+        .track
+        .as_ref()
+        .map(|t| t.uri.clone())
+        .unwrap_or_default();
+    *lock(&core.autoplay) = Autoplay {
+        after_uri: song,
+        next_uri: None,
+        cancelled: true,
+    };
 }
-/// Finds a song while the last one is ending, and starts it once that is over.
-/// Played on its own like this, Spotify follows it with similar songs.
-fn keep_going(core: &Core, state: &Playback) {
-    let at = by_now(core, state);
-    let last = last_song(core);
-    let mut after = lock(&core.after);
-    if let Some(next) = after.next.clone() {
-        let over = match &state.track {
+/// Looks up a similar song shortly before the last one ends, then starts it. Spotify follows a song
+/// played on its own with more like it.
+fn prepare_autoplay(core: &Core, state: &Playback) {
+    let position = current_position(core, state);
+    let last_track = final_track(core);
+    let mut autoplay = lock(&core.autoplay);
+    if let Some(next) = autoplay.next_uri.clone() {
+        let is_over = match &state.track {
             None => true,
-            // Some lists go back to their first song and wait there.
-            Some(t) if t.uri != after.song => !state.playing,
-            Some(t) if state.playing => at >= t.duration_ms + 700,
-            Some(t) => at + 2_500 >= t.duration_ms || at < 1_000,
+            // Some contexts jump back to their first song and pause there.
+            Some(t) if t.uri != autoplay.after_uri => !state.playing,
+            Some(t) if state.playing => position >= t.duration_ms + 700,
+            Some(t) => position + 2_500 >= t.duration_ms || position < 1_000,
         };
-        let moved_on = state.playing && state.track.as_ref().is_some_and(|t| t.uri != after.song);
-        let unwanted = state.track.as_ref().is_some_and(|t| t.uri == after.song) && last.is_none();
+        let moved_on = state.playing
+            && state
+                .track
+                .as_ref()
+                .is_some_and(|t| t.uri != autoplay.after_uri);
+        let unwanted = state
+            .track
+            .as_ref()
+            .is_some_and(|t| t.uri == autoplay.after_uri)
+            && last_track.is_none();
         if moved_on || unwanted {
-            *after = After::default();
-        } else if over {
-            *after = After { song: std::mem::take(&mut after.song), next: None, off: true };
+            *autoplay = Autoplay::default();
+        } else if is_over {
+            *autoplay = Autoplay {
+                after_uri: std::mem::take(&mut autoplay.after_uri),
+                next_uri: None,
+                cancelled: true,
+            };
             let core = core.clone();
-            tokio::spawn(async move { command(&core, Cmd::PlayUri(next)).await });
+            tokio::spawn(async move { send_command(&core, Cmd::PlayUri(next)).await });
         }
         return;
     }
-    let Some(track) = last.filter(|_| state.playing) else { return };
-    let left = track.duration_ms.saturating_sub(at);
-    if after.song == track.uri {
-        // Started over, or wound back.
-        if after.off && left > 20_000 { *after = After::default(); }
+    let Some(track) = last_track.filter(|_| state.playing) else {
+        return;
+    };
+    let remaining = track.duration_ms.saturating_sub(position);
+    if autoplay.after_uri == track.uri {
+        if autoplay.cancelled && remaining > 20_000 {
+            *autoplay = Autoplay::default();
+        }
         return;
     }
-    if left < 12_000 {
-        *after = After { song: track.uri.clone(), next: None, off: false };
+    if remaining < 12_000 {
+        *autoplay = Autoplay {
+            after_uri: track.uri.clone(),
+            next_uri: None,
+            cancelled: false,
+        };
         let core = core.clone();
         tokio::spawn(async move {
-            let Ok(Some(next)) = tokio::time::timeout(Duration::from_secs(20), more_like(&core, &track)).await else { return };
-            let mut after = lock(&core.after);
-            if after.song == track.uri && !after.off { after.next = Some(next); }
+            let Ok(Some(next)) =
+                tokio::time::timeout(Duration::from_secs(20), find_similar_track(&core, &track))
+                    .await
+            else {
+                return;
+            };
+            let mut after = lock(&core.autoplay);
+            if after.after_uri == track.uri && !after.cancelled {
+                after.next_uri = Some(next);
+            }
         });
     }
 }
-/// A song to go on with: one of the artist's best known, or else one of the listener's favourites.
-async fn more_like(core: &Core, track: &Track) -> Option<String> {
+/// Prefers the artist's top songs, then the user's own.
+async fn find_similar_track(core: &Core, track: &Track) -> Option<String> {
     use rand::seq::IndexedRandom;
-    let fresh = |songs: Vec<Track>| {
-        let heard = lock(&core.heard);
-        let left: Vec<String> = songs.into_iter().filter(|t| t.uri != track.uri && t.name != track.name && !heard.contains(&t.uri)).map(|t| t.uri).take(12).collect();
-        left.choose(&mut rand::rng()).cloned()
+    let pick_unheard = |songs: Vec<Track>| {
+        let heard = lock(&core.recent_uris);
+        let candidates: Vec<String> = songs
+            .into_iter()
+            .filter(|t| t.uri != track.uri && t.name != track.name && !heard.contains(&t.uri))
+            .map(|t| t.uri)
+            .take(12)
+            .collect();
+        candidates.choose(&mut rand::rng()).cloned()
     };
-    if let Some(artist) = track.artists.first() && let Some(song) = fresh(popular(core, &artist.uri, &artist.name).await) {
+    if let Some(artist) = track.artists.first()
+        && let Some(song) = pick_unheard(artist_top_tracks(core, &artist.uri, &artist.name).await)
+    {
         return Some(song);
     }
-    let mine = core.api.get("/me/top/tracks?limit=50").await.ok()?;
-    fresh(tracks(&mine["items"]))
+    let favourites = core.api.get("/me/top/tracks?limit=50").await.ok()?;
+    pick_unheard(parse_tracks(&favourites["items"]))
 }
-/// Gives the player the first song of our queue. False when there is none.
-async fn feed(core: &Core) -> bool {
+/// Returns false when the queue is empty.
+async fn hand_over_next(core: &Core) -> bool {
     let Some(track) = ({
         let mut queue = lock(&core.queue);
         (!queue.is_empty()).then(|| queue.remove(0))
-    }) else { return false };
-    command(core, Cmd::Enqueue(track.uri)).await;
-    core.tell(News::Queue(lock(&core.queue).clone()));
+    }) else {
+        return false;
+    };
+    send_command(core, Cmd::Enqueue(track.uri)).await;
+    core.send_news(News::Queue(lock(&core.queue).clone()));
     true
 }
-/// Fades the music out, pauses, and puts the volume back for the morning.
-fn good_night(core: Core) {
-    hands_off(&core);
+/// Restores the volume after pausing.
+fn fade_out_and_pause(core: Core) {
+    cancel_autoplay(&core);
     let sleep = lock(&core.sleep).take();
-    core.tell(News::Slept);
+    core.send_news(News::SleepEnded);
     tokio::spawn(async move {
         let state = lock(&core.state).clone();
-        if !state.playing { return; }
-        let fade = matches!(sleep, Some(Sleep::At(_))) && lock(&core.route).is_none();
+        if !state.playing {
+            return;
+        }
+        let fade = matches!(sleep, Some(Sleep::At(_))) && !core.is_playing_elsewhere();
         if fade {
             for step in (0..10).rev() {
-                command(&core, Cmd::Volume((state.volume as u32 * step / 10) as u8)).await;
+                send_command(&core, Cmd::Volume((state.volume as u32 * step / 10) as u8)).await;
                 tokio::time::sleep(Duration::from_millis(400)).await;
             }
         }
-        command(&core, Cmd::Pause).await;
+        send_command(&core, Cmd::Pause).await;
         if fade {
             tokio::time::sleep(Duration::from_millis(500)).await;
-            command(&core, Cmd::Volume(state.volume)).await;
+            send_command(&core, Cmd::Volume(state.volume)).await;
         }
     });
 }
-/// Sends a command to whichever device has the music.
-async fn command(core: &Core, cmd: Cmd) {
+/// Sends to the remote device when there is one, else to the local player.
+async fn send_command(core: &Core, cmd: Cmd) {
     let Some(device) = lock(&core.route).clone() else {
         let _ = core.player.send(cmd);
         return;
@@ -695,179 +1124,327 @@ async fn command(core: &Core, cmd: Cmd) {
         Cmd::Next => (Method::POST, to("next", String::new()), None),
         Cmd::Previous => (Method::POST, to("previous", String::new()), None),
         Cmd::Seek(ms) => (Method::PUT, to("seek", format!("&position_ms={ms}")), None),
-        Cmd::Volume(v) => (Method::PUT, to("volume", format!("&volume_percent={v}")), None),
+        Cmd::Volume(v) => (
+            Method::PUT,
+            to("volume", format!("&volume_percent={v}")),
+            None,
+        ),
         Cmd::Shuffle(on) => (Method::PUT, to("shuffle", format!("&state={on}")), None),
-        Cmd::Repeat(mode) => (Method::PUT, to("repeat", format!("&state={}", match mode { Repeat::Off => "off", Repeat::Context => "context", Repeat::Track => "track" })), None),
+        Cmd::Repeat(mode) => (
+            Method::PUT,
+            to(
+                "repeat",
+                format!(
+                    "&state={}",
+                    match mode {
+                        Repeat::Off => "off",
+                        Repeat::Context => "context",
+                        Repeat::Track => "track",
+                    }
+                ),
+            ),
+            None,
+        ),
         Cmd::Enqueue(uri) => (Method::POST, to("queue", format!("&uri={uri}")), None),
-        Cmd::PlayUri(uri) => (Method::PUT, to("play", String::new()), Some(if matches!(kind(&uri), "track" | "episode") { json!({"uris":[uri]}) } else { json!({"context_uri":uri}) })),
+        Cmd::PlayUri(uri) => (
+            Method::PUT,
+            to("play", String::new()),
+            Some(if matches!(uri_kind(&uri), "track" | "episode") {
+                json!({"uris":[uri]})
+            } else {
+                json!({"context_uri":uri})
+            }),
+        ),
         other => {
             let _ = core.player.send(other);
             return;
         }
     };
     if let Err(error) = core.api.call(method, &path, body).await {
-        core.failed(error);
+        core.report_error(error);
     }
 }
-/// Passes what was pressed on to the other device, in order. Of a dragged volume
-/// or position only the latest is sent, since Spotify counts requests.
-async fn relay(core: Core, mut cmds: mpsc::UnboundedReceiver<Cmd>, states: mpsc::UnboundedSender<Playback>) {
-    let mut waiting = VecDeque::new();
-    let mut told = false;
+/// Sends commands to the remote device in order. Repeated volume and seek commands are collapsed
+/// into the latest, because Spotify limits requests.
+async fn relay_commands(
+    core: Core,
+    mut commands: mpsc::UnboundedReceiver<Cmd>,
+    states: mpsc::UnboundedSender<Playback>,
+) {
+    let mut pending = VecDeque::new();
+    let mut needs_poll = false;
     loop {
-        if waiting.is_empty() {
-            let next = tokio::time::timeout(if told { Duration::from_millis(500) } else { Duration::MAX }, cmds.recv()).await;
+        if pending.is_empty() {
+            let next = tokio::time::timeout(
+                if needs_poll {
+                    Duration::from_millis(500)
+                } else {
+                    Duration::MAX
+                },
+                commands.recv(),
+            )
+            .await;
             match next {
-                Ok(Some(cmd)) => waiting.push_back(cmd),
+                Ok(Some(cmd)) => pending.push_back(cmd),
                 Ok(None) => return,
                 Err(_) => {
-                    // Shows what came of it without waiting for the next regular look.
-                    told = false;
-                    tokio::spawn(look(core.clone(), states.clone()));
+                    needs_poll = false;
+                    tokio::spawn(poll_remote_playback(core.clone(), states.clone()));
                     continue;
                 }
             }
         }
-        while let Ok(cmd) = cmds.try_recv() {
-            if matches!((waiting.back(), &cmd), (Some(Cmd::Volume(_)), Cmd::Volume(_)) | (Some(Cmd::Seek(_)), Cmd::Seek(_))) { waiting.pop_back(); }
-            waiting.push_back(cmd);
+        while let Ok(cmd) = commands.try_recv() {
+            if matches!(
+                (pending.back(), &cmd),
+                (Some(Cmd::Volume(_)), Cmd::Volume(_)) | (Some(Cmd::Seek(_)), Cmd::Seek(_))
+            ) {
+                pending.pop_back();
+            }
+            pending.push_back(cmd);
         }
-        if let Some(cmd) = waiting.pop_front() { command(&core, cmd).await; }
-        told = true;
+        if let Some(cmd) = pending.pop_front() {
+            send_command(&core, cmd).await;
+        }
+        needs_poll = true;
     }
 }
-/// Asks Spotify what the other device is doing.
-async fn look(core: Core, states: mpsc::UnboundedSender<Playback>) {
-    let Ok(answer) = core.api.get("/me/player").await else { return };
-    let Some(device) = Device::from_api(&answer["device"]) else { return };
-    let Some(known) = lock(&core.route).clone() else { return };
-    // Right after a move Spotify still names the device from before.
-    if known.id != device.id && lock(&core.routed).elapsed() < Duration::from_secs(4) { return; }
-    if device.name == soloist::device_name() { return back_here(&core); }
+async fn poll_remote_playback(core: Core, states: mpsc::UnboundedSender<Playback>) {
+    let Ok(answer) = core.api.get("/me/player").await else {
+        return;
+    };
+    let Some(device) = Device::from_api(&answer["device"]) else {
+        return;
+    };
+    let Some(known) = lock(&core.route).clone() else {
+        return;
+    };
+    if known.id != device.id && lock(&core.route_changed_at).elapsed() < TRANSFER_GRACE {
+        return;
+    }
+    if device.name == soloist::device_name() {
+        return return_to_this_computer(&core);
+    }
     if known.id != device.id {
         *lock(&core.route) = Some(device.clone());
-        core.tell(News::Route(Some(device)));
+        core.send_news(News::Route(Some(device)));
     }
     let _ = states.send(Playback::from_api(&answer));
 }
-async fn backup(core: Core) {
-    let list = async || core.api.get("/me/player/devices").await.map(|a| a["devices"].as_array().into_iter().flatten().filter_map(Device::from_api).collect::<Vec<_>>());
-    let before = list().await.unwrap_or_default();
-    let here = crate::backup::this_computer();
-    let there = |found: &[Device], new: bool| found.iter().find(|d| d.name == here).or_else(|| found.iter().find(|d| new && d.kind == "Computer" && d.name != soloist::device_name() && !before.contains(d))).cloned();
-    let mut device = there(&before, false);
+async fn start_backup_player(core: Core) {
+    let fetch_devices = async || {
+        core.api
+            .get("/me/player/devices")
+            .await
+            .map(|answer| parse_devices(&answer))
+    };
+    let before = fetch_devices().await.unwrap_or_default();
+    let computer_name = crate::backup::this_computer();
+    let find_spotify = |found: &[Device], new: bool| {
+        found
+            .iter()
+            .find(|d| d.name == computer_name)
+            .or_else(|| {
+                found.iter().find(|d| {
+                    new && d.kind == "Computer"
+                        && d.name != soloist::device_name()
+                        && !before.contains(d)
+                })
+            })
+            .cloned()
+    };
+    let mut device = find_spotify(&before, false);
     if device.is_none() {
-        if let Err(error) = crate::backup::open() { return core.tell(News::Toast(error.to_string())); }
-        core.tell(News::Toast("Opening Spotify's app".into()));
+        if let Err(error) = crate::backup::open_spotify() {
+            return core.send_news(News::Toast(error.to_string()));
+        }
+        core.send_news(News::Toast("Opening Spotify's app".into()));
         for _ in 0..30 {
             tokio::time::sleep(Duration::from_millis(1500)).await;
-            device = list().await.ok().and_then(|found| there(&found, true));
-            if device.is_some() { break; }
+            device = fetch_devices()
+                .await
+                .ok()
+                .and_then(|found| find_spotify(&found, true));
+            if device.is_some() {
+                break;
+            }
         }
     }
     match device {
-        Some(device) => move_to(core, Some(device)).await,
-        None => core.tell(News::Toast("Spotify's app didn't show up. Is it signed in to the same account?".into())),
+        Some(device) => transfer_playback(core, Some(device)).await,
+        None => core.send_news(News::Toast(
+            "Spotify's app didn't show up. Is it signed in to the same account?".into(),
+        )),
     }
 }
-async fn move_to(core: Core, to: Option<Device>) {
+async fn transfer_playback(core: Core, target: Option<Device>) {
     let playing = lock(&core.state).playing;
-    *lock(&core.routed) = Instant::now();
+    *lock(&core.route_changed_at) = Instant::now();
     let result = async {
-        let id = match &to {
+        let id = match &target {
             Some(there) => there.id.clone(),
             None => {
                 let _ = core.player.send(Cmd::Activate);
-                ours(&core).await?
+                local_device_id(&core).await?
             }
         };
-        core.api.call(Method::PUT, "/me/player", Some(json!({"device_ids":[id],"play":playing}))).await.map(|_| ())
-    }.await;
+        core.api
+            .call(
+                Method::PUT,
+                "/me/player",
+                Some(json!({"device_ids":[id],"play":playing})),
+            )
+            .await
+            .map(|_| ())
+    }
+    .await;
     match result {
         Ok(()) => {
-            *lock(&core.routed) = Instant::now();
-            if to.is_none() { return back_here(&core); }
-            *lock(&core.route) = to.clone();
-            core.tell(News::Route(to));
+            *lock(&core.route_changed_at) = Instant::now();
+            if target.is_none() {
+                return return_to_this_computer(&core);
+            }
+            *lock(&core.route) = target.clone();
+            core.send_news(News::Route(target));
         }
-        Err(error) => core.failed(error),
+        Err(error) => core.report_error(error),
     }
 }
-/// Saves songs, albums or artists, or lets them go.
-async fn like(core: Core, uris: Vec<String>, on: bool) {
-    const SOME: usize = 40;
-    let songs = uris.iter().any(|u| matches!(kind(u), "track" | "episode"));
-    for (i, some) in uris.chunks(SOME).enumerate() {
+async fn set_liked(core: Core, uris: Vec<String>, on: bool) {
+    const BATCH_SIZE: usize = 40;
+    let includes_tracks = uris
+        .iter()
+        .any(|u| matches!(uri_kind(u), "track" | "episode"));
+    for (i, batch) in uris.chunks(BATCH_SIZE).enumerate() {
         let method = if on { Method::PUT } else { Method::DELETE };
-        if let Err(error) = core.api.call(method, &format!("/me/library?uris={}", some.join(",")), None).await {
-            // None of the rest will be sent either.
-            for uri in &uris[i * SOME..] { core.tell(News::Liked(uri.clone(), !on)); }
-            if songs && !on { load(core.clone(), "liked".into()).await; }
-            if matches!(error, ApiError::Refused(403, _)) && some.iter().any(|u| kind(u) == "artist") {
-                return core.tell(News::Toast("To follow artists, sign out in Settings and sign in again. Spotify has to be asked once.".into()));
+        if let Err(error) = core
+            .api
+            .call(
+                method,
+                &format!("/me/library?uris={}", batch.join(",")),
+                None,
+            )
+            .await
+        {
+            for uri in &uris[i * BATCH_SIZE..] {
+                core.send_news(News::Liked(uri.clone(), !on));
             }
-            return core.failed(error);
+            if includes_tracks && !on {
+                load_page(core.clone(), "liked".into()).await;
+            }
+            if matches!(error, ApiError::Refused(403, _))
+                && batch.iter().any(|u| uri_kind(u) == "artist")
+            {
+                return core.send_news(News::Toast(
+                    "To follow artists, sign out in Settings and sign in again. \
+                     Spotify has to be asked once."
+                        .into(),
+                ));
+            }
+            return core.report_error(error);
         }
-        if songs && !on { forget(&core, "liked", some); }
+        if includes_tracks && !on {
+            remove_from_saved_page(&core, "liked", batch);
+        }
     }
-    // What was saved shows up in the library and the list of playlists too.
     tokio::spawn(async move {
-        if uris.iter().any(|u| matches!(kind(u), "album" | "artist")) { load(core.clone(), "library".into()).await; }
-        if uris.iter().any(|u| kind(u) == "playlist") { playlists(core).await; }
+        if uris
+            .iter()
+            .any(|u| matches!(uri_kind(u), "album" | "artist"))
+        {
+            load_page(core.clone(), "library".into()).await;
+        }
+        if uris.iter().any(|u| uri_kind(u) == "playlist") {
+            load_playlists(core).await;
+        }
     });
 }
-/// Takes songs off the saved copy of a list, so they don't show again while the list is read anew.
-fn forget(core: &Core, key: &str, uris: &[String]) {
-    let file = core.page_file(key);
-    let mut page: Content = store::load(&file);
+/// Keeps removed songs from reappearing while the page reloads.
+fn remove_from_saved_page(core: &Core, key: &str, uris: &[String]) {
+    let file = core.page_path(key);
+    let mut page: Content = store::load_json(&file);
     let before = page.tracks.len();
     page.tracks.retain(|t| !uris.contains(&t.uri));
-    page.card.count = page.card.count.saturating_sub((before - page.tracks.len()) as u32);
-    if page.done && page.tracks.len() != before { store::save(&file, &page); }
+    page.card.count = page
+        .card
+        .count
+        .saturating_sub((before - page.tracks.len()) as u32);
+    if page.done && page.tracks.len() != before {
+        store::save_json(&file, &page);
+    }
 }
-/// Adds or removes songs, a hundred at a time as Spotify wants it.
-async fn edit(core: &Core, method: Method, playlist: &str, uris: &[String]) -> Result<(), ApiError> {
-    for some in uris.chunks(100) {
-        let body = if method == Method::DELETE { json!({"items":some.iter().map(|u| json!({"uri":u})).collect::<Vec<_>>()}) } else { json!({"uris":some}) };
-        core.api.call(method.clone(), &format!("/playlists/{}/items", id(playlist)), Some(body)).await?;
+/// Spotify accepts at most 100 songs per request.
+async fn edit_playlist(
+    core: &Core,
+    method: Method,
+    playlist: &str,
+    uris: &[String],
+) -> Result<(), ApiError> {
+    for batch in uris.chunks(100) {
+        let body = if method == Method::DELETE {
+            json!({"items":batch.iter().map(|u| json!({"uri":u})).collect::<Vec<_>>()})
+        } else {
+            json!({"uris":batch})
+        };
+        core.api
+            .call(
+                method.clone(),
+                &format!("/playlists/{}/items", uri_id(playlist)),
+                Some(body),
+            )
+            .await?;
     }
     Ok(())
 }
 
-/// Moves songs within a playlist, then shows the page as it is now.
-async fn shift(core: Core, playlist: String, version: String, moves: Vec<Move>) {
-    let mut now = version.clone();
+async fn move_in_playlist(core: Core, playlist: String, version: String, moves: Vec<Move>) {
+    let mut snapshot_id = version.clone();
     for (first, many, before) in &moves {
         let mut body = json!({"range_start":first,"range_length":many,"insert_before":before});
-        if !now.is_empty() { body["snapshot_id"] = json!(now); }
-        match core.api.call(Method::PUT, &format!("/playlists/{}/items", id(&playlist)), Some(body)).await {
-            Ok(answer) => now = answer["snapshot_id"].as_str().unwrap_or_default().to_owned(),
+        if !snapshot_id.is_empty() {
+            body["snapshot_id"] = json!(snapshot_id);
+        }
+        match core
+            .api
+            .call(
+                Method::PUT,
+                &format!("/playlists/{}/items", uri_id(&playlist)),
+                Some(body),
+            )
+            .await
+        {
+            Ok(answer) => {
+                snapshot_id = answer["snapshot_id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned()
+            }
             Err(error) => {
-                core.failed(error);
-                return load(core, playlist).await;
+                core.report_error(error);
+                return load_page(core, playlist).await;
             }
         }
     }
-    // The saved copy takes the same moves, so there's no need to read it all again.
-    let file = core.page_file(&playlist);
-    let mut page: Content = store::load(&file);
-    if !page.done || page.card.version != version || now.is_empty() {
+    // Apply the same moves to the saved page instead of loading it again.
+    let file = core.page_path(&playlist);
+    let mut page: Content = store::load_json(&file);
+    if !page.done || page.card.version != version || snapshot_id.is_empty() {
         let _ = std::fs::remove_file(&file);
-        return load(core, playlist).await;
+        return load_page(core, playlist).await;
     }
-    apply(&mut page.tracks, &moves);
-    page.card.version = now;
-    core.begin(&playlist);
-    store::save(&file, &page);
-    core.tell(News::Page(playlist, page));
+    apply_moves(&mut page.tracks, &moves);
+    page.card.version = snapshot_id;
+    core.begin_load(&playlist);
+    store::save_json(&file, &page);
+    core.send_news(News::Page(playlist, page));
 }
 
-async fn signed_in(core: Core) {
+async fn on_signed_in(core: Core) {
     let known = lock(&core.account).clone();
     if !known.id.is_empty() {
-        core.tell(News::Account(known));
+        core.send_news(News::Account(known));
     }
-    let mut wait = crate::spotify::Backoff::new(Duration::from_secs(3), Duration::from_secs(60));
+    let mut backoff = crate::spotify::Backoff::new(Duration::from_secs(3), Duration::from_secs(60));
     loop {
         match core.api.get("/me").await {
             Ok(me) => {
@@ -877,38 +1454,49 @@ async fn signed_in(core: Core) {
                     premium: me["product"].as_str().is_none_or(|p| p == "premium"),
                     id,
                 };
-                store::save(&core.dirs.cache.join("account.json"), &account);
+                store::save_json(&core.dirs.cache.join("account.json"), &account);
                 *lock(&core.account) = account.clone();
-                core.tell(News::Account(account));
+                core.send_news(News::Account(account));
                 break;
             }
-            Err(ApiError::SignedOut) => return core.tell(News::SignedOut),
+            Err(ApiError::SignedOut) => return core.send_news(News::SignedOut),
             Err(ApiError::Refused(code, why)) => {
-                core.tell(News::SignInFailed(format!("Spotify said no: {why} ({code})")));
-                return core.tell(News::SignedOut);
+                core.send_news(News::SignInFailed(format!(
+                    "Spotify said no: {why} ({code})"
+                )));
+                return core.send_news(News::SignedOut);
             }
-            Err(_) => tokio::time::sleep(wait.fail()).await,
+            Err(_) => tokio::time::sleep(backoff.next_delay()).await,
         }
     }
-    let known: Vec<Card> = store::load(&core.page_file("playlists"));
+    let known: Vec<Card> = store::load_json(&core.page_path("playlists"));
     if !known.is_empty() {
-        core.tell(News::Playlists(known));
+        core.send_news(News::Playlists(known));
     }
-    playlists(core).await;
+    load_playlists(core).await;
 }
 
-async fn playlists(core: Core) {
-    let turn = core.begin("playlists");
-    let file = core.page_file("playlists");
-    let mut all = Vec::new();
+async fn load_playlists(core: Core) {
+    let load_id = core.begin_load("playlists");
+    let file = core.page_path("playlists");
+    let mut playlists = Vec::new();
     loop {
-        match core.api.get(&format!("/me/playlists?limit=50&offset={}", all.len())).await {
+        match core
+            .api
+            .get(&format!(
+                "/me/playlists?limit=50&offset={}",
+                playlists.len()
+            ))
+            .await
+        {
             Ok(page) => {
                 let items = page["items"].as_array().cloned().unwrap_or_default();
-                let more = page["next"].is_string() && !items.is_empty();
-                // Blank entries still count towards the offset.
-                all.extend(items.iter().map(|i| Card::from_api(i).unwrap_or_default()));
-                if !more { break; }
+                let has_more = page["next"].is_string() && !items.is_empty();
+                // Unreadable entries still count towards the offset.
+                playlists.extend(items.iter().map(|i| Card::from_api(i).unwrap_or_default()));
+                if !has_more {
+                    break;
+                }
             }
             Err(error) => {
                 log::warn!("Playlists: {error}");
@@ -916,101 +1504,174 @@ async fn playlists(core: Core) {
             }
         }
     }
-    if !core.newest("playlists", turn) { return; }
-    all.retain(|c| !c.name.is_empty());
-    store::save(&file, &all);
-    core.tell(News::Playlists(all));
+    if !core.is_latest_load("playlists", load_id) {
+        return;
+    }
+    playlists.retain(|c| !c.name.is_empty());
+    store::save_json(&file, &playlists);
+    core.send_news(News::Playlists(playlists));
 }
 
-async fn carry_on(core: Core) {
-    let last = lock(&core.last).clone();
-    let Some(track) = last.track else { return core.tell(News::DidntPlay) };
-    let context = if last.context.is_empty() { track.uri.clone() } else { last.context };
-    // What comes after it, for when the list itself can't be opened there.
-    let page: Content = store::load(&core.page_file(if kind(&context) == "collection" { "liked" } else { &context }));
-    let around = page.tracks.iter().skip_while(|t| t.uri != track.uri).take(500).map(|t| t.uri.clone()).collect();
-    play(core, context, Some(track.uri), false, around, last.position_ms).await;
+async fn resume_last_played(core: Core) {
+    let last = lock(&core.last_played).clone();
+    let Some(track) = last.track else {
+        return core.send_news(News::PlayFailed);
+    };
+    let context = if last.context.is_empty() {
+        track.uri.clone()
+    } else {
+        last.context
+    };
+    // Fallback for contexts that can't be opened at a given song.
+    let page: Content = store::load_json(&core.page_path(if uri_kind(&context) == "collection" {
+        "liked"
+    } else {
+        &context
+    }));
+    let around = page
+        .tracks
+        .iter()
+        .skip_while(|t| t.uri != track.uri)
+        .take(500)
+        .map(|t| t.uri.clone())
+        .collect();
+    play(
+        core,
+        context,
+        Some(track.uri),
+        false,
+        around,
+        last.position_ms,
+    )
+    .await;
 }
 
-async fn play(core: Core, context: String, from: Option<String>, shuffle: bool, around: Vec<String>, position: u64) {
-    let turn = core.turn.fetch_add(1, Ordering::SeqCst) + 1;
-    let context = if context == "liked" { core.liked_uri() } else { context };
-    let single = matches!(kind(&context), "track" | "episode");
-    // A press while the player is starting waits for it, instead of getting lost.
-    let coming = || lock(&core.route).is_none() && matches!(*lock(&core.status), Status::Starting | Status::Restarting | Status::Downloading(_));
-    if coming() { let _ = core.player.send(Cmd::Retry); }
+async fn play(
+    core: Core,
+    context: String,
+    from: Option<String>,
+    shuffle: bool,
+    around: Vec<String>,
+    position: u64,
+) {
+    let load_id = core.play_request.fetch_add(1, Ordering::SeqCst) + 1;
+    let context = if context == "liked" {
+        core.liked_songs_uri()
+    } else {
+        context
+    };
+    let single = matches!(uri_kind(&context), "track" | "episode");
+    let is_player_starting = || {
+        !core.is_playing_elsewhere()
+            && matches!(
+                *lock(&core.status),
+                Status::Starting | Status::Restarting | Status::Downloading(_)
+            )
+    };
+    if is_player_starting() {
+        let _ = core.player.send(Cmd::Retry);
+    }
     for _ in 0..300 {
-        if !coming() { break; }
+        if !is_player_starting() {
+            break;
+        }
         tokio::time::sleep(Duration::from_millis(100)).await;
-        if core.turn.load(Ordering::SeqCst) != turn { return; }
+        if core.play_request.load(Ordering::SeqCst) != load_id {
+            return;
+        }
     }
     if shuffle {
-        command(&core, Cmd::Shuffle(true)).await;
+        send_command(&core, Cmd::Shuffle(true)).await;
     }
-    // Straight to the player whenever it can do it alone: quicker, and works
-    // even while the Web API is having a bad day.
-    // Spotify follows a song played that way with more, so not when it should stop.
-    let stop = kind(&context) == "track" && !core.keep.load(Ordering::Relaxed) && lock(&core.route).is_none();
-    if position == 0 && !context.is_empty() && (single || from.is_none()) && !stop {
-        return command(&core, Cmd::PlayUri(context)).await;
+    // The local player is faster and works when the Web API is down. It continues with similar
+    // songs afterwards, so skip it when playback should stop.
+    let must_stop_after = uri_kind(&context) == "track"
+        && !core.keep_playing.load(Ordering::Relaxed)
+        && !core.is_playing_elsewhere();
+    if position == 0 && !context.is_empty() && (single || from.is_none()) && !must_stop_after {
+        return send_command(&core, Cmd::PlayUri(context)).await;
     }
-    // A list in an order of the listener's own is sent song by song.
-    let own = context.is_empty();
-    let mut body = if own { json!({"uris":around}) } else if single { json!({"uris":[context]}) } else { json!({"context_uri":context}) };
-    if let (false, false, Some(from)) = (single, own, &from) {
+    let is_custom_order = context.is_empty();
+    let mut body = if is_custom_order {
+        json!({"uris":around})
+    } else if single {
+        json!({"uris":[context]})
+    } else {
+        json!({"context_uri":context})
+    };
+    if let (false, false, Some(from)) = (single, is_custom_order, &from) {
         body["offset"] = json!({"uri":from});
     }
     if position > 0 {
         body["position_ms"] = json!(position);
     }
-    let mut result = start(&core, turn, &body).await;
-    if matches!(result, Err(ApiError::Refused(400 | 403, _))) && let Some(from) = &from {
-        // This list can't be opened from the middle; hand over the songs instead.
+    let mut result = start_playback(&core, load_id, &body).await;
+    if matches!(result, Err(ApiError::Refused(400 | 403, _)))
+        && let Some(from) = &from
+    {
+        // This context can't be opened at a given song, so send the songs themselves.
         let at = around.iter().position(|u| u == from).unwrap_or(0);
-        let uris: Vec<_> = if around.is_empty() { vec![from.clone()] } else { around[at..].iter().take(500).cloned().collect() };
-        result = start(&core, turn, &json!({"uris":uris,"position_ms":position})).await;
+        let uris: Vec<_> = if around.is_empty() {
+            vec![from.clone()]
+        } else {
+            around[at..].iter().take(500).cloned().collect()
+        };
+        result = start_playback(&core, load_id, &json!({"uris":uris,"position_ms":position})).await;
     }
-    if let Err(error) = result && core.turn.load(Ordering::SeqCst) == turn {
-        core.tell(News::DidntPlay);
-        // What was on before is still on.
+    if let Err(error) = result
+        && core.play_request.load(Ordering::SeqCst) == load_id
+    {
+        core.send_news(News::PlayFailed);
         let mut state = lock(&core.state).clone();
         if state.track.is_some() {
-            state.position_ms = by_now(&core, &state);
-            core.tell(News::Player(Event::State(state)));
+            state.position_ms = current_position(&core, &state);
+            core.send_news(News::Player(Event::State(state)));
         }
-        core.failed(error);
+        core.report_error(error);
     }
 }
-async fn start(core: &Core, turn: u64, body: &Value) -> Result<(), ApiError> {
+async fn start_playback(core: &Core, request: u64, body: &Value) -> Result<(), ApiError> {
     for attempt in 0..2 {
-        let device = device(core).await?;
-        if core.turn.load(Ordering::SeqCst) != turn {
+        let device = target_device_id(core).await?;
+        if core.play_request.load(Ordering::SeqCst) != request {
             return Ok(());
         }
-        match core.api.call(Method::PUT, &format!("/me/player/play?device_id={device}"), Some(body.clone())).await {
-            Err(ApiError::Refused(404, _)) if attempt == 0 => *lock(&core.device) = None,
+        match core
+            .api
+            .call(
+                Method::PUT,
+                &format!("/me/player/play?device_id={device}"),
+                Some(body.clone()),
+            )
+            .await
+        {
+            Err(ApiError::Refused(404, _)) if attempt == 0 => *lock(&core.device_id) = None,
             other => return other.map(|_| ()),
         }
     }
     Ok(())
 }
-/// Spotify's name for our own player, waking it if Spotify has lost sight of it.
-async fn device(core: &Core) -> Result<String, ApiError> {
-    if let Some(there) = lock(&core.route).clone() {
-        return Ok(there.id);
+async fn target_device_id(core: &Core) -> Result<String, ApiError> {
+    if let Some(device) = lock(&core.route).clone() {
+        return Ok(device.id);
     }
-    ours(core).await
+    local_device_id(core).await
 }
-async fn ours(core: &Core) -> Result<String, ApiError> {
-    if let Some(id) = lock(&core.device).clone() {
+async fn local_device_id(core: &Core) -> Result<String, ApiError> {
+    if let Some(id) = lock(&core.device_id).clone() {
         return Ok(id);
     }
     let name = soloist::device_name();
     for attempt in 0..6 {
         let answer = core.api.get("/me/player/devices").await?;
-        let found = answer["devices"].as_array().into_iter().flatten().find(|d| d["name"] == name.as_str()).and_then(|d| d["id"].as_str());
+        let found = answer["devices"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|d| d["name"] == name.as_str())
+            .and_then(|d| d["id"].as_str());
         if let Some(found) = found {
-            *lock(&core.device) = Some(found.to_owned());
+            *lock(&core.device_id) = Some(found.to_owned());
             return Ok(found.to_owned());
         }
         if attempt == 0 {
@@ -1018,63 +1679,103 @@ async fn ours(core: &Core) -> Result<String, ApiError> {
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
-    Err(ApiError::Refused(404, "the player isn't connected yet".into()))
+    Err(ApiError::Refused(
+        404,
+        "the player isn't connected yet".into(),
+    ))
 }
 
-/// Shows what was on the page last time at once, then brings it up to date.
-async fn load(core: Core, key: String) {
-    let turn = core.begin(&key);
-    let file = core.page_file(&key);
-    let known: Content = if key.starts_with("search:") { Content::default() } else { store::load(&file) };
-    let had = known.done;
-    if had {
-        core.tell(News::Page(key.clone(), known.clone()));
+/// Shows the saved copy at once, then updates it.
+async fn load_page(core: Core, key: String) {
+    let load_id = core.begin_load(&key);
+    let file = core.page_path(&key);
+    let saved: Content = if key.starts_with("search:") {
+        Content::default()
+    } else {
+        store::load_json(&file)
+    };
+    let has_saved = saved.done;
+    if has_saved {
+        core.send_news(News::Page(key.clone(), saved.clone()));
     }
-    let result = match kind(&key) {
-        _ if key == "home" => home(&core).await,
-        _ if key == "library" => library(&core).await,
-        "short_term" | "medium_term" | "long_term" => top(&core, kind(&key)).await,
-        "here" => { let (tracks, count) = lock(&core.history).top(); Ok(Some(Content { tracks, plays: count, done: true, ..Default::default() })) }
-        _ if key.starts_with("search:") => search(&core, &key[7..]).await,
-        "playlist" => songs(&core, &key, &known, turn).await,
-        "album" => album(&core, &key).await,
-        "artist" => artist(&core, &key).await,
-        _ if key == "liked" => songs(&core, &key, &known, turn).await,
+    let result = match uri_kind(&key) {
+        _ if key == "home" => load_home(&core).await,
+        _ if key == "library" => load_library(&core).await,
+        "short_term" | "medium_term" | "long_term" => load_replay(&core, uri_kind(&key)).await,
+        "here" => {
+            let (tracks, count) = lock(&core.history).most_played();
+            Ok(Some(Content {
+                tracks,
+                plays: count,
+                done: true,
+                ..Default::default()
+            }))
+        }
+        _ if key.starts_with("search:") => load_search(&core, &key[7..]).await,
+        "playlist" => load_track_list(&core, &key, &saved, load_id).await,
+        "album" => load_album(&core, &key).await,
+        "artist" => load_artist(&core, &key).await,
+        _ if key == "liked" => load_track_list(&core, &key, &saved, load_id).await,
         _ => Ok(None),
     };
-    if !core.newest(&key, turn) { return; }
+    if !core.is_latest_load(&key, load_id) {
+        return;
+    }
     match result {
         Ok(Some(content)) => {
-            if content != known {
-                store::save(&file, &content);
-                core.tell(News::Page(key, content));
+            if content != saved {
+                store::save_json(&file, &content);
+                core.send_news(News::Page(key, content));
             }
         }
         Ok(None) => {}
-        Err(ApiError::SignedOut) => core.tell(News::SignedOut),
-        Err(error) if had => log::warn!("Kept the saved copy of a page: {error}"),
+        Err(ApiError::SignedOut) => core.send_news(News::SignedOut),
+        Err(error) if has_saved => log::warn!("Kept the saved copy of a page: {error}"),
         Err(error) => {
-            let why = match &error {
-                ApiError::Refused(403 | 404, _) if kind(&key) == "playlist" => "Spotify only lets apps like this read playlists you own. You can still play it.".into(),
+            let message = match &error {
+                ApiError::Refused(403 | 404, _) if uri_kind(&key) == "playlist" => {
+                    "Spotify only lets apps like this read playlists you own. \
+                     You can still play it."
+                        .into()
+                }
                 other => other.to_string(),
             };
-            core.tell(News::Page(key, Content { error: Some(why), done: true, ..Default::default() }));
+            core.send_news(News::Page(
+                key,
+                Content {
+                    error: Some(message),
+                    done: true,
+                    ..Default::default()
+                },
+            ));
         }
     }
 }
 
-fn cards(list: &Value) -> Vec<Card> {
+fn parse_cards(list: &Value) -> Vec<Card> {
     let mut seen = HashSet::new();
-    list.as_array().into_iter().flatten().filter_map(Card::from_api).filter(|c| !c.name.is_empty() && seen.insert(c.uri.clone())).collect()
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Card::from_api)
+        .filter(|c| !c.name.is_empty() && seen.insert(c.uri.clone()))
+        .collect()
 }
-fn tracks(list: &Value) -> Vec<Track> {
-    list.as_array().into_iter().flatten().filter_map(|t| Track::from_api(t, None)).collect()
+fn parse_tracks(list: &Value) -> Vec<Track> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| Track::from_api(t, None))
+        .collect()
 }
-fn shelves(list: Vec<(&str, Vec<Card>)>) -> Vec<(String, Vec<Card>)> {
-    list.into_iter().filter(|(_, c)| !c.is_empty()).map(|(n, c)| (n.to_owned(), c)).collect()
+fn non_empty_shelves(list: Vec<(&str, Vec<Card>)>) -> Vec<(String, Vec<Card>)> {
+    list.into_iter()
+        .filter(|(_, c)| !c.is_empty())
+        .map(|(n, c)| (n.to_owned(), c))
+        .collect()
 }
 
-async fn home(core: &Core) -> Result<Option<Content>, ApiError> {
+async fn load_home(core: &Core) -> Result<Option<Content>, ApiError> {
     let api = &core.api;
     let (recent, top, artists, albums) = tokio::join!(
         api.get("/me/player/recently-played?limit=50"),
@@ -1082,181 +1783,358 @@ async fn home(core: &Core) -> Result<Option<Content>, ApiError> {
         api.get("/me/top/artists?time_range=medium_term&limit=20"),
         api.get("/me/albums?limit=30"),
     );
-    // One missing shelf is fine. All of them missing is a failure.
+    // Missing shelves are fine unless all of them are missing.
     if let (Err(error), Err(_), Err(_), Err(_)) = (&recent, &top, &artists, &albums) {
         return Err(error.clone());
     }
-    let (recent, top, artists, albums) = (recent.unwrap_or_default(), top.unwrap_or_default(), artists.unwrap_or_default(), albums.unwrap_or_default());
-    let pick = |list: &Value, of: fn(&Value) -> Value| Value::Array(list["items"].as_array().into_iter().flatten().map(of).collect());
+    let (recent, top, artists, albums) = (
+        recent.unwrap_or_default(),
+        top.unwrap_or_default(),
+        artists.unwrap_or_default(),
+        albums.unwrap_or_default(),
+    );
+    let pick = |list: &Value, of: fn(&Value) -> Value| {
+        Value::Array(
+            list["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(of)
+                .collect(),
+        )
+    };
     Ok(Some(Content {
-        tracks: tracks(&top["items"]),
-        shelves: shelves(vec![
-            ("Recently Played", cards(&pick(&recent, |i| i["track"]["album"].clone()))),
-            ("Your Artists", cards(&artists["items"])),
-            ("Saved Albums", cards(&pick(&albums, |i| i["album"].clone()))),
+        tracks: parse_tracks(&top["items"]),
+        shelves: non_empty_shelves(vec![
+            (
+                "Recently Played",
+                parse_cards(&pick(&recent, |i| i["track"]["album"].clone())),
+            ),
+            ("Your Artists", parse_cards(&artists["items"])),
+            (
+                "Saved Albums",
+                parse_cards(&pick(&albums, |i| i["album"].clone())),
+            ),
         ]),
         done: true,
         ..Default::default()
     }))
 }
-/// Replay, from Spotify's own count of what you play.
-async fn top(core: &Core, range: &str) -> Result<Option<Content>, ApiError> {
-    let (songs, artists) = (format!("/me/top/tracks?time_range={range}&limit=50"), format!("/me/top/artists?time_range={range}&limit=20"));
+async fn load_replay(core: &Core, range: &str) -> Result<Option<Content>, ApiError> {
+    let (songs, artists) = (
+        format!("/me/top/tracks?time_range={range}&limit=50"),
+        format!("/me/top/artists?time_range={range}&limit=20"),
+    );
     let (songs, artists) = tokio::join!(core.api.get(&songs), core.api.get(&artists));
-    let songs = tracks(&songs?["items"]);
-    // Spotify has no top albums, so they're counted from the top songs, best first.
+    let songs = parse_tracks(&songs?["items"]);
+    // Spotify has no top albums, so rank them by their songs' positions.
     let mut albums: Vec<(usize, Card)> = Vec::new();
     for (i, track) in songs.iter().enumerate() {
         let points = 50 - i.min(49);
         match albums.iter_mut().find(|(_, c)| c.uri == track.album.uri) {
             Some(album) => album.0 += points,
-            None => albums.push((points, album_of(track))),
+            None => albums.push((points, album_card(track))),
         }
     }
     albums.sort_by_key(|(points, _)| std::cmp::Reverse(*points));
     Ok(Some(Content {
-        shelves: shelves(vec![("Top Artists", cards(&artists.unwrap_or_default()["items"])), ("Top Albums", albums.into_iter().map(|(_, c)| c).take(20).collect())]),
+        shelves: non_empty_shelves(vec![
+            (
+                "Top Artists",
+                parse_cards(&artists.unwrap_or_default()["items"]),
+            ),
+            (
+                "Top Albums",
+                albums.into_iter().map(|(_, c)| c).take(20).collect(),
+            ),
+        ]),
         tracks: songs,
         done: true,
         ..Default::default()
     }))
 }
-pub fn album_of(track: &Track) -> Card {
-    Card { uri: track.album.uri.clone(), name: track.album.name.clone(), subtitle: track.artist_line(), art: track.art.clone(), ..Default::default() }
+pub fn album_card(track: &Track) -> Card {
+    Card {
+        uri: track.album.uri.clone(),
+        name: track.album.name.clone(),
+        subtitle: track.artist_names(),
+        art: track.art.clone(),
+        ..Default::default()
+    }
 }
-async fn library(core: &Core) -> Result<Option<Content>, ApiError> {
+async fn load_library(core: &Core) -> Result<Option<Content>, ApiError> {
     let mut albums = Vec::new();
     let mut offset = 0;
     while offset < 1000 {
-        let page = core.api.get(&format!("/me/albums?limit=50&offset={offset}")).await?;
-        albums.extend(page["items"].as_array().into_iter().flatten().map(|i| i["album"].clone()));
+        let page = core
+            .api
+            .get(&format!("/me/albums?limit=50&offset={offset}"))
+            .await?;
+        albums.extend(
+            page["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|i| i["album"].clone()),
+        );
         offset += 50;
-        if !page["next"].is_string() { break; }
+        if !page["next"].is_string() {
+            break;
+        }
     }
-    let artists = core.api.get("/me/following?type=artist&limit=50").await.unwrap_or_default();
+    let artists = core
+        .api
+        .get("/me/following?type=artist&limit=50")
+        .await
+        .unwrap_or_default();
     Ok(Some(Content {
-        shelves: shelves(vec![("Albums", cards(&Value::Array(albums))), ("Artists", cards(&artists["artists"]["items"]))]),
+        shelves: non_empty_shelves(vec![
+            ("Albums", parse_cards(&Value::Array(albums))),
+            ("Artists", parse_cards(&artists["artists"]["items"])),
+        ]),
         done: true,
         ..Default::default()
     }))
 }
-async fn search(core: &Core, words: &str) -> Result<Option<Content>, ApiError> {
-    let path = |offset| format!("/search?q={}&type=track,album,artist,playlist&limit=10&offset={offset}", urlencoding::encode(words));
+async fn load_search(core: &Core, words: &str) -> Result<Option<Content>, ApiError> {
+    let path = |offset| {
+        format!(
+            "/search?q={}&type=track,album,artist,playlist&limit=10&offset={offset}",
+            urlencoding::encode(words)
+        )
+    };
     let (first, second) = (path(0), path(10));
     let (first, second) = tokio::join!(core.api.get(&first), core.api.get(&second));
     let (first, second) = (first?, second.unwrap_or_default());
-    let both = |what: &str| Value::Array([&first, &second].into_iter().flat_map(|r| r[what]["items"].as_array().cloned().unwrap_or_default()).collect());
+    let both = |what: &str| {
+        Value::Array(
+            [&first, &second]
+                .into_iter()
+                .flat_map(|r| r[what]["items"].as_array().cloned().unwrap_or_default())
+                .collect(),
+        )
+    };
     Ok(Some(Content {
-        tracks: tracks(&both("tracks")),
-        shelves: shelves(vec![("Artists", cards(&both("artists"))), ("Albums", cards(&both("albums"))), ("Playlists", cards(&both("playlists")))]),
+        tracks: parse_tracks(&both("tracks")),
+        shelves: non_empty_shelves(vec![
+            ("Artists", parse_cards(&both("artists"))),
+            ("Albums", parse_cards(&both("albums"))),
+            ("Playlists", parse_cards(&both("playlists"))),
+        ]),
         done: true,
         ..Default::default()
     }))
 }
-async fn album(core: &Core, uri: &str) -> Result<Option<Content>, ApiError> {
-    let value = core.api.get(&format!("/albums/{}", id(uri))).await?;
+async fn load_album(core: &Core, uri: &str) -> Result<Option<Content>, ApiError> {
+    let value = core.api.get(&format!("/albums/{}", uri_id(uri))).await?;
     let card = Card::from_api(&value).unwrap_or_default();
-    let mut list: Vec<Value> = value["tracks"]["items"].as_array().cloned().unwrap_or_default();
+    let mut list: Vec<Value> = value["tracks"]["items"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     let mut more = value["tracks"]["next"].is_string();
     while more {
-        let page = core.api.get(&format!("/albums/{}/tracks?limit=50&offset={}", id(uri), list.len())).await?;
+        let page = core
+            .api
+            .get(&format!(
+                "/albums/{}/tracks?limit=50&offset={}",
+                uri_id(uri),
+                list.len()
+            ))
+            .await?;
         let items = page["items"].as_array().cloned().unwrap_or_default();
         more = page["next"].is_string() && !items.is_empty();
         list.extend(items);
     }
-    let tracks = list.iter().filter_map(|t| Track::from_api(t, Some(&card))).collect();
-    Ok(Some(Content { card, tracks, done: true, ..Default::default() }))
+    let tracks = list
+        .iter()
+        .filter_map(|t| Track::from_api(t, Some(&card)))
+        .collect();
+    Ok(Some(Content {
+        card,
+        tracks,
+        done: true,
+        ..Default::default()
+    }))
 }
-/// An artist's best known songs.
-async fn popular(core: &Core, uri: &str, name: &str) -> Vec<Track> {
-    let mut songs = core.api.get(&format!("/artists/{}/top-tracks", id(uri))).await.map(|p| tracks(&p["tracks"])).unwrap_or_default();
+async fn artist_top_tracks(core: &Core, uri: &str, name: &str) -> Vec<Track> {
+    let mut songs = core
+        .api
+        .get(&format!("/artists/{}/top-tracks", uri_id(uri)))
+        .await
+        .map(|p| parse_tracks(&p["tracks"]))
+        .unwrap_or_default();
     if songs.is_empty() {
-        // Newer Spotify apps may not ask for top songs, but may search for them.
+        // Newer client IDs can't request top songs, but they can search.
         let query = format!("artist:\"{name}\"");
-        let found = core.api.get(&format!("/search?q={}&type=track&limit=10", urlencoding::encode(&query))).await.unwrap_or_default();
-        songs = tracks(&found["tracks"]["items"]);
+        let found = core
+            .api
+            .get(&format!(
+                "/search?q={}&type=track&limit=10",
+                urlencoding::encode(&query)
+            ))
+            .await
+            .unwrap_or_default();
+        songs = parse_tracks(&found["tracks"]["items"]);
         songs.retain(|t| t.artists.iter().any(|a| a.uri == uri));
     }
     songs
 }
-async fn artist(core: &Core, uri: &str) -> Result<Option<Content>, ApiError> {
+async fn load_artist(core: &Core, uri: &str) -> Result<Option<Content>, ApiError> {
     let api = &core.api;
-    let value = api.get(&format!("/artists/{}", id(uri))).await?;
+    let value = api.get(&format!("/artists/{}", uri_id(uri))).await?;
     let card = Card::from_api(&value).unwrap_or_default();
-    let records = format!("/artists/{}/albums?include_groups=album,single&limit=10", id(uri));
-    let (songs, records) = tokio::join!(popular(core, uri, &card.name), api.get(&records));
+    let records = format!(
+        "/artists/{}/albums?include_groups=album,single&limit=10",
+        uri_id(uri)
+    );
+    let (songs, records) =
+        tokio::join!(artist_top_tracks(core, uri, &card.name), api.get(&records));
     let mut records = records.unwrap_or_default();
     let mut all = records["items"].as_array().cloned().unwrap_or_default();
     while records["next"].is_string() && all.len() < 60 {
-        records = api.get(&format!("/artists/{}/albums?include_groups=album,single&limit=10&offset={}", id(uri), all.len())).await.unwrap_or_default();
+        records = api
+            .get(&format!(
+                "/artists/{}/albums?include_groups=album,single&limit=10&offset={}",
+                uri_id(uri),
+                all.len()
+            ))
+            .await
+            .unwrap_or_default();
         all.extend(records["items"].as_array().cloned().unwrap_or_default());
     }
-    let (singles, albums): (Vec<_>, Vec<_>) = all.into_iter().partition(|a| a["album_type"] == "single");
+    let (singles, albums): (Vec<_>, Vec<_>) =
+        all.into_iter().partition(|a| a["album_type"] == "single");
     Ok(Some(Content {
         card,
         tracks: songs,
-        shelves: shelves(vec![("Albums", cards(&Value::Array(albums))), ("Singles and EPs", cards(&Value::Array(singles)))]),
+        shelves: non_empty_shelves(vec![
+            ("Albums", parse_cards(&Value::Array(albums))),
+            ("Singles and EPs", parse_cards(&Value::Array(singles))),
+        ]),
         done: true,
         ..Default::default()
     }))
 }
 
-/// A playlist or Liked Songs: the first songs right away, the rest as they come.
-async fn songs(core: &Core, key: &str, known: &Content, turn: u64) -> Result<Option<Content>, ApiError> {
+/// Shows the first page of songs at once and streams the rest.
+async fn load_track_list(
+    core: &Core,
+    key: &str,
+    saved: &Content,
+    load_id: u64,
+) -> Result<Option<Content>, ApiError> {
     const PAGE: usize = 50;
     let liked = key == "liked";
-    let base = if liked { "/me/tracks".to_owned() } else { format!("/playlists/{}/items", id(key)) };
-    let read = |page: &Value| -> Vec<Track> {
-        page["items"].as_array().into_iter().flatten()
-            .filter_map(|i| Track::from_api(if i["item"].is_object() { &i["item"] } else { &i["track"] }, None)).collect()
+    let base = if liked {
+        "/me/tracks".to_owned()
+    } else {
+        format!("/playlists/{}/items", uri_id(key))
+    };
+    let parse_page = |page: &Value| -> Vec<Track> {
+        page["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|i| {
+                Track::from_api(
+                    if i["item"].is_object() {
+                        &i["item"]
+                    } else {
+                        &i["track"]
+                    },
+                    None,
+                )
+            })
+            .collect()
     };
     let mut card = if liked {
-        Card { uri: "liked".into(), name: "Liked Songs".into(), ..Default::default() }
+        Card {
+            uri: "liked".into(),
+            name: "Liked Songs".into(),
+            ..Default::default()
+        }
     } else {
-        Card::from_api(&core.api.get(&format!("/playlists/{}", id(key))).await?).unwrap_or_default()
+        Card::from_api(&core.api.get(&format!("/playlists/{}", uri_id(key))).await?)
+            .unwrap_or_default()
     };
-    if !liked && known.done && known.error.is_none() && !card.version.is_empty() && known.card.version == card.version {
-        // The same songs, but the name or picture may be new.
-        card.count = known.card.count;
-        return Ok((card != known.card).then(|| Content { card, ..known.clone() }));
+    if !liked
+        && saved.done
+        && saved.error.is_none()
+        && !card.version.is_empty()
+        && saved.card.version == card.version
+    {
+        card.count = saved.card.count;
+        return Ok((card != saved.card).then(|| Content {
+            card,
+            ..saved.clone()
+        }));
     }
-    let first = core.api.get(&format!("{base}?limit={PAGE}&offset=0")).await?;
+    let first = core
+        .api
+        .get(&format!("{base}?limit={PAGE}&offset=0"))
+        .await?;
     let total = first["total"].as_u64().unwrap_or(0) as usize;
-    let mut all = read(&first);
+    let mut tracks = parse_page(&first);
     card.count = total as u32;
-    if liked && known.done && known.card.count == card.count && known.tracks.iter().take(all.len()).eq(all.iter()) {
+    if liked
+        && saved.done
+        && saved.card.count == card.count
+        && saved.tracks.iter().take(tracks.len()).eq(tracks.iter())
+    {
         return Ok(None);
     }
-    let live = !known.done;
-    if !core.newest(key, turn) { return Ok(None); }
+    let is_first_load = !saved.done;
+    if !core.is_latest_load(key, load_id) {
+        return Ok(None);
+    }
     let done = total <= PAGE;
-    if live {
-        core.tell(News::Page(key.to_owned(), Content { card: card.clone(), tracks: all.clone(), done, ..Default::default() }));
+    if is_first_load {
+        core.send_news(News::Page(
+            key.to_owned(),
+            Content {
+                card: card.clone(),
+                tracks: tracks.clone(),
+                done,
+                ..Default::default()
+            },
+        ));
     }
     let base = &base;
-    let mut pages = stream::iter((PAGE..total).step_by(PAGE)).map(|offset| async move { core.api.get(&format!("{base}?limit={PAGE}&offset={offset}")).await }).buffered(3);
+    let mut pages = stream::iter((PAGE..total).step_by(PAGE))
+        .map(|offset| async move {
+            core.api
+                .get(&format!("{base}?limit={PAGE}&offset={offset}"))
+                .await
+        })
+        .buffered(3);
     while let Some(page) = pages.next().await {
-        // Opened again meanwhile: that reading takes over.
-        if !core.newest(key, turn) { return Ok(None); }
+        if !core.is_latest_load(key, load_id) {
+            return Ok(None);
+        }
         let more = match page {
-            Ok(page) => read(&page),
-            // Keep the songs that did arrive.
-            Err(error) if live => {
-                core.failed(error);
-                core.tell(News::More(key.to_owned(), vec![], true));
+            Ok(page) => parse_page(&page),
+            Err(error) if is_first_load => {
+                core.report_error(error);
+                core.send_news(News::MoreTracks(key.to_owned(), vec![], true));
                 return Ok(None);
             }
             Err(error) => return Err(error),
         };
-        if live {
-            core.tell(News::More(key.to_owned(), more.clone(), false));
+        if is_first_load {
+            core.send_news(News::MoreTracks(key.to_owned(), more.clone(), false));
         }
-        all.extend(more);
+        tracks.extend(more);
     }
-    let content = Content { card, tracks: all, done: true, ..Default::default() };
-    if live && !done {
-        core.tell(News::More(key.to_owned(), vec![], true));
-        store::save(&core.page_file(key), &content);
+    let content = Content {
+        card,
+        tracks,
+        done: true,
+        ..Default::default()
+    };
+    if is_first_load && !done {
+        core.send_news(News::MoreTracks(key.to_owned(), vec![], true));
+        store::save_json(&core.page_path(key), &content);
         return Ok(None);
     }
     Ok(Some(content))
@@ -1267,10 +2145,18 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    /// A pretend Spotify. `answer` gets the request line, the body and how often that path was asked for.
-    async fn pretend(answer: impl Fn(&str, &str, usize) -> (u16, Value) + Send + Sync + 'static) -> (Core, std_mpsc::Receiver<News>, Arc<Mutex<Vec<String>>>, mpsc::UnboundedReceiver<Cmd>) {
+    /// A fake Spotify server. `answer` gets the request line, the body and how often that path was
+    /// requested.
+    async fn pretend(
+        answer: impl Fn(&str, &str, usize) -> (u16, Value) + Send + Sync + 'static,
+    ) -> (
+        Core,
+        std_mpsc::Receiver<News>,
+        Arc<Mutex<Vec<String>>>,
+        mpsc::UnboundedReceiver<Cmd>,
+    ) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let api = Spotify::at(&format!("http://{}", listener.local_addr().unwrap()));
+        let api = Spotify::with_address(&format!("http://{}", listener.local_addr().unwrap()));
         let seen: Arc<Mutex<Vec<String>>> = Default::default();
         let (answer, log) = (Arc::new(answer), seen.clone());
         tokio::spawn(async move {
@@ -1282,27 +2168,86 @@ mod tests {
                     loop {
                         let n = stream.read(&mut buffer).await.unwrap_or(0);
                         text.push_str(&String::from_utf8_lossy(&buffer[..n]));
-                        let length = text.to_lowercase().split("content-length: ").nth(1).and_then(|t| t.split("\r\n").next()?.parse::<usize>().ok()).unwrap_or(0);
-                        if n == 0 || text.split_once("\r\n\r\n").is_some_and(|(_, b)| b.len() >= length) { break; }
+                        let length = text
+                            .to_lowercase()
+                            .split("content-length: ")
+                            .nth(1)
+                            .and_then(|t| t.split("\r\n").next()?.parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if n == 0
+                            || text
+                                .split_once("\r\n\r\n")
+                                .is_some_and(|(_, b)| b.len() >= length)
+                        {
+                            break;
+                        }
                     }
                     let (head, body) = text.split_once("\r\n\r\n").unwrap_or_default();
-                    let line = head.lines().next().unwrap_or_default().trim_end_matches(" HTTP/1.1").to_owned();
-                    let times = { let mut log = lock(&log); log.push(format!("{line} {body}")); log.iter().filter(|l| l.starts_with(&format!("{line} "))).count() };
+                    let line = head
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .trim_end_matches(" HTTP/1.1")
+                        .to_owned();
+                    let times = {
+                        let mut log = lock(&log);
+                        log.push(format!("{line} {body}"));
+                        log.iter()
+                            .filter(|l| l.starts_with(&format!("{line} ")))
+                            .count()
+                    };
                     let (code, value) = answer(&line, body, times);
                     let value = value.to_string();
-                    let _ = stream.write_all(format!("HTTP/1.1 {code} X\r\nRetry-After: 1\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{value}", value.len()).as_bytes()).await;
+                    let response = format!(
+                        "HTTP/1.1 {code} X\r\nRetry-After: 1\r\nConnection: close\r\n\
+                         Content-Length: {}\r\n\r\n{value}",
+                        value.len()
+                    );
+                    let _ = stream.write_all(response.as_bytes()).await;
                 });
             }
         });
         api.resume("id", "refresh".into()).await;
-        let root = std::env::temp_dir().join(format!("ghostly-core-{:016x}", rand::random::<u64>()));
-        let dirs = Dirs { config: root.join("config"), state: root.join("state"), cache: root.join("cache") };
-        for dir in [&dirs.config, &dirs.state, &dirs.cache.join("pages")] { std::fs::create_dir_all(dir).unwrap(); }
+        let root =
+            std::env::temp_dir().join(format!("ghostly-core-{:016x}", rand::random::<u64>()));
+        let dirs = Dirs {
+            config: root.join("config"),
+            state: root.join("state"),
+            cache: root.join("cache"),
+        };
+        for dir in [&dirs.config, &dirs.state, &dirs.cache.join("pages")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
         let (news, heard) = std_mpsc::channel();
         let (player, cmds) = mpsc::unbounded_channel();
         let core = Arc::new(Shared {
-            api, dirs, news, wake: Box::new(|| {}), player, account: Mutex::new(Account { id: "me".into(), name: "me".into(), premium: true }),
-            device: Default::default(), state: Default::default(), last: Default::default(), turn: Default::default(), queue: Default::default(), fed: Default::default(), sleep: Default::default(), route: Default::default(), routed: Mutex::new(Instant::now()), seen: Mutex::new(Instant::now()), history: Default::default(), keep: AtomicBool::new(true), ahead: Default::default(), after: Default::default(), heard: Default::default(), status: Mutex::new(Status::Ready), loads: Default::default(),
+            api,
+            dirs,
+            news,
+            wake: Box::new(|| {}),
+            player,
+            account: Mutex::new(Account {
+                id: "me".into(),
+                name: "me".into(),
+                premium: true,
+            }),
+            device_id: Default::default(),
+            state: Default::default(),
+            last_played: Default::default(),
+            play_request: Default::default(),
+            queue: Default::default(),
+            handed_over_during: Default::default(),
+            sleep: Default::default(),
+            route: Default::default(),
+            route_changed_at: Mutex::new(Instant::now()),
+            state_updated_at: Mutex::new(Instant::now()),
+            history: Default::default(),
+            keep_playing: AtomicBool::new(true),
+            player_queue: Default::default(),
+            autoplay: Default::default(),
+            recent_uris: Default::default(),
+            status: Mutex::new(Status::Ready),
+            page_loads: Default::default(),
         });
         (core, heard, seen, cmds)
     }
@@ -1310,7 +2255,13 @@ mod tests {
         (200, json!({"access_token":"a","expires_in":3600}))
     }
     fn song(n: usize) -> Value {
-        json!({"uri":format!("spotify:track:{n}"),"name":format!("Song {n}"),"duration_ms":1000,"artists":[],"album":{"name":"A","uri":"spotify:album:a","images":[]}})
+        json!({
+            "uri": format!("spotify:track:{n}"),
+            "name": format!("Song {n}"),
+            "duration_ms": 1000,
+            "artists": [],
+            "album": {"name": "A", "uri": "spotify:album:a", "images": []},
+        })
     }
     fn done(core: &Core) {
         std::fs::remove_dir_all(core.dirs.config.parent().unwrap()).unwrap();
@@ -1320,78 +2271,150 @@ mod tests {
     async fn long_playlists_arrive_whole_and_in_order_even_when_spotify_stumbles() {
         let (core, heard, seen, _cmds) = pretend(|line, _, times| match line {
             "POST /token" => token(),
-            "GET /playlists/p" => (200, json!({"uri":"spotify:playlist:p","name":"Mine","snapshot_id":"v1","images":[]})),
+            "GET /playlists/p" => (
+                200,
+                json!({"uri":"spotify:playlist:p","name":"Mine","snapshot_id":"v1","images":[]}),
+            ),
             l if l.contains("offset=50") && times == 1 => (429, json!({})),
             l if l.contains("offset=100") && times == 1 => (502, json!({})),
             l if l.contains("offset=0") && times == 1 => (401, json!({})),
             l => {
                 let offset: usize = l.rsplit('=').next().unwrap().parse().unwrap();
-                let items: Vec<_> = (offset..(offset + 50).min(130)).map(|n| json!({"item":song(n)})).collect();
+                let items: Vec<_> = (offset..(offset + 50).min(130))
+                    .map(|n| json!({"item":song(n)}))
+                    .collect();
                 (200, json!({"items":items,"total":130}))
             }
-        }).await;
-        load(core.clone(), "spotify:playlist:p".into()).await;
+        })
+        .await;
+        load_page(core.clone(), "spotify:playlist:p".into()).await;
         let mut names = vec![];
         let mut finished = false;
         for news in heard.try_iter() {
             match news {
                 News::Page(_, page) => names = page.tracks,
-                News::More(_, more, end) => { names.extend(more); finished |= end; }
+                News::MoreTracks(_, more, end) => {
+                    names.extend(more);
+                    finished |= end;
+                }
                 _ => {}
             }
         }
         assert!(finished);
-        assert_eq!(names.iter().map(|t| t.name.clone()).collect::<Vec<_>>(), (0..130).map(|n| format!("Song {n}")).collect::<Vec<_>>());
-        // Unchanged, so the second visit shows the saved copy and reads no songs.
+        assert_eq!(
+            names.iter().map(|t| t.name.clone()).collect::<Vec<_>>(),
+            (0..130).map(|n| format!("Song {n}")).collect::<Vec<_>>()
+        );
         let before = lock(&seen).len();
-        load(core.clone(), "spotify:playlist:p".into()).await;
+        load_page(core.clone(), "spotify:playlist:p".into()).await;
         assert_eq!(lock(&seen).len(), before + 1);
-        assert!(matches!(heard.try_iter().next(), Some(News::Page(_, page)) if page.tracks.len() == 130));
+        assert!(
+            matches!(heard.try_iter().next(), Some(News::Page(_, page)) if page.tracks.len() == 130)
+        );
         done(&core);
     }
     #[tokio::test(flavor = "multi_thread")]
     async fn a_list_that_wont_open_in_the_middle_is_played_song_by_song() {
         let (core, heard, seen, _cmds) = pretend(|line, body, _| match line {
             "POST /token" => token(),
-            "GET /me/player/devices" => (200, json!({"devices":[{"id":"d","name":soloist::device_name()}]})),
+            "GET /me/player/devices" => (
+                200,
+                json!({"devices":[{"id":"d","name":soloist::device_name()}]}),
+            ),
             _ if body.contains("context_uri") => (403, json!({"error":{"message":"no"}})),
             _ => (204, Value::Null),
-        }).await;
-        let around = ["a", "b", "c"].map(|n| format!("spotify:track:{n}")).to_vec();
-        play(core.clone(), "liked".into(), Some("spotify:track:b".into()), false, around, 0).await;
+        })
+        .await;
+        let around = ["a", "b", "c"]
+            .map(|n| format!("spotify:track:{n}"))
+            .to_vec();
+        play(
+            core.clone(),
+            "liked".into(),
+            Some("spotify:track:b".into()),
+            false,
+            around,
+            0,
+        )
+        .await;
         let last = lock(&seen).last().unwrap().clone();
-        assert!(last.starts_with("PUT /me/player/play?device_id=d ") && last.contains(r#""uris":["spotify:track:b","spotify:track:c"]"#), "{last}");
+        assert!(
+            last.starts_with("PUT /me/player/play?device_id=d ")
+                && last.contains(r#""uris":["spotify:track:b","spotify:track:c"]"#),
+            "{last}"
+        );
         assert!(heard.try_iter().next().is_none());
         done(&core);
     }
     #[tokio::test(flavor = "multi_thread")]
     async fn a_missing_player_is_reported_and_an_outage_isnt_hammered() {
-        let (core, heard, seen, mut cmds) = pretend(|line, _, _| if line == "POST /token" { token() } else { (200, json!({"devices":[]})) }).await;
-        play(core.clone(), "spotify:album:a".into(), Some("spotify:track:b".into()), false, vec![], 0).await;
+        let (core, heard, seen, mut cmds) = pretend(|line, _, _| {
+            if line == "POST /token" {
+                token()
+            } else {
+                (200, json!({"devices":[]}))
+            }
+        })
+        .await;
+        play(
+            core.clone(),
+            "spotify:album:a".into(),
+            Some("spotify:track:b".into()),
+            false,
+            vec![],
+            0,
+        )
+        .await;
         assert!(matches!(cmds.try_recv(), Ok(Cmd::Activate)));
-        assert!(matches!(heard.try_iter().next(), Some(News::DidntPlay)));
+        assert!(matches!(heard.try_iter().next(), Some(News::PlayFailed)));
         assert!(lock(&seen).len() < 10);
         done(&core);
 
         let (core, _heard, seen, _cmds) = pretend(|_, _, _| (503, json!({}))).await;
-        for _ in 0..200 { assert_eq!(core.api.get("/me").await, Err(ApiError::Offline)); }
+        for _ in 0..200 {
+            assert_eq!(core.api.get("/me").await, Err(ApiError::Offline));
+        }
         assert_eq!(lock(&seen).len(), 1);
         done(&core);
     }
     #[tokio::test(flavor = "multi_thread")]
     async fn a_refused_account_goes_back_to_the_sign_in_page_with_the_reason() {
-        let (core, heard, _seen, _cmds) = pretend(|line, _, _| if line == "POST /token" { token() } else { (403, json!({"error":{"message":"not registered"}})) }).await;
+        let (core, heard, _seen, _cmds) = pretend(|line, _, _| {
+            if line == "POST /token" {
+                token()
+            } else {
+                (403, json!({"error":{"message":"not registered"}}))
+            }
+        })
+        .await;
         *lock(&core.account) = Account::default();
-        signed_in(core.clone()).await;
+        on_signed_in(core.clone()).await;
         let news: Vec<_> = heard.try_iter().collect();
-        assert!(matches!(&news[..], [News::SignInFailed(why), News::SignedOut] if why.contains("not registered")));
+        assert!(matches!(
+            &news[..],
+            [News::SignInFailed(why), News::SignedOut] if why.contains("not registered")
+        ));
         done(&core);
     }
     fn at(uri: &str, position_ms: u64) -> Playback {
-        Playback { track: Some(Track { uri: uri.into(), duration_ms: 200_000, ..Default::default() }), playing: true, active: true, position_ms, volume: 40, ..Default::default() }
+        Playback {
+            track: Some(Track {
+                uri: uri.into(),
+                duration_ms: 200_000,
+                ..Default::default()
+            }),
+            playing: true,
+            active: true,
+            position_ms,
+            volume: 40,
+            ..Default::default()
+        }
     }
     fn named(uri: &str) -> Track {
-        Track { uri: uri.into(), ..Default::default() }
+        Track {
+            uri: uri.into(),
+            ..Default::default()
+        }
     }
     #[tokio::test(flavor = "multi_thread")]
     async fn our_queue_is_handed_over_one_song_at_a_time_near_the_end() {
@@ -1399,18 +2422,24 @@ mod tests {
         let (now, _rx) = watch::channel(Playback::default());
         let mut saved = Instant::now();
         *lock(&core.queue) = vec![named("x"), named("y")];
-        notice(&core, &at("a", 100_000), &now, &mut saved);
-        watch_the_clock(&core);
+        on_playback_change(&core, &at("a", 100_000), &now, &mut saved);
+        on_tick(&core);
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(cmds.try_recv().is_err(), "too early");
-        notice(&core, &at("a", 192_000), &now, &mut saved);
-        for _ in 0..4 { watch_the_clock(&core); }
+        on_playback_change(&core, &at("a", 192_000), &now, &mut saved);
+        for _ in 0..4 {
+            on_tick(&core);
+        }
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(cmds.try_recv(), Ok(Cmd::Enqueue("x".into())));
         assert!(cmds.try_recv().is_err(), "only one per song");
-        assert!(heard.try_iter().any(|n| matches!(n, News::Queue(q) if q.len() == 1)));
-        notice(&core, &at("x", 195_000), &now, &mut saved);
-        watch_the_clock(&core);
+        assert!(
+            heard
+                .try_iter()
+                .any(|n| matches!(n, News::Queue(q) if q.len() == 1))
+        );
+        on_playback_change(&core, &at("x", 195_000), &now, &mut saved);
+        on_tick(&core);
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(cmds.try_recv(), Ok(Cmd::Enqueue("y".into())));
         done(&core);
@@ -1421,16 +2450,16 @@ mod tests {
         let (now, _rx) = watch::channel(Playback::default());
         let mut saved = Instant::now();
         *lock(&core.sleep) = Some(Sleep::EndOfSong);
-        notice(&core, &at("a", 100_000), &now, &mut saved);
-        watch_the_clock(&core);
+        on_playback_change(&core, &at("a", 100_000), &now, &mut saved);
+        on_tick(&core);
         assert!(lock(&core.sleep).is_some());
-        notice(&core, &at("a", 199_600), &now, &mut saved);
-        watch_the_clock(&core);
+        on_playback_change(&core, &at("a", 199_600), &now, &mut saved);
+        on_tick(&core);
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(cmds.try_recv(), Ok(Cmd::Pause));
-        assert!(heard.try_iter().any(|n| matches!(n, News::Slept)));
+        assert!(heard.try_iter().any(|n| matches!(n, News::SleepEnded)));
         *lock(&core.sleep) = Some(Sleep::At(Instant::now()));
-        watch_the_clock(&core);
+        on_tick(&core);
         tokio::time::sleep(Duration::from_millis(5200)).await;
         let sent: Vec<_> = std::iter::from_fn(|| cmds.try_recv().ok()).collect();
         assert_eq!(sent.first(), Some(&Cmd::Volume(36)));
@@ -1441,75 +2470,203 @@ mod tests {
     async fn commands_follow_the_music_to_another_device() {
         let (core, heard, seen, mut cmds) = pretend(|line, _, _| match line {
             "POST /token" => token(),
-            "GET /me/player" => (200, json!({"device":{"id":"p","name":"Phone","type":"Smartphone","volume_percent":30},"is_playing":true,"progress_ms":5000,"item":song(1)})),
+            "GET /me/player" => (
+                200,
+                json!({
+                    "device": {
+                        "id": "p", "name": "Phone", "type": "Smartphone", "volume_percent": 30,
+                    },
+                    "is_playing": true,
+                    "progress_ms": 5000,
+                    "item": song(1),
+                }),
+            ),
             _ => (204, Value::Null),
-        }).await;
-        let phone = Device { id: "p".into(), name: "Phone".into(), kind: "Smartphone".into(), active: false };
+        })
+        .await;
+        let phone = Device {
+            id: "p".into(),
+            name: "Phone".into(),
+            kind: "Smartphone".into(),
+            active: false,
+        };
         *lock(&core.state) = at("a", 0);
-        move_to(core.clone(), Some(phone)).await;
-        assert!(heard.try_iter().any(|n| matches!(n, News::Route(Some(d)) if d.name == "Phone")));
-        command(&core, Cmd::Seek(9000)).await;
-        play(core.clone(), "spotify:album:z".into(), None, false, vec![], 0).await;
+        transfer_playback(core.clone(), Some(phone)).await;
+        assert!(
+            heard
+                .try_iter()
+                .any(|n| matches!(n, News::Route(Some(d)) if d.name == "Phone"))
+        );
+        send_command(&core, Cmd::Seek(9000)).await;
+        play(
+            core.clone(),
+            "spotify:album:z".into(),
+            None,
+            false,
+            vec![],
+            0,
+        )
+        .await;
         assert!(cmds.try_recv().is_err(), "nothing goes to the player here");
         let log = lock(&seen).clone();
-        assert!(log.iter().any(|l| l.starts_with("PUT /me/player ") && l.contains(r#""play":true"#)), "{log:?}");
-        assert!(log.iter().any(|l| l.starts_with("PUT /me/player/seek?device_id=p&position_ms=9000")), "{log:?}");
-        assert!(log.last().unwrap().contains(r#""context_uri":"spotify:album:z""#), "{log:?}");
+        assert!(
+            log.iter()
+                .any(|l| l.starts_with("PUT /me/player ") && l.contains(r#""play":true"#)),
+            "{log:?}"
+        );
+        assert!(
+            log.iter()
+                .any(|l| l.starts_with("PUT /me/player/seek?device_id=p&position_ms=9000")),
+            "{log:?}"
+        );
+        assert!(
+            log.last()
+                .unwrap()
+                .contains(r#""context_uri":"spotify:album:z""#),
+            "{log:?}"
+        );
         let (far, mut states) = mpsc::unbounded_channel();
-        look(core.clone(), far).await;
+        poll_remote_playback(core.clone(), far).await;
         let state = states.try_recv().unwrap();
-        assert_eq!((state.volume, state.position_ms, state.track.unwrap().name.as_str()), (30, 5000, "Song 1"));
+        assert_eq!(
+            (
+                state.volume,
+                state.position_ms,
+                state.track.unwrap().name.as_str()
+            ),
+            (30, 5000, "Song 1")
+        );
         done(&core);
     }
     #[tokio::test(flavor = "multi_thread")]
     async fn big_playlist_edits_go_a_hundred_at_a_time() {
-        let (core, _heard, seen, _cmds) = pretend(|line, _, _| if line == "POST /token" { token() } else { (200, json!({"snapshot_id":"s"})) }).await;
+        let (core, _heard, seen, _cmds) = pretend(|line, _, _| {
+            if line == "POST /token" {
+                token()
+            } else {
+                (200, json!({"snapshot_id":"s"}))
+            }
+        })
+        .await;
         let uris: Vec<String> = (0..230).map(|n| format!("spotify:track:{n}")).collect();
-        edit(&core, Method::DELETE, "spotify:playlist:p", &uris).await.unwrap();
+        edit_playlist(&core, Method::DELETE, "spotify:playlist:p", &uris)
+            .await
+            .unwrap();
         let log = lock(&seen).clone();
-        let edits: Vec<_> = log.iter().filter(|l| l.starts_with("DELETE /playlists/p/items ")).collect();
-        assert_eq!(edits.iter().map(|l| l.matches("spotify:track:").count()).collect::<Vec<_>>(), [100, 100, 30]);
+        let edits: Vec<_> = log
+            .iter()
+            .filter(|l| l.starts_with("DELETE /playlists/p/items "))
+            .collect();
+        assert_eq!(
+            edits
+                .iter()
+                .map(|l| l.matches("spotify:track:").count())
+                .collect::<Vec<_>>(),
+            [100, 100, 30]
+        );
         assert!(edits[0].contains(r#""items":[{"uri":"spotify:track:0"}"#));
         done(&core);
     }
-    /// The whole core, with the player's side played by the test.
+    /// Runs the real main loop; the test plays the part of the player.
     fn live(core: &Core) -> (mpsc::UnboundedSender<Ask>, mpsc::UnboundedSender<Event>) {
         let ((ask, asks), (tell, events)) = (mpsc::unbounded_channel(), mpsc::unbounded_channel());
         let ((_, rx), (tx, _)) = (mpsc::unbounded_channel(), mpsc::unbounded_channel());
-        let idle = soloist::Player { root: core.dirs.state.join("soloist"), http: core.api.http.clone(), prefs: player_prefs(&Settings::default()), rx, tx, program: None };
-        tokio::spawn(main(core.clone(), Settings::default(), asks, events, watch::channel(Playback::default()).0, Arc::new(Tap::default()), idle));
+        let idle = soloist::Player {
+            root: core.dirs.state.join("soloist"),
+            http: core.api.http.clone(),
+            prefs: player_prefs(&Settings::default()),
+            commands: rx,
+            events: tx,
+            program: None,
+        };
+        tokio::spawn(run(
+            core.clone(),
+            Settings::default(),
+            asks,
+            events,
+            watch::channel(Playback::default()).0,
+            Arc::new(AudioTap::default()),
+            idle,
+        ));
         (ask, tell)
     }
-    async fn nap(ms: u64) { tokio::time::sleep(Duration::from_millis(ms)).await }
-    fn uris(tracks: &[Track]) -> Vec<&str> { tracks.iter().map(|t| t.uri.as_str()).collect() }
+    async fn nap(ms: u64) {
+        tokio::time::sleep(Duration::from_millis(ms)).await
+    }
+    fn uris(tracks: &[Track]) -> Vec<&str> {
+        tracks.iter().map(|t| t.uri.as_str()).collect()
+    }
     fn kept(core: &Core, key: &str, names: &[&str]) {
-        let card = Card { uri: key.into(), name: "Old name".into(), version: if key == "liked" { "" } else { "v1" }.into(), count: names.len() as u32, ..Default::default() };
-        store::save(&core.page_file(key), &Content { card, tracks: names.iter().map(|n| named(&format!("spotify:track:{n}"))).collect(), done: true, ..Default::default() });
+        let card = Card {
+            uri: key.into(),
+            name: "Old name".into(),
+            version: if key == "liked" { "" } else { "v1" }.into(),
+            count: names.len() as u32,
+            ..Default::default()
+        };
+        store::save_json(
+            &core.page_path(key),
+            &Content {
+                card,
+                tracks: names
+                    .iter()
+                    .map(|n| named(&format!("spotify:track:{n}")))
+                    .collect(),
+                done: true,
+                ..Default::default()
+            },
+        );
     }
     fn songs_of(names: &[&str]) -> (u16, Value) {
-        let items: Vec<_> = names.iter().map(|n| json!({"item":{"uri":format!("spotify:track:{n}")}})).collect();
+        let items: Vec<_> = names
+            .iter()
+            .map(|n| json!({"item":{"uri":format!("spotify:track:{n}")}}))
+            .collect();
         (200, json!({"items":items,"total":names.len()}))
     }
-    fn phone() -> Device { Device { id: "p".into(), name: "Phone".into(), kind: "Smartphone".into(), active: true } }
-    fn sent(cmds: &mut mpsc::UnboundedReceiver<Cmd>) -> Vec<Cmd> { std::iter::from_fn(|| cmds.try_recv().ok()).collect() }
+    fn phone() -> Device {
+        Device {
+            id: "p".into(),
+            name: "Phone".into(),
+            kind: "Smartphone".into(),
+            active: true,
+        }
+    }
+    fn sent(cmds: &mut mpsc::UnboundedReceiver<Cmd>) -> Vec<Cmd> {
+        std::iter::from_fn(|| cmds.try_recv().ok()).collect()
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_list_opened_twice_while_it_loads_has_each_song_once() {
         let (core, heard, _seen, _cmds) = pretend(|line, _, _| match line {
             "POST /token" => token(),
-            "GET /playlists/p" => (200, json!({"uri":"spotify:playlist:p","name":"Mine","snapshot_id":"v1"})),
+            "GET /playlists/p" => (
+                200,
+                json!({"uri": "spotify:playlist:p", "name": "Mine", "snapshot_id": "v1"}),
+            ),
             l => {
                 std::thread::sleep(Duration::from_millis(40));
                 let offset: usize = l.rsplit('=').next().unwrap().parse().unwrap();
-                (200, json!({"items":(offset..(offset + 50).min(330)).map(|n| json!({"item":song(n)})).collect::<Vec<_>>(),"total":330}))
+                let items: Vec<_> = (offset..(offset + 50).min(330))
+                    .map(|n| json!({"item": song(n)}))
+                    .collect();
+                (200, json!({"items": items, "total": 330}))
             }
-        }).await;
+        })
+        .await;
         let (ask, _tell) = live(&core);
-        for _ in 0..2 { ask.send(Ask::Load("spotify:playlist:p".into())).unwrap(); nap(70).await; }
+        for _ in 0..2 {
+            ask.send(Ask::Load("spotify:playlist:p".into())).unwrap();
+            nap(70).await;
+        }
         nap(1200).await;
         let mut shown = vec![];
         for news in heard.try_iter() {
-            match news { News::Page(_, page) => shown = page.tracks, News::More(_, more, _) => shown.extend(more), _ => {} }
+            match news {
+                News::Page(_, page) => shown = page.tracks,
+                News::MoreTracks(_, more, _) => shown.extend(more),
+                _ => {}
+            }
         }
         assert_eq!(shown.len(), 330);
         done(&core);
@@ -1519,22 +2676,52 @@ mod tests {
         let (core, heard, _seen, _cmds) = pretend(|line, _, _| match line {
             "POST /token" => token(),
             "DELETE /playlists/p/items" => (200, json!({"snapshot_id":"v2"})),
-            "GET /playlists/p" => (200, json!({"uri":"spotify:playlist:p","name":"Mine","snapshot_id":"v2"})),
+            "GET /playlists/p" => (
+                200,
+                json!({"uri":"spotify:playlist:p","name":"Mine","snapshot_id":"v2"}),
+            ),
             l if l.starts_with("GET /playlists/p/items") => songs_of(&["a", "c"]),
             l if l.starts_with("GET /me/tracks") => songs_of(&["a", "c"]),
             _ => (200, json!({})),
-        }).await;
-        for key in ["spotify:playlist:p", "liked"] { kept(&core, key, &["a", "b", "c"]); }
+        })
+        .await;
+        for key in ["spotify:playlist:p", "liked"] {
+            kept(&core, key, &["a", "b", "c"]);
+        }
         let (ask, _tell) = live(&core);
-        ask.send(Ask::RemoveFromPlaylist { playlist: "spotify:playlist:p".into(), uris: vec!["spotify:track:b".into()] }).unwrap();
-        ask.send(Ask::Like(vec!["spotify:track:b".into()], false)).unwrap();
+        ask.send(Ask::RemoveFromPlaylist {
+            playlist: "spotify:playlist:p".into(),
+            uris: vec!["spotify:track:b".into()],
+        })
+        .unwrap();
+        ask.send(Ask::Like(vec!["spotify:track:b".into()], false))
+            .unwrap();
         nap(300).await;
         ask.send(Ask::Load("liked".into())).unwrap();
         nap(300).await;
-        let pages: Vec<_> = heard.try_iter().filter_map(|n| if let News::Page(key, page) = n { Some((key, page)) } else { None }).collect();
+        let pages: Vec<_> = heard
+            .try_iter()
+            .filter_map(|n| {
+                if let News::Page(key, page) = n {
+                    Some((key, page))
+                } else {
+                    None
+                }
+            })
+            .collect();
         for key in ["spotify:playlist:p", "liked"] {
-            let pages: Vec<_> = pages.iter().filter(|(k, _)| k == key).map(|(_, p)| (uris(&p.tracks), p.card.count)).collect();
-            assert!(!pages.is_empty() && pages.iter().all(|p| *p == (vec!["spotify:track:a", "spotify:track:c"], 2)), "{key}: {pages:?}");
+            let pages: Vec<_> = pages
+                .iter()
+                .filter(|(k, _)| k == key)
+                .map(|(_, p)| (uris(&p.tracks), p.card.count))
+                .collect();
+            assert!(
+                !pages.is_empty()
+                    && pages
+                        .iter()
+                        .all(|p| *p == (vec!["spotify:track:a", "spotify:track:c"], 2)),
+                "{key}: {pages:?}"
+            );
         }
         done(&core);
     }
@@ -1542,40 +2729,88 @@ mod tests {
     async fn a_dropped_playlist_doesnt_flash_back_and_a_new_name_shows() {
         let (core, heard, _seen, _cmds) = pretend(|line, _, _| match line {
             "POST /token" => token(),
-            "GET /playlists/p" => (200, json!({"uri":"spotify:playlist:p","name":"New name","snapshot_id":"v1"})),
-            l if l.starts_with("GET /me/playlists") => (200, json!({"items":[{"uri":"spotify:playlist:p","name":"New name"}]})),
+            "GET /playlists/p" => (
+                200,
+                json!({"uri":"spotify:playlist:p","name":"New name","snapshot_id":"v1"}),
+            ),
+            l if l.starts_with("GET /me/playlists") => (
+                200,
+                json!({"items":[{"uri":"spotify:playlist:p","name":"New name"}]}),
+            ),
             _ => (200, json!({})),
-        }).await;
-        let card = |n: &str| Card { uri: format!("spotify:playlist:{n}"), name: "Old name".into(), ..Default::default() };
-        store::save(&core.page_file("playlists"), &vec![card("p"), card("q")]);
+        })
+        .await;
+        let card = |n: &str| Card {
+            uri: format!("spotify:playlist:{n}"),
+            name: "Old name".into(),
+            ..Default::default()
+        };
+        store::save_json(&core.page_path("playlists"), &vec![card("p"), card("q")]);
         kept(&core, "spotify:playlist:p", &["a"]);
         let (ask, _tell) = live(&core);
-        ask.send(Ask::DropPlaylist("spotify:playlist:q".into())).unwrap();
+        ask.send(Ask::UnfollowPlaylist("spotify:playlist:q".into()))
+            .unwrap();
         nap(300).await;
-        let lists: Vec<_> = heard.try_iter().filter_map(|n| if let News::Playlists(l) = n { Some(l.len()) } else { None }).collect();
+        let lists: Vec<_> = heard
+            .try_iter()
+            .filter_map(|n| {
+                if let News::Playlists(l) = n {
+                    Some(l.len())
+                } else {
+                    None
+                }
+            })
+            .collect();
         assert_eq!(lists, [1]);
-        ask.send(Ask::RenamePlaylist { uri: "spotify:playlist:p".into(), name: "New name".into() }).unwrap();
+        ask.send(Ask::RenamePlaylist {
+            uri: "spotify:playlist:p".into(),
+            name: "New name".into(),
+        })
+        .unwrap();
         nap(300).await;
-        let Some(News::Page(_, page)) = heard.try_iter().filter(|n| matches!(n, News::Page(..))).last() else { panic!() };
-        assert_eq!((page.card.name.as_str(), page.tracks.len()), ("New name", 1));
+        let Some(News::Page(_, page)) = heard
+            .try_iter()
+            .filter(|n| matches!(n, News::Page(..)))
+            .last()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (page.card.name.as_str(), page.tracks.len()),
+            ("New name", 1)
+        );
         done(&core);
     }
     #[tokio::test(flavor = "multi_thread")]
     async fn a_dragged_volume_doesnt_flood_spotify_and_ends_where_it_was_left() {
         let (core, _heard, seen, _cmds) = pretend(|line, _, _| {
-            if line == "POST /token" { return token(); }
+            if line == "POST /token" {
+                return token();
+            }
             std::thread::sleep(Duration::from_millis(30));
             (204, Value::Null)
-        }).await;
+        })
+        .await;
         let (ask, _tell) = live(&core);
         nap(50).await;
         *lock(&core.route) = Some(phone());
-        for v in 20..80 { ask.send(Ask::Player(Cmd::Volume(v))).unwrap(); nap(8).await; }
+        for v in 20..80 {
+            ask.send(Ask::Player(Cmd::Volume(v))).unwrap();
+            nap(8).await;
+        }
         ask.send(Ask::Player(Cmd::Pause)).unwrap();
         nap(600).await;
-        let log: Vec<_> = lock(&seen).iter().filter(|l| l.starts_with("PUT")).cloned().collect();
+        let log: Vec<_> = lock(&seen)
+            .iter()
+            .filter(|l| l.starts_with("PUT"))
+            .cloned()
+            .collect();
         assert!(log.len() < 25, "{} requests", log.len());
-        assert!(log[log.len() - 2].contains("volume_percent=79") && log[log.len() - 1].contains("/pause"), "{log:?}");
+        assert!(
+            log[log.len() - 2].contains("volume_percent=79")
+                && log[log.len() - 1].contains("/pause"),
+            "{log:?}"
+        );
         done(&core);
     }
     #[tokio::test(flavor = "multi_thread")]
@@ -1584,30 +2819,60 @@ mod tests {
         let most = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let (b, m) = (busy.clone(), most.clone());
         let (core, heard, _seen, _cmds) = pretend(move |line, _, _| {
-            if line == "POST /token" { return token(); }
+            if line == "POST /token" {
+                return token();
+            }
             m.fetch_max(b.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(60));
             b.fetch_sub(1, Ordering::SeqCst);
-            if line.contains("spotify:track:45") { (500, json!({})) } else { (200, json!({})) }
-        }).await;
+            if line.contains("spotify:track:45") {
+                (500, json!({}))
+            } else {
+                (200, json!({}))
+            }
+        })
+        .await;
         let (ask, _tell) = live(&core);
-        for on in [true, false, true] { ask.send(Ask::Like(vec!["spotify:track:x".into()], on)).unwrap(); }
+        for on in [true, false, true] {
+            ask.send(Ask::Like(vec!["spotify:track:x".into()], on))
+                .unwrap();
+        }
         nap(400).await;
         assert_eq!(most.load(Ordering::SeqCst), 1, "at the same time");
-        ask.send(Ask::Like((0..130).map(|n| format!("spotify:track:{n}")).collect(), true)).unwrap();
+        ask.send(Ask::Like(
+            (0..130).map(|n| format!("spotify:track:{n}")).collect(),
+            true,
+        ))
+        .unwrap();
         nap(400).await;
-        assert_eq!(heard.try_iter().filter(|n| matches!(n, News::Liked(_, false))).count(), 90);
+        assert_eq!(
+            heard
+                .try_iter()
+                .filter(|n| matches!(n, News::Liked(_, false)))
+                .count(),
+            90
+        );
         done(&core);
     }
     #[tokio::test(flavor = "multi_thread")]
     async fn the_phone_keeps_the_music_while_spotify_still_names_this_computer() {
         let (core, _heard, _seen, _cmds) = pretend(|line, _, _| match line {
             "POST /token" => token(),
-            "GET /me/player" => (200, json!({"device":{"id":"us","name":soloist::device_name(),"type":"Computer"},"is_playing":true,"item":song(1)})),
+            "GET /me/player" => (
+                200,
+                json!({
+                    "device": {
+                        "id": "us", "name": soloist::device_name(), "type": "Computer",
+                    },
+                    "is_playing": true,
+                    "item": song(1),
+                }),
+            ),
             _ => (204, Value::Null),
-        }).await;
-        move_to(core.clone(), Some(phone())).await;
-        look(core.clone(), mpsc::unbounded_channel().0).await;
+        })
+        .await;
+        transfer_playback(core.clone(), Some(phone())).await;
+        poll_remote_playback(core.clone(), mpsc::unbounded_channel().0).await;
         assert_eq!(lock(&core.route).as_ref().map(|d| d.id.as_str()), Some("p"));
         done(&core);
     }
@@ -1615,19 +2880,32 @@ mod tests {
     async fn a_restarted_player_goes_on_where_the_music_was() {
         let (core, _heard, seen, _cmds) = pretend(|line, _, _| match line {
             "POST /token" => token(),
-            "GET /me/player/devices" => (200, json!({"devices":[{"id":"d","name":soloist::device_name()}]})),
+            "GET /me/player/devices" => (
+                200,
+                json!({"devices":[{"id":"d","name":soloist::device_name()}]}),
+            ),
             _ => (204, Value::Null),
-        }).await;
+        })
+        .await;
         let (_ask, tell) = live(&core);
-        tell.send(Event::State(Playback { context: "spotify:album:z".into(), ..at("spotify:track:a", 60_000) })).unwrap();
+        tell.send(Event::State(Playback {
+            context: "spotify:album:z".into(),
+            ..at("spotify:track:a", 60_000)
+        }))
+        .unwrap();
         nap(1500).await;
         tell.send(Event::Pid(None)).unwrap();
         tell.send(Event::Status(Status::Ready)).unwrap();
         nap(300).await;
         let log = lock(&seen).last().unwrap().clone();
-        let body: Value = serde_json::from_str(log.split_once(" {").map(|(_, b)| format!("{{{b}")).unwrap().as_str()).unwrap();
+        let body: Value = serde_json::from_str(
+            log.split_once(" {")
+                .map(|(_, b)| format!("{{{b}"))
+                .unwrap()
+                .as_str(),
+        )
+        .unwrap();
         assert!(body["position_ms"].as_u64().unwrap() >= 61_400, "{body}");
-        // But it doesn't grab the music back from a phone.
         *lock(&core.state) = at("spotify:track:a", 0);
         tell.send(Event::Pid(None)).unwrap();
         nap(50).await;
@@ -1635,38 +2913,65 @@ mod tests {
         let before = lock(&seen).len();
         tell.send(Event::Status(Status::Ready)).unwrap();
         nap(300).await;
-        assert_eq!(lock(&seen)[before..].iter().filter(|l| l.contains("/play?")).count(), 0);
+        assert_eq!(
+            lock(&seen)[before..]
+                .iter()
+                .filter(|l| l.contains("/play?"))
+                .count(),
+            0
+        );
         done(&core);
     }
     #[tokio::test(flavor = "multi_thread")]
     async fn moving_through_the_last_song_before_pressing_play_counts() {
         let (core, _heard, seen, mut cmds) = pretend(|line, _, _| match line {
             "POST /token" => token(),
-            "GET /me/player/devices" => (200, json!({"devices":[{"id":"d","name":soloist::device_name()}]})),
+            "GET /me/player/devices" => (
+                200,
+                json!({"devices":[{"id":"d","name":soloist::device_name()}]}),
+            ),
             _ => (204, Value::Null),
-        }).await;
-        *lock(&core.last) = Last { track: Some(named("spotify:track:a")), context: "spotify:album:z".into(), position_ms: 5_000 };
+        })
+        .await;
+        *lock(&core.last_played) = LastPlayed {
+            track: Some(named("spotify:track:a")),
+            context: "spotify:album:z".into(),
+            position_ms: 5_000,
+        };
         let (ask, _tell) = live(&core);
         ask.send(Ask::Player(Cmd::Seek(90_000))).unwrap();
         ask.send(Ask::Player(Cmd::Play)).unwrap();
         nap(300).await;
         assert!(sent(&mut cmds).is_empty());
-        assert!(lock(&seen).last().unwrap().contains(r#""position_ms":90000"#), "{:?}", lock(&seen).last());
+        assert!(
+            lock(&seen)
+                .last()
+                .unwrap()
+                .contains(r#""position_ms":90000"#),
+            "{:?}",
+            lock(&seen).last()
+        );
         done(&core);
     }
     #[tokio::test(flavor = "multi_thread")]
     async fn stop_after_this_song_doesnt_stop_a_song_picked_by_hand() {
         let (core, _heard, _seen, mut cmds) = pretend(|_, _, _| token()).await;
         let (ask, tell) = live(&core);
-        tell.send(Event::State(at("spotify:track:a", 60_000))).unwrap();
+        tell.send(Event::State(at("spotify:track:a", 60_000)))
+            .unwrap();
         nap(50).await;
         ask.send(Ask::Sleep(Some(Sleep::EndOfSong))).unwrap();
-        ask.send(Ask::Play { context: "spotify:album:z".into(), from: None, shuffle: false, around: vec![] }).unwrap();
+        ask.send(Ask::Play {
+            context: "spotify:album:z".into(),
+            from: None,
+            shuffle: false,
+            around: vec![],
+        })
+        .unwrap();
         nap(50).await;
         tell.send(Event::State(at("spotify:track:b", 0))).unwrap();
         nap(200).await;
         assert_eq!(sent(&mut cmds), [Cmd::PlayUri("spotify:album:z".into())]);
-        // That one ending by itself is the end.
         tell.send(Event::State(at("spotify:track:c", 0))).unwrap();
         nap(200).await;
         assert_eq!(sent(&mut cmds), [Cmd::Pause]);
@@ -1680,32 +2985,47 @@ mod tests {
         *lock(&core.queue) = ["x", "x", "y"].map(named).to_vec();
         for (uri, from) in [("a", 0), ("x", 0), ("x", 0)] {
             for position in [from, 195_000] {
-                notice(&core, &at(uri, position), &now, &mut saved);
-                watch_the_clock(&core);
+                on_playback_change(&core, &at(uri, position), &now, &mut saved);
+                on_tick(&core);
                 nap(30).await;
             }
-            // The song runs out.
-            notice(&core, &at(uri, 199_900), &now, &mut saved);
+            on_playback_change(&core, &at(uri, 199_900), &now, &mut saved);
         }
-        assert_eq!(sent(&mut cmds), ["x", "x", "y"].map(|u| Cmd::Enqueue(u.into())));
+        assert_eq!(
+            sent(&mut cmds),
+            ["x", "x", "y"].map(|u| Cmd::Enqueue(u.into()))
+        );
         done(&core);
     }
     #[tokio::test(flavor = "multi_thread")]
     async fn a_similar_song_found_late_doesnt_replace_what_was_picked_since() {
         let (core, _heard, _seen, mut cmds) = pretend(|line, _, _| match line {
             "POST /token" => token(),
-            l if l.contains("top-tracks") => { std::thread::sleep(Duration::from_millis(300)); (200, json!({"tracks":[song(7)]})) }
+            l if l.contains("top-tracks") => {
+                std::thread::sleep(Duration::from_millis(300));
+                (200, json!({"tracks":[song(7)]}))
+            }
             _ => (500, json!({})),
-        }).await;
+        })
+        .await;
         let (ask, tell) = live(&core);
         let mut last = at("spotify:track:a", 60_000);
-        last.track.as_mut().unwrap().artists = vec![Named { name: "Z".into(), uri: "spotify:artist:z".into() }];
+        last.track.as_mut().unwrap().artists = vec![Named {
+            name: "Z".into(),
+            uri: "spotify:artist:z".into(),
+        }];
         tell.send(Event::State(last)).unwrap();
         tell.send(Event::Queue(vec![])).unwrap();
         nap(50).await;
         ask.send(Ask::Player(Cmd::Next)).unwrap();
         nap(100).await;
-        ask.send(Ask::Play { context: "spotify:album:mine".into(), from: None, shuffle: false, around: vec![] }).unwrap();
+        ask.send(Ask::Play {
+            context: "spotify:album:mine".into(),
+            from: None,
+            shuffle: false,
+            around: vec![],
+        })
+        .unwrap();
         nap(700).await;
         assert_eq!(sent(&mut cmds), [Cmd::PlayUri("spotify:album:mine".into())]);
         done(&core);
@@ -1714,40 +3034,96 @@ mod tests {
     async fn a_list_picked_up_again_goes_on_after_its_first_song() {
         let (core, _heard, seen, _cmds) = pretend(|line, body, _| match line {
             "POST /token" => token(),
-            "GET /me/player/devices" => (200, json!({"devices":[{"id":"d","name":soloist::device_name()}]})),
+            "GET /me/player/devices" => (
+                200,
+                json!({"devices":[{"id":"d","name":soloist::device_name()}]}),
+            ),
             _ if body.contains("context_uri") => (403, json!({"error":{"message":"no"}})),
             _ => (204, Value::Null),
-        }).await;
+        })
+        .await;
         kept(&core, "liked", &["a", "b", "c"]);
-        *lock(&core.last) = Last { track: Some(named("spotify:track:b")), context: "spotify:user:me:collection".into(), position_ms: 5_000 };
-        carry_on(core.clone()).await;
-        assert!(lock(&seen).last().unwrap().contains(r#""uris":["spotify:track:b","spotify:track:c"]"#), "{:?}", lock(&seen).last());
+        *lock(&core.last_played) = LastPlayed {
+            track: Some(named("spotify:track:b")),
+            context: "spotify:user:me:collection".into(),
+            position_ms: 5_000,
+        };
+        resume_last_played(core.clone()).await;
+        assert!(
+            lock(&seen)
+                .last()
+                .unwrap()
+                .contains(r#""uris":["spotify:track:b","spotify:track:c"]"#),
+            "{:?}",
+            lock(&seen).last()
+        );
         done(&core);
     }
     #[tokio::test(flavor = "multi_thread")]
     async fn when_a_song_doesnt_start_the_one_still_playing_shows() {
-        let (core, heard, _seen, _cmds) = pretend(|line, _, _| if line == "POST /token" { token() } else { (200, json!({"devices":[]})) }).await;
+        let (core, heard, _seen, _cmds) = pretend(|line, _, _| {
+            if line == "POST /token" {
+                token()
+            } else {
+                (200, json!({"devices":[]}))
+            }
+        })
+        .await;
         *lock(&core.state) = at("spotify:track:a", 60_000);
-        *lock(&core.seen) = Instant::now();
-        play(core.clone(), "spotify:album:b".into(), Some("spotify:track:b".into()), false, vec![], 0).await;
-        let shown = heard.try_iter().skip_while(|n| !matches!(n, News::DidntPlay)).any(|n| matches!(n, News::Player(Event::State(s)) if s.playing && s.position_ms > 60_000 && s.track.as_ref().unwrap().uri == "spotify:track:a"));
+        *lock(&core.state_updated_at) = Instant::now();
+        play(
+            core.clone(),
+            "spotify:album:b".into(),
+            Some("spotify:track:b".into()),
+            false,
+            vec![],
+            0,
+        )
+        .await;
+        let shown = heard
+            .try_iter()
+            .skip_while(|news| !matches!(news, News::PlayFailed))
+            .any(|news| match news {
+                News::Player(Event::State(state)) => {
+                    state.playing
+                        && state.position_ms > 60_000
+                        && state.track.unwrap().uri == "spotify:track:a"
+                }
+                _ => false,
+            });
         assert!(shown);
         done(&core);
     }
     #[tokio::test(flavor = "multi_thread")]
     async fn what_comes_next_is_known_again_after_a_visit_to_the_phone() {
-        let (core, heard, _seen, _cmds) = pretend(|line, _, _| if line == "POST /token" { token() } else { (204, Value::Null) }).await;
+        let (core, heard, _seen, _cmds) = pretend(|line, _, _| {
+            if line == "POST /token" {
+                token()
+            } else {
+                (204, Value::Null)
+            }
+        })
+        .await;
         let (_ask, tell) = live(&core);
         tell.send(Event::State(at("spotify:track:a", 0))).unwrap();
         tell.send(Event::Queue(vec![])).unwrap();
         nap(50).await;
         *lock(&core.route) = Some(phone());
-        *lock(&core.routed) = Instant::now() - Duration::from_secs(9);
-        tell.send(Event::Queue(vec![named("spotify:track:b")])).unwrap();
+        *lock(&core.route_changed_at) = Instant::now() - Duration::from_secs(9);
+        tell.send(Event::Queue(vec![named("spotify:track:b")]))
+            .unwrap();
         tell.send(Event::State(at("spotify:track:a", 0))).unwrap();
         nap(100).await;
-        assert!(lock(&core.route).is_none() && last_song(&core).is_none(), "one more is coming");
-        assert!(heard.try_iter().skip_while(|n| !matches!(n, News::Route(None))).any(|n| matches!(n, News::Player(Event::Queue(q)) if q.len() == 1)));
+        assert!(
+            !core.is_playing_elsewhere() && final_track(&core).is_none(),
+            "one more is coming"
+        );
+        assert!(
+            heard
+                .try_iter()
+                .skip_while(|n| !matches!(n, News::Route(None)))
+                .any(|n| matches!(n, News::Player(Event::Queue(q)) if q.len() == 1))
+        );
         done(&core);
     }
     #[tokio::test(flavor = "multi_thread")]
@@ -1757,7 +3133,11 @@ mod tests {
         tell.send(Event::Status(Status::Ready)).unwrap();
         tell.send(Event::Pid(None)).unwrap();
         nap(50).await;
-        ask.send(Ask::Queue { tracks: vec![named("x")], first: false }).unwrap();
+        ask.send(Ask::Queue {
+            tracks: vec![named("x")],
+            first: false,
+        })
+        .unwrap();
         ask.send(Ask::Player(Cmd::Next)).unwrap();
         nap(100).await;
         assert_eq!(lock(&core.queue).len(), 1);
@@ -1769,7 +3149,16 @@ mod tests {
         let (ask, tell) = live(&core);
         tell.send(Event::Status(Status::Starting)).unwrap();
         nap(50).await;
-        for n in ["a", "b"] { ask.send(Ask::Play { context: format!("spotify:album:{n}"), from: None, shuffle: false, around: vec![] }).unwrap(); nap(50).await; }
+        for n in ["a", "b"] {
+            ask.send(Ask::Play {
+                context: format!("spotify:album:{n}"),
+                from: None,
+                shuffle: false,
+                around: vec![],
+            })
+            .unwrap();
+            nap(50).await;
+        }
         assert!(!sent(&mut cmds).iter().any(|c| matches!(c, Cmd::PlayUri(_))));
         tell.send(Event::Status(Status::Ready)).unwrap();
         nap(300).await;
@@ -1782,26 +3171,53 @@ mod tests {
         let (core, _heard, _seen, _cmds) = pretend(|_, _, _| token()).await;
         let (now, _rx) = watch::channel(Playback::default());
         let mut saved = Instant::now();
-        let paused = Playback { playing: false, ..at("a", 5_000) };
+        let paused = Playback {
+            playing: false,
+            ..at("a", 5_000)
+        };
         let file = core.dirs.state.join("last.json");
-        notice(&core, &paused, &now, &mut saved);
+        on_playback_change(&core, &paused, &now, &mut saved);
         let written = std::fs::metadata(&file).unwrap();
         nap(20).await;
-        for _ in 0..3 { notice(&core, &paused, &now, &mut saved); }
+        for _ in 0..3 {
+            on_playback_change(&core, &paused, &now, &mut saved);
+        }
         let again = std::fs::metadata(&file).unwrap();
-        assert_eq!((written.ino(), written.mtime_nsec()), (again.ino(), again.mtime_nsec()));
+        assert_eq!(
+            (written.ino(), written.mtime_nsec()),
+            (again.ino(), again.mtime_nsec())
+        );
         done(&core);
     }
     #[test]
     fn moving_songs_brings_them_together_in_order() {
-        for (picked, to) in [(vec![0], 3), (vec![5], 0), (vec![1, 2, 5, 7], 4), (vec![2, 3, 4], 3), (vec![0, 9], 10), (vec![0, 4, 9], 0), (vec![3], 3), (vec![3], 4)] {
+        for (picked, to) in [
+            (vec![0], 3),
+            (vec![5], 0),
+            (vec![1, 2, 5, 7], 4),
+            (vec![2, 3, 4], 3),
+            (vec![0, 9], 10),
+            (vec![0, 4, 9], 0),
+            (vec![3], 3),
+            (vec![3], 4),
+        ] {
             let mut list: Vec<usize> = (0..10).collect();
-            let all = moves(&picked, to);
-            apply(&mut list, &all);
-            let rest = |range: std::ops::Range<usize>| range.filter(|n| !picked.contains(n)).collect::<Vec<_>>();
-            assert_eq!(list, [rest(0..to), picked.clone(), rest(to..10)].concat(), "{picked:?} to {to}");
+            let all = plan_moves(&picked, to);
+            apply_moves(&mut list, &all);
+            let rest = |range: std::ops::Range<usize>| {
+                range.filter(|n| !picked.contains(n)).collect::<Vec<_>>()
+            };
+            assert_eq!(
+                list,
+                [rest(0..to), picked.clone(), rest(to..10)].concat(),
+                "{picked:?} to {to}"
+            );
         }
-        assert!(moves(&[3], 3).is_empty() && moves(&[3], 4).is_empty() && moves(&[2, 3], 3).is_empty());
+        assert!(
+            plan_moves(&[3], 3).is_empty()
+                && plan_moves(&[3], 4).is_empty()
+                && plan_moves(&[2, 3], 3).is_empty()
+        );
     }
     #[tokio::test(flavor = "multi_thread")]
     async fn moved_songs_stay_moved_without_reading_the_playlist_again() {
@@ -1809,14 +3225,48 @@ mod tests {
             "POST /token" => token(),
             "PUT /playlists/p/items" => (200, json!({"snapshot_id":format!("v{}", times + 1)})),
             _ => (500, json!({})),
-        }).await;
-        let page = Content { card: Card { uri: "spotify:playlist:p".into(), version: "v1".into(), count: 5, ..Default::default() }, tracks: ["a", "b", "c", "d", "e"].map(named).to_vec(), done: true, ..Default::default() };
-        store::save(&core.page_file("spotify:playlist:p"), &page);
-        shift(core.clone(), "spotify:playlist:p".into(), "v1".into(), moves(&[0, 4], 2)).await;
-        let sent: Vec<Value> = lock(&seen).iter().filter_map(|l| serde_json::from_str(l.strip_prefix("PUT /playlists/p/items ")?).ok()).collect();
-        assert_eq!(sent, [json!({"range_start":0,"range_length":1,"insert_before":2,"snapshot_id":"v1"}), json!({"range_start":4,"range_length":1,"insert_before":2,"snapshot_id":"v2"})]);
-        let Some(News::Page(_, page)) = heard.try_iter().last() else { panic!() };
-        assert_eq!(page.tracks.iter().map(|t| t.uri.as_str()).collect::<Vec<_>>(), ["b", "a", "e", "c", "d"]);
+        })
+        .await;
+        let page = Content {
+            card: Card {
+                uri: "spotify:playlist:p".into(),
+                version: "v1".into(),
+                count: 5,
+                ..Default::default()
+            },
+            tracks: ["a", "b", "c", "d", "e"].map(named).to_vec(),
+            done: true,
+            ..Default::default()
+        };
+        store::save_json(&core.page_path("spotify:playlist:p"), &page);
+        move_in_playlist(
+            core.clone(),
+            "spotify:playlist:p".into(),
+            "v1".into(),
+            plan_moves(&[0, 4], 2),
+        )
+        .await;
+        let sent: Vec<Value> = lock(&seen)
+            .iter()
+            .filter_map(|l| serde_json::from_str(l.strip_prefix("PUT /playlists/p/items ")?).ok())
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                json!({"range_start":0,"range_length":1,"insert_before":2,"snapshot_id":"v1"}),
+                json!({"range_start":4,"range_length":1,"insert_before":2,"snapshot_id":"v2"})
+            ]
+        );
+        let Some(News::Page(_, page)) = heard.try_iter().last() else {
+            panic!()
+        };
+        assert_eq!(
+            page.tracks
+                .iter()
+                .map(|t| t.uri.as_str())
+                .collect::<Vec<_>>(),
+            ["b", "a", "e", "c", "d"]
+        );
         assert_eq!(page.card.version, "v3");
         done(&core);
     }
@@ -1826,49 +3276,62 @@ mod tests {
             "POST /token" => token(),
             "GET /artists/z/top-tracks" => (200, json!({"tracks":[song(1), song(2)]})),
             _ => (500, json!({})),
-        }).await;
+        })
+        .await;
         let (now, _rx) = watch::channel(Playback::default());
         let mut saved = Instant::now();
         let playing = |n: usize, position| {
             let mut state = at(&format!("spotify:track:{n}"), position);
-            state.track.as_mut().unwrap().artists = vec![crate::model::Named { name: "Z".into(), uri: "spotify:artist:z".into() }];
+            state.track.as_mut().unwrap().artists = vec![crate::model::Named {
+                name: "Z".into(),
+                uri: "spotify:artist:z".into(),
+            }];
             state
         };
         let wait = || tokio::time::sleep(Duration::from_millis(300));
-        // More to come: nothing to do.
-        *lock(&core.ahead) = Some(["x", "y", "z"].map(named).to_vec());
-        notice(&core, &playing(1, 195_000), &now, &mut saved);
-        watch_the_clock(&core);
-        assert!(lock(&core.after).song.is_empty());
-        // The last one: looks for a song, but waits for the end.
-        *lock(&core.ahead) = Some(vec![]);
-        watch_the_clock(&core);
+        *lock(&core.player_queue) = Some(["x", "y", "z"].map(named).to_vec());
+        on_playback_change(&core, &playing(1, 195_000), &now, &mut saved);
+        on_tick(&core);
+        assert!(lock(&core.autoplay).after_uri.is_empty());
+        // Finds a song near the end, but waits for the end to play it.
+        *lock(&core.player_queue) = Some(vec![]);
+        on_tick(&core);
         wait().await;
-        watch_the_clock(&core);
-        assert!(lock(&core.after).next.is_some() && cmds.try_recv().is_err());
-        let ended = Playback { playing: false, ..playing(1, 199_900) };
-        notice(&core, &ended, &now, &mut saved);
-        for _ in 0..3 { watch_the_clock(&core); }
+        on_tick(&core);
+        assert!(lock(&core.autoplay).next_uri.is_some() && cmds.try_recv().is_err());
+        let ended = Playback {
+            playing: false,
+            ..playing(1, 199_900)
+        };
+        on_playback_change(&core, &ended, &now, &mut saved);
+        for _ in 0..3 {
+            on_tick(&core);
+        }
         wait().await;
-        // Song 1 was just heard, so it's song 2, and only once.
         assert_eq!(cmds.try_recv(), Ok(Cmd::PlayUri("spotify:track:2".into())));
         assert!(cmds.try_recv().is_err());
-        // Paused by hand near the end: stays quiet.
-        lock(&core.heard).clear();
-        notice(&core, &playing(3, 195_000), &now, &mut saved);
-        watch_the_clock(&core);
+        lock(&core.recent_uris).clear();
+        on_playback_change(&core, &playing(3, 195_000), &now, &mut saved);
+        on_tick(&core);
         wait().await;
-        assert!(lock(&core.after).next.is_some());
-        hands_off(&core);
-        notice(&core, &Playback { playing: false, ..playing(3, 199_000) }, &now, &mut saved);
-        watch_the_clock(&core);
+        assert!(lock(&core.autoplay).next_uri.is_some());
+        cancel_autoplay(&core);
+        on_playback_change(
+            &core,
+            &Playback {
+                playing: false,
+                ..playing(3, 199_000)
+            },
+            &now,
+            &mut saved,
+        );
+        on_tick(&core);
         wait().await;
         assert!(cmds.try_recv().is_err());
-        // Switched off: doesn't even look.
-        core.keep.store(false, Ordering::Relaxed);
-        notice(&core, &playing(4, 195_000), &now, &mut saved);
-        watch_the_clock(&core);
-        assert!(lock(&core.after).song != "spotify:track:4");
+        core.keep_playing.store(false, Ordering::Relaxed);
+        on_playback_change(&core, &playing(4, 195_000), &now, &mut saved);
+        on_tick(&core);
+        assert!(lock(&core.autoplay).after_uri != "spotify:track:4");
         done(&core);
     }
 }

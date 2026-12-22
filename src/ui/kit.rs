@@ -1,12 +1,26 @@
-//! The small pieces every screen is made of.
+//! Shared UI components.
 use super::{App, theme::*};
-use eframe::egui::{self, Align2, Color32, CornerRadius, CursorIcon, FontId, Id, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+use eframe::egui::{
+    self, Align2, Color32, CornerRadius, CursorIcon, FontId, Id, Pos2, Rect, Response, Sense,
+    Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+};
 use egui::epaint::RectShape;
 
-pub const UV: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(1.0, 1.0) };
+pub const UV: Rect = Rect {
+    min: Pos2::ZERO,
+    max: Pos2::new(1.0, 1.0),
+};
 
-/// One line of text, cut with an ellipsis when it doesn't fit. Returns its width.
-pub fn line(ui: &Ui, at: Pos2, align: Align2, width: f32, text: &str, font: FontId, color: Color32) -> Rect {
+/// Truncates with an ellipsis when the text doesn't fit.
+pub fn text_line(
+    ui: &Ui,
+    at: Pos2,
+    align: Align2,
+    width: f32,
+    text: &str,
+    font: FontId,
+    color: Color32,
+) -> Rect {
     let mut job = egui::text::LayoutJob::simple_singleline(text.replace('\n', " "), font, color);
     job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(1.0));
     let galley = ui.painter().layout_job(job);
@@ -14,129 +28,304 @@ pub fn line(ui: &Ui, at: Pos2, align: Align2, width: f32, text: &str, font: Font
     ui.painter().galley(rect.min, galley, color);
     rect
 }
-/// A line that is also a link: brightens and underlines under the pointer.
-pub fn link(ui: &mut Ui, id: Id, at: Pos2, width: f32, text: &str, font: FontId, color: Color32) -> Response {
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, Color32::PLACEHOLDER);
+pub fn text_link(
+    ui: &mut Ui,
+    id: Id,
+    at: Pos2,
+    width: f32,
+    text: &str,
+    font: FontId,
+    color: Color32,
+) -> Response {
+    let mut job =
+        egui::text::LayoutJob::simple_singleline(text.to_owned(), font, Color32::PLACEHOLDER);
     job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(1.0));
     let galley = ui.painter().layout_job(job);
     let rect = Rect::from_min_size(at, galley.size());
-    let response = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    let response = ui
+        .interact(rect, id, Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
     let color = if response.hovered() { fg() } else { color };
     ui.painter().galley(at, galley, color);
     if response.hovered() {
-        ui.painter().hline(rect.x_range(), rect.bottom() - 1.0, Stroke::new(1.0, color));
+        ui.painter()
+            .hline(rect.x_range(), rect.bottom() - 1.0, Stroke::new(1.0, color));
     }
     response
 }
 pub fn fade(color: Color32, alpha: f32) -> Color32 {
     color.gamma_multiply(alpha.clamp(0.0, 1.0))
 }
-pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+pub fn mix_colors(a: Color32, b: Color32, t: f32) -> Color32 {
     a.lerp_to_gamma(b, t.clamp(0.0, 1.0))
 }
-/// Eases out, like something settling into place.
-pub fn ease(t: f32) -> f32 {
+pub fn ease_out(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
 }
-/// Slow at both ends, for things that travel.
-pub fn glide(t: f32) -> f32 {
+pub fn ease_in_out(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
-    if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (2.0 - 2.0 * t).powi(3) / 2.0 }
+    if t < 0.5 {
+        4.0 * t * t * t
+    } else {
+        1.0 - (2.0 - 2.0 * t).powi(3) / 2.0
+    }
 }
-pub fn between(a: Rect, b: Rect, t: f32) -> Rect {
+pub fn lerp_rect(a: Rect, b: Rect, t: f32) -> Rect {
     Rect::from_min_max(a.min.lerp(b.min, t), a.max.lerp(b.max, t))
 }
-pub fn textured(ui: &Ui, rect: Rect, radius: impl Into<CornerRadius>, texture: egui::TextureId, tint: Color32) {
-    ui.painter().add(RectShape::filled(rect, radius, tint).with_texture(texture, UV));
+pub fn paint_texture(
+    ui: &Ui,
+    rect: Rect,
+    radius: impl Into<CornerRadius>,
+    texture: egui::TextureId,
+    tint: Color32,
+) {
+    ui.painter()
+        .add(RectShape::filled(rect, radius, tint).with_texture(texture, UV));
 }
 
 impl App {
-    /// The white ghost, on its black tile where the page is white.
+    /// Adds a black tile behind the white logo in the light theme.
     pub fn logo(&mut self, ui: &Ui, center: Pos2, size: f32) {
-        if !light() { return self.icons.paint(ui.painter(), Icon::Ghost, center, size, fg()); }
-        ui.painter().rect_filled(Rect::from_center_size(center, Vec2::splat(size * 1.1)), size * 0.27, Color32::BLACK);
-        self.icons.paint(ui.painter(), Icon::Ghost, center, size * 0.86, Color32::WHITE);
+        if !is_light() {
+            return self
+                .icons
+                .paint(ui.painter(), Icon::Ghost, center, size, fg());
+        }
+        ui.painter().rect_filled(
+            Rect::from_center_size(center, Vec2::splat(size * 1.1)),
+            size * 0.27,
+            Color32::BLACK,
+        );
+        self.icons.paint(
+            ui.painter(),
+            Icon::Ghost,
+            center,
+            size * 0.86,
+            Color32::WHITE,
+        );
     }
-    pub fn icon_button(&mut self, ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, icon: Icon, center: Pos2, size: f32, color: Color32, label: &str) -> Response {
+    pub fn icon_button(
+        &mut self,
+        ui: &mut Ui,
+        id: impl std::hash::Hash + std::fmt::Debug,
+        icon: Icon,
+        center: Pos2,
+        size: f32,
+        color: Color32,
+        label: &str,
+    ) -> Response {
         let rect = Rect::from_center_size(center, Vec2::splat((size + 12.0).max(28.0)));
-        let response = ui.interact(rect, ui.scope_id().with(id), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(label);
+        let response = ui
+            .interact(rect, ui.scope_id().with(id), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(label);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-        let hover = ui.ctx().animate_bool_with_time(response.id.with("h"), response.hovered(), 0.12);
-        let press = ui.ctx().animate_bool_with_time(response.id.with("p"), response.is_pointer_button_down_on(), 0.08);
-        if hover > 0.0 { ui.painter().circle_filled(center, rect.width() / 2.0, veil(0.11 * hover)); }
-        self.icons.paint(ui.painter(), icon, center, size * (1.0 - 0.08 * press), mix(color, fg(), hover * 0.7));
+        let hover =
+            ui.ctx()
+                .animate_bool_with_time(response.id.with("h"), response.hovered(), 0.12);
+        let press = ui.ctx().animate_bool_with_time(
+            response.id.with("p"),
+            response.is_pointer_button_down_on(),
+            0.08,
+        );
+        if hover > 0.0 {
+            ui.painter()
+                .circle_filled(center, rect.width() / 2.0, overlay(0.11 * hover));
+        }
+        self.icons.paint(
+            ui.painter(),
+            icon,
+            center,
+            size * (1.0 - 0.08 * press),
+            mix_colors(color, fg(), hover * 0.7),
+        );
         response
     }
-    /// A round button on its own disc, like Ghostly's top buttons.
-    pub fn round_button(&mut self, ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, icon: Icon, center: Pos2, radius: f32, fill: Color32, label: &str) -> Response {
+    pub fn round_button(
+        &mut self,
+        ui: &mut Ui,
+        id: impl std::hash::Hash + std::fmt::Debug,
+        icon: Icon,
+        center: Pos2,
+        radius: f32,
+        fill: Color32,
+        label: &str,
+    ) -> Response {
         let rect = Rect::from_center_size(center, Vec2::splat(radius * 2.0));
-        let response = ui.interact(rect, ui.scope_id().with(id), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(label);
+        let response = ui
+            .interact(rect, ui.scope_id().with(id), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(label);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-        let hover = ui.ctx().animate_bool_with_time(response.id.with("h"), response.hovered(), 0.12);
-        ui.painter().circle_filled(center, radius, mix(fill, fg(), hover * 0.12));
-        self.icons.paint(ui.painter(), icon, center, radius * 1.05, fg());
+        let hover =
+            ui.ctx()
+                .animate_bool_with_time(response.id.with("h"), response.hovered(), 0.12);
+        ui.painter()
+            .circle_filled(center, radius, mix_colors(fill, fg(), hover * 0.12));
+        self.icons
+            .paint(ui.painter(), icon, center, radius * 1.05, fg());
         response
     }
-    pub fn pill(&mut self, ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, rect: Rect, icon: Option<Icon>, text: &str, strong: bool) -> Response {
-        let response = ui.interact(rect, ui.scope_id().with(id), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    pub fn pill(
+        &mut self,
+        ui: &mut Ui,
+        id: impl std::hash::Hash + std::fmt::Debug,
+        rect: Rect,
+        icon: Option<Icon>,
+        text: &str,
+        strong: bool,
+    ) -> Response {
+        let response = ui
+            .interact(rect, ui.scope_id().with(id), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
-        let hover = ui.ctx().animate_bool_with_time(response.id.with("h"), response.hovered(), 0.12);
-        let press = ui.ctx().animate_bool_with_time(response.id.with("p"), response.is_pointer_button_down_on(), 0.08);
+        let hover =
+            ui.ctx()
+                .animate_bool_with_time(response.id.with("h"), response.hovered(), 0.12);
+        let press = ui.ctx().animate_bool_with_time(
+            response.id.with("p"),
+            response.is_pointer_button_down_on(),
+            0.08,
+        );
         let rect = rect.shrink(press);
-        let (fill, ink) = if strong { (mix(fg(), dim(), hover * 0.35), bg()) } else { (mix(veil(0.08), veil(0.17), hover), fg()) };
+        let (fill, ink) = if strong {
+            (mix_colors(fg(), dim(), hover * 0.35), bg())
+        } else {
+            (mix_colors(overlay(0.08), overlay(0.17), hover), fg())
+        };
         ui.painter().rect_filled(rect, rect.height() / 2.0, fill);
-        let galley = ui.painter().layout_no_wrap(text.to_owned(), semibold(14.5), ink);
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text.to_owned(), semibold(14.5), ink);
         let gap = if icon.is_some() { 22.0 } else { 0.0 };
         let left = rect.center().x - (galley.size().x + gap) / 2.0;
         if let Some(icon) = icon {
-            self.icons.paint(ui.painter(), icon, pos2(left + 7.0, rect.center().y), 14.0, ink);
+            self.icons.paint(
+                ui.painter(),
+                icon,
+                pos2(left + 7.0, rect.center().y),
+                14.0,
+                ink,
+            );
         }
-        ui.painter().galley(pos2(left + gap, rect.center().y - galley.size().y / 2.0), galley, ink);
+        ui.painter().galley(
+            pos2(left + gap, rect.center().y - galley.size().y / 2.0),
+            galley,
+            ink,
+        );
         response
     }
-    /// A strip of choices with a sliding marker. Returns the newly picked index.
-    pub fn choice(&mut self, ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, rect: Rect, names: &[&str], picked: usize) -> Option<usize> {
+    /// Returns the newly selected index.
+    pub fn segmented_control(
+        &mut self,
+        ui: &mut Ui,
+        id: impl std::hash::Hash + std::fmt::Debug,
+        rect: Rect,
+        names: &[&str],
+        picked: usize,
+    ) -> Option<usize> {
         let id = ui.scope_id().with(id);
-        ui.painter().rect_filled(rect, rect.height() / 2.0, card_fill());
+        ui.painter()
+            .rect_filled(rect, rect.height() / 2.0, card_fill());
         let width = rect.width() / names.len() as f32;
-        let slot = |i: f32| Rect::from_min_size(rect.min + vec2(i * width, 0.0), vec2(width, rect.height())).shrink(3.0);
+        let slot = |i: f32| {
+            Rect::from_min_size(rect.min + vec2(i * width, 0.0), vec2(width, rect.height()))
+                .shrink(3.0)
+        };
         let at = ui.ctx().animate_value_with_time(id, picked as f32, 0.16);
-        ui.painter().rect_filled(slot(at), slot(at).height() / 2.0, selected());
+        ui.painter()
+            .rect_filled(slot(at), slot(at).height() / 2.0, selected());
         let mut choice = None;
         for (i, name) in names.iter().enumerate() {
-            let response = ui.interact(slot(i as f32), id.with(i), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, i == picked, *name));
-            let color = if i == picked || response.hovered() { fg() } else { dim() };
-            line(ui, slot(i as f32).center(), Align2::CENTER_CENTER, width - 8.0, name, medium(13.0), color);
-            if response.clicked() && i != picked { choice = Some(i); }
+            let response = ui
+                .interact(slot(i as f32), id.with(i), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand);
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::RadioButton, true, i == picked, *name)
+            });
+            let color = if i == picked || response.hovered() {
+                fg()
+            } else {
+                dim()
+            };
+            text_line(
+                ui,
+                slot(i as f32).center(),
+                Align2::CENTER_CENTER,
+                width - 8.0,
+                name,
+                medium(13.0),
+                color,
+            );
+            if response.clicked() && i != picked {
+                choice = Some(i);
+            }
         }
         choice
     }
-    pub fn toggle(&mut self, ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, center: Pos2, on: bool, label: &str) -> bool {
+    pub fn toggle(
+        &mut self,
+        ui: &mut Ui,
+        id: impl std::hash::Hash + std::fmt::Debug,
+        center: Pos2,
+        on: bool,
+        label: &str,
+    ) -> bool {
         let rect = Rect::from_center_size(center, vec2(38.0, 22.0));
-        let response = ui.interact(rect, ui.scope_id().with(id), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let response = ui
+            .interact(rect, ui.scope_id().with(id), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, label));
         let t = ui.ctx().animate_bool_with_time(response.id, on, 0.15);
-        ui.painter().rect_filled(rect, 11.0, mix(track(), fg(), t));
-        ui.painter().circle_filled(pos2(egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, t), center.y), 8.5, mix(fg(), bg(), t));
+        ui.painter()
+            .rect_filled(rect, 11.0, mix_colors(track(), fg(), t));
+        ui.painter().circle_filled(
+            pos2(
+                egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, t),
+                center.y,
+            ),
+            8.5,
+            mix_colors(fg(), bg(), t),
+        );
         response.clicked()
     }
-    /// A thin bar that thickens under the pointer. `Some` while it's dragged,
-    /// and the flag says the pointer let go.
-    pub fn slider(&mut self, ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, rect: Rect, value: f32, label: &str) -> Option<(f32, bool)> {
+    /// Returns the value while dragging, and whether the pointer was released.
+    pub fn slider(
+        &mut self,
+        ui: &mut Ui,
+        id: impl std::hash::Hash + std::fmt::Debug,
+        rect: Rect,
+        value: f32,
+        label: &str,
+    ) -> Option<(f32, bool)> {
         let hit = rect.expand2(vec2(4.0, 9.0));
-        let response = ui.interact(hit, ui.scope_id().with(id), Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
+        let response = ui
+            .interact(hit, ui.scope_id().with(id), Sense::click_and_drag())
+            .on_hover_cursor(CursorIcon::PointingHand);
         response.widget_info(|| egui::WidgetInfo::slider(true, value as f64, label));
         let held = response.dragged() || response.is_pointer_button_down_on();
-        let at = response.interact_pointer_pos().map(|p| ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0));
+        let at = response
+            .interact_pointer_pos()
+            .map(|p| ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0));
         let shown = if held { at.unwrap_or(value) } else { value };
-        let grow = ui.ctx().animate_bool_with_time(response.id.with("g"), response.hovered() || held, 0.12);
+        let grow = ui.ctx().animate_bool_with_time(
+            response.id.with("g"),
+            response.hovered() || held,
+            0.12,
+        );
         let bar = Rect::from_center_size(rect.center(), vec2(rect.width(), 4.0 + 4.0 * grow));
         let radius = bar.height() / 2.0;
-        ui.painter().rect_filled(bar, radius, veil(0.22));
-        let fill = Rect::from_min_max(bar.min, pos2(bar.left() + (bar.width() * shown).max(bar.height()), bar.bottom()));
+        ui.painter().rect_filled(bar, radius, overlay(0.22));
+        let fill = Rect::from_min_max(
+            bar.min,
+            pos2(
+                bar.left() + (bar.width() * shown).max(bar.height()),
+                bar.bottom(),
+            ),
+        );
         if shown > 0.001 {
-            ui.painter().rect_filled(fill, radius, veil(0.92));
+            ui.painter().rect_filled(fill, radius, overlay(0.92));
         }
         let done = response.drag_stopped() || response.clicked();
         (held || done).then_some(())?;
@@ -146,16 +335,47 @@ impl App {
         ui.painter().rect_filled(rect, radius, card_fill());
         match self.covers.get(url) {
             Some(cover) => {
-                let t = ui.ctx().animate_bool_with_time_and_easing(Id::unique(("cover", url)), true, 0.18, ease);
-                textured(ui, rect, radius, cover.texture.id(), white(t.max(0.05)));
+                let t = ui.ctx().animate_bool_with_time_and_easing(
+                    Id::unique(("cover", url)),
+                    true,
+                    0.18,
+                    ease_out,
+                );
+                paint_texture(ui, rect, radius, cover.texture.id(), white(t.max(0.05)));
             }
-            None => self.icons.paint(ui.painter(), Icon::Note, rect.center(), (rect.width() * 0.36).min(64.0), faint()),
+            None => self.icons.paint(
+                ui.painter(),
+                Icon::Note,
+                rect.center(),
+                (rect.width() * 0.36).min(64.0),
+                faint(),
+            ),
         }
     }
-    /// A labelled box of text to type in.
-    pub fn field(&mut self, ui: &mut Ui, rect: Rect, text: &mut String, hint: &str, secret: bool) -> Response {
-        ui.painter().rect(rect, 14.0, card_high(), Stroke::new(1.0, border()), StrokeKind::Inside);
-        ui.place(rect.shrink2(vec2(14.0, 0.0)), egui::TextEdit::singleline(text).hint_text(egui::RichText::new(hint).color(dim())).password(secret)
-            .font(regular(14.5)).frame(egui::Frame::NONE).align(egui::Align2::LEFT_CENTER).desired_width(rect.width() - 28.0))
+    pub fn text_field(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        text: &mut String,
+        hint: &str,
+        secret: bool,
+    ) -> Response {
+        ui.painter().rect(
+            rect,
+            14.0,
+            card_high(),
+            Stroke::new(1.0, border()),
+            StrokeKind::Inside,
+        );
+        ui.place(
+            rect.shrink2(vec2(14.0, 0.0)),
+            egui::TextEdit::singleline(text)
+                .hint_text(egui::RichText::new(hint).color(dim()))
+                .password(secret)
+                .font(regular(14.5))
+                .frame(egui::Frame::NONE)
+                .align(egui::Align2::LEFT_CENTER)
+                .desired_width(rect.width() - 28.0),
+        )
     }
 }

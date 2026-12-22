@@ -1,7 +1,10 @@
-//! Files and secrets. Every file is replaced whole, so a crash or a full disk
-//! can't leave half a settings file behind.
+//! Settings files and the keyring. Files are replaced atomically, so a crash can't leave half a
+//! file.
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::{io::Write, path::{Path, PathBuf}};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Debug)]
 pub struct Dirs {
@@ -11,9 +14,15 @@ pub struct Dirs {
 }
 impl Dirs {
     pub fn new() -> anyhow::Result<Self> {
-        let home = PathBuf::from(std::env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("HOME is not set"))?);
+        let home = PathBuf::from(
+            std::env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("HOME is not set"))?,
+        );
         let at = |var: &str, fallback: &str| {
-            std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(fallback)).join("ghostly-desktop")
+            std::env::var_os(var)
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .unwrap_or_else(|| home.join(fallback))
+                .join("ghostly-desktop")
         };
         let dirs = Self {
             config: at("XDG_CONFIG_HOME", ".config"),
@@ -33,10 +42,14 @@ pub fn private_dir(path: &Path) -> std::io::Result<()> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
 }
 
-pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let staged = path.with_extension(format!("tmp{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let staged = path.with_extension(format!(
+        "tmp{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
     let result = (|| {
         let mut file = std::fs::File::create(&staged)?;
         file.write_all(bytes)?;
@@ -48,14 +61,19 @@ pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     }
     result
 }
-pub fn save<T: Serialize>(path: &Path, value: &T) {
-    if let Err(error) = serde_json::to_vec_pretty(value).map_err(std::io::Error::from).and_then(|b| write(path, &b)) {
+pub fn save_json<T: Serialize>(path: &Path, value: &T) {
+    if let Err(error) = serde_json::to_vec_pretty(value)
+        .map_err(std::io::Error::from)
+        .and_then(|b| write_atomic(path, &b))
+    {
         log::warn!("Couldn't save {}: {error}", path.display());
     }
 }
-/// Reads a JSON file. One that can't be read is set aside, not overwritten.
-pub fn load<T: DeserializeOwned + Default>(path: &Path) -> T {
-    let Ok(bytes) = std::fs::read(path) else { return T::default() };
+/// Sets an unreadable file aside instead of overwriting it.
+pub fn load_json<T: DeserializeOwned + Default>(path: &Path) -> T {
+    let Ok(bytes) = std::fs::read(path) else {
+        return T::default();
+    };
     serde_json::from_slice(&bytes).unwrap_or_else(|error| {
         log::warn!("{} is damaged ({error}); starting fresh", path.display());
         let _ = std::fs::rename(path, path.with_extension("damaged"));
@@ -83,7 +101,6 @@ impl Visualizer {
     }
 }
 
-/// How the big player shows the cover.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum Look {
     #[default]
@@ -104,7 +121,6 @@ impl Look {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum Theme {
-    /// As the desktop is set.
     #[default]
     System,
     Light,
@@ -121,7 +137,6 @@ impl Theme {
     }
 }
 
-/// How big the windows were left.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Sizes {
@@ -130,16 +145,32 @@ pub struct Sizes {
     pub mini: [f32; 2],
 }
 impl Default for Sizes {
-    fn default() -> Self { Self { main: [1240.0, 800.0], maximized: false, mini: [340.0, 452.0] } }
+    fn default() -> Self {
+        Self {
+            main: [1240.0, 800.0],
+            maximized: false,
+            mini: [340.0, 452.0],
+        }
+    }
 }
 impl Sizes {
-    pub const LEAST: [f32; 2] = [780.0, 560.0];
-    pub const LEAST_MINI: [f32; 2] = [140.0, 72.0];
-    /// What was saved, unless it makes no sense.
-    pub fn sane(self) -> Self {
-        let fit = |size: [f32; 2], least: [f32; 2], normal: [f32; 2]| if size.iter().all(|v| v.is_finite() && *v < 10_000.0) { [size[0].max(least[0]), size[1].max(least[1])] } else { normal };
+    pub const MIN_MAIN: [f32; 2] = [780.0, 560.0];
+    pub const MIN_MINI: [f32; 2] = [140.0, 72.0];
+    /// Replaces impossible sizes with the defaults.
+    pub fn sanitized(self) -> Self {
+        let fit = |size: [f32; 2], least: [f32; 2], normal: [f32; 2]| {
+            if size.iter().all(|v| v.is_finite() && *v < 10_000.0) {
+                [size[0].max(least[0]), size[1].max(least[1])]
+            } else {
+                normal
+            }
+        };
         let normal = Self::default();
-        Self { main: fit(self.main, Self::LEAST, normal.main), mini: fit(self.mini, Self::LEAST_MINI, normal.mini), ..self }
+        Self {
+            main: fit(self.main, Self::MIN_MAIN, normal.main),
+            mini: fit(self.mini, Self::MIN_MINI, normal.mini),
+            ..self
+        }
     }
 }
 
@@ -149,18 +180,17 @@ pub struct Settings {
     pub client_id: String,
     pub volume: u8,
     pub visualizer: Visualizer,
-    /// How soft the visualizer is, 0 (sharp) to 24, as on the phone.
+    /// 0 (sharp) to 24, the same scale as Ghostly for Android.
     pub visualizer_blur: u8,
-    /// Spotify's own quality number, 2 (normal) to 5 (lossless). None leaves it to Spotify.
+    /// Spotify's quality level from 2 (normal) to 5 (lossless). `None` uses its default.
     pub quality: Option<u8>,
     pub normalize: bool,
-    /// Go on with similar songs when the music runs out.
     pub keep_playing: bool,
-    /// Moves lyrics against the music, for Bluetooth speakers that lag.
+    /// Compensates for Bluetooth speakers with a delay.
     pub lyrics_offset_ms: i64,
     pub player_key_saved: bool,
     pub look: Look,
-    /// Closing the window leaves the music and a tray icon.
+    /// Keep playing in the tray when the window is closed.
     pub tray: bool,
     pub theme: Theme,
     pub sizes: Sizes,
@@ -185,18 +215,27 @@ impl Default for Settings {
     }
 }
 
-const ATTRIBUTES: [(&str, &str); 2] = [("app", "ghostly-desktop"), ("kind", "spotify-refresh-token")];
+const ATTRIBUTES: [(&str, &str); 2] = [
+    ("app", "ghostly-desktop"),
+    ("kind", "spotify-refresh-token"),
+];
 
 pub async fn read_token() -> anyhow::Result<Option<String>> {
     let keyring = oo7::Keyring::new().await?;
     keyring.unlock().await?;
-    let Some(item) = keyring.search_items(&ATTRIBUTES).await?.into_iter().next() else { return Ok(None) };
-    Ok(Some(String::from_utf8(item.secret().await?.as_bytes().to_vec())?))
+    let Some(item) = keyring.search_items(&ATTRIBUTES).await?.into_iter().next() else {
+        return Ok(None);
+    };
+    Ok(Some(String::from_utf8(
+        item.secret().await?.as_bytes().to_vec(),
+    )?))
 }
 pub async fn save_token(token: &str) -> anyhow::Result<()> {
     let keyring = oo7::Keyring::new().await?;
     keyring.unlock().await?;
-    keyring.create_item("Ghostly: Spotify sign-in", &ATTRIBUTES, token, true).await?;
+    keyring
+        .create_item("Ghostly: Spotify sign-in", &ATTRIBUTES, token, true)
+        .await?;
     Ok(())
 }
 pub async fn delete_token() -> anyhow::Result<()> {
@@ -209,22 +248,37 @@ mod tests {
     use super::*;
     #[test]
     fn odd_window_sizes_are_put_right() {
-        let sizes = Sizes { main: [10.0, 900.0], maximized: true, mini: [f32::MAX, 3.0] }.sane();
-        assert_eq!(sizes, Sizes { main: [780.0, 900.0], maximized: true, mini: [340.0, 452.0] });
-        assert_eq!(Sizes::default().sane(), Sizes::default());
+        let sizes = Sizes {
+            main: [10.0, 900.0],
+            maximized: true,
+            mini: [f32::MAX, 3.0],
+        }
+        .sanitized();
+        assert_eq!(
+            sizes,
+            Sizes {
+                main: [780.0, 900.0],
+                maximized: true,
+                mini: [340.0, 452.0]
+            }
+        );
+        assert_eq!(Sizes::default().sanitized(), Sizes::default());
     }
     #[test]
     fn settings_survive_a_round_trip_and_damage_is_set_aside() {
         let dir = std::env::temp_dir().join(format!("ghostly-store-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
-        let settings = Settings { volume: 7, ..Default::default() };
-        save(&path, &settings);
-        assert_eq!(load::<Settings>(&path), settings);
+        let settings = Settings {
+            volume: 7,
+            ..Default::default()
+        };
+        save_json(&path, &settings);
+        assert_eq!(load_json::<Settings>(&path), settings);
         std::fs::write(&path, r#"{"volume": 9, "from_the_future": 1}"#).unwrap();
-        assert_eq!(load::<Settings>(&path).volume, 9);
+        assert_eq!(load_json::<Settings>(&path).volume, 9);
         std::fs::write(&path, "{half").unwrap();
-        assert_eq!(load::<Settings>(&path), Settings::default());
+        assert_eq!(load_json::<Settings>(&path), Settings::default());
         assert!(path.with_extension("damaged").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }

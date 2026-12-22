@@ -130,11 +130,11 @@ For Replay, Ghostly also keeps its own count of what you play. That count stays 
 | `src/ui/` | The window, drawn with [egui](https://github.com/emilk/egui) |
 
 ```sh
-cargo test
+./check.sh
 cargo test real_ -- --ignored
 ```
 
-The second line downloads the real player, plays a test tone to a silent output and asks LRCLIB for lyrics.
+`check.sh` checks formatting, lints and tests; run it before every commit. The second line downloads the real player, plays a test tone to a silent output and asks LRCLIB for lyrics.
 
 </details>
 

@@ -1,14 +1,18 @@
-//! Covers: fetched once, kept on disk, decoded off the window's thread, and
-//! dropped from memory when they haven't been seen for a while.
+//! Loads covers off the UI thread, caches them on disk, and drops unused ones from memory.
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
-use std::{collections::HashMap, path::PathBuf, sync::{Arc, Mutex, mpsc}, time::{Duration, Instant}};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex, mpsc},
+    time::{Duration, Instant},
+};
 
-const KEEP: usize = 220;
-const DISK: u64 = 300 << 20;
+const MAX_LOADED_COVERS: usize = 220;
+const MAX_CACHE_BYTES: u64 = 300 << 20;
 
 pub struct Cover {
     pub texture: TextureHandle,
-    /// The same picture melted into soft colour, for the player's background.
+    /// A blurred copy for the player's background.
     pub backdrop: TextureHandle,
     pub tint: Color32,
 }
@@ -32,46 +36,97 @@ impl Covers {
         let (tx, ready) = mpsc::channel();
         let rx = Arc::new(Mutex::new(rx));
         let _ = std::fs::create_dir_all(&folder);
-        let http = reqwest::Client::builder().timeout(Duration::from_secs(15)).build().unwrap_or_default();
-        let runtime = Arc::new(tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("cover loader"));
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .build()
+            .unwrap_or_default();
+        let runtime = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .expect("cover loader"),
+        );
         for _ in 0..4 {
-            let (rx, tx, folder, http, runtime, ctx) = (rx.clone(), tx.clone(), folder.clone(), http.clone(), runtime.clone(), ctx.clone());
+            let (rx, tx, folder, http, runtime, ctx) = (
+                rx.clone(),
+                tx.clone(),
+                folder.clone(),
+                http.clone(),
+                runtime.clone(),
+                ctx.clone(),
+            );
             std::thread::spawn(move || {
                 loop {
-                    let Ok(url) = rx.lock().unwrap_or_else(|e| e.into_inner()).recv() else { return };
-                    let result = fetch(&runtime, &http, &folder, &url).and_then(|bytes| decode(&bytes));
-                    // A saved file that's no picture would stay broken forever.
-                    if result.is_none() && let Some(file) = saved(&folder, &url) { let _ = std::fs::remove_file(file); }
-                    if tx.send(Decoded { url, result }).is_err() { return }
+                    let Ok(url) = rx.lock().unwrap_or_else(|e| e.into_inner()).recv() else {
+                        return;
+                    };
+                    let result =
+                        fetch(&runtime, &http, &folder, &url).and_then(|bytes| decode(&bytes));
+                    // Remove unreadable files so they are fetched again.
+                    if result.is_none()
+                        && let Some(file) = cached_path(&folder, &url)
+                    {
+                        let _ = std::fs::remove_file(file);
+                    }
+                    if tx.send(Decoded { url, result }).is_err() {
+                        return;
+                    }
                     ctx.request_repaint();
                 }
             });
         }
-        std::thread::spawn(move || trim(&folder));
-        Self { slots: HashMap::new(), asks, ready }
+        std::thread::spawn(move || trim_cache(&folder));
+        Self {
+            slots: HashMap::new(),
+            asks,
+            ready,
+        }
     }
-    /// Takes in finished covers. A few per frame, so scrolling stays smooth.
+    /// Uploads only a few covers per frame to keep scrolling smooth.
     pub fn update(&mut self, ctx: &egui::Context) {
         for _ in 0..6 {
-            let Ok(done) = self.ready.try_recv() else { break };
+            let Ok(done) = self.ready.try_recv() else {
+                break;
+            };
             let slot = match done.result {
                 Some((image, backdrop, tint)) => {
-                    let options = TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..TextureOptions::LINEAR };
-                    Slot::Ready(Arc::new(Cover {
-                        texture: ctx.load_texture("cover", image, options),
-                        backdrop: ctx.load_texture("backdrop", backdrop, TextureOptions::LINEAR),
-                        tint,
-                    }), Instant::now())
+                    let options = TextureOptions {
+                        mipmap_mode: Some(egui::TextureFilter::Linear),
+                        ..TextureOptions::LINEAR
+                    };
+                    Slot::Ready(
+                        Arc::new(Cover {
+                            texture: ctx.load_texture("cover", image, options),
+                            backdrop: ctx.load_texture(
+                                "backdrop",
+                                backdrop,
+                                TextureOptions::LINEAR,
+                            ),
+                            tint,
+                        }),
+                        Instant::now(),
+                    )
                 }
                 None => Slot::Failed(Instant::now()),
             };
             self.slots.insert(done.url, slot);
             ctx.request_repaint();
         }
-        if self.slots.len() > KEEP + 40 {
-            let mut old: Vec<_> = self.slots.iter().filter_map(|(u, s)| match s { Slot::Ready(_, at) => Some((*at, u.clone())), _ => None }).collect();
+        if self.slots.len() > MAX_LOADED_COVERS + 40 {
+            let mut old: Vec<_> = self
+                .slots
+                .iter()
+                .filter_map(|(u, s)| match s {
+                    Slot::Ready(_, at) => Some((*at, u.clone())),
+                    _ => None,
+                })
+                .collect();
             old.sort();
-            for (_, url) in old.into_iter().take(self.slots.len().saturating_sub(KEEP)) {
+            for (_, url) in old
+                .into_iter()
+                .take(self.slots.len().saturating_sub(MAX_LOADED_COVERS))
+            {
                 self.slots.remove(&url);
             }
         }
@@ -95,18 +150,33 @@ impl Covers {
     }
 }
 
-/// Where a cover is kept on disk.
-fn saved(folder: &std::path::Path, url: &str) -> Option<PathBuf> {
-    if url.starts_with("file://") { return None; }
-    let name = url.rsplit('/').next().filter(|n| !n.is_empty() && n.len() < 120 && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))?;
+fn cached_path(folder: &std::path::Path, url: &str) -> Option<PathBuf> {
+    if url.starts_with("file://") {
+        return None;
+    }
+    let name = url.rsplit('/').next().filter(|n| {
+        !n.is_empty()
+            && n.len() < 120
+            && n.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    })?;
     Some(folder.join(name))
 }
-fn fetch(runtime: &tokio::runtime::Runtime, http: &reqwest::Client, folder: &std::path::Path, url: &str) -> Option<Vec<u8>> {
+fn fetch(
+    runtime: &tokio::runtime::Runtime,
+    http: &reqwest::Client,
+    folder: &std::path::Path,
+    url: &str,
+) -> Option<Vec<u8>> {
     if let Some(path) = url.strip_prefix("file://") {
         return std::fs::read(path).ok();
     }
-    let file = saved(folder, url);
-    if let Some(bytes) = file.as_ref().and_then(|f| std::fs::read(f).ok()).filter(|b| !b.is_empty()) {
+    let file = cached_path(folder, url);
+    if let Some(bytes) = file
+        .as_ref()
+        .and_then(|f| std::fs::read(f).ok())
+        .filter(|b| !b.is_empty())
+    {
         return Some(bytes);
     }
     if !url.starts_with("https://") {
@@ -118,12 +188,15 @@ fn fetch(runtime: &tokio::runtime::Runtime, http: &reqwest::Client, folder: &std
         response.bytes().await.ok()
     })?;
     if let Some(file) = file {
-        let _ = std::fs::write(file.with_extension("part"), &bytes).and_then(|()| std::fs::rename(file.with_extension("part"), &file));
+        let _ = std::fs::write(file.with_extension("part"), &bytes)
+            .and_then(|()| std::fs::rename(file.with_extension("part"), &file));
     }
     Some(bytes.to_vec())
 }
 fn decode(bytes: &[u8]) -> Option<(ColorImage, ColorImage, Color32)> {
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(200 << 20);
     reader.limits(limits);
@@ -137,11 +210,11 @@ fn decode(bytes: &[u8]) -> Option<(ColorImage, ColorImage, Color32)> {
         picture = image::imageops::thumbnail(&picture, 640, 640);
     }
     let small = image::imageops::thumbnail(&picture, 32, 32);
-    let tint = tint(&small);
+    let tint = background_tint(&small);
     let mut soft = image::imageops::blur(&small, 5.0);
     for pixel in soft.pixels_mut() {
-        // Deep enough that white words stay readable over any cover.
-        let light = luma(pixel.0);
+        // Dark enough for white text on any cover.
+        let light = luminance(pixel.0);
         let scale = if light > 96.0 { 96.0 / light } else { 1.0 };
         for (channel, value) in pixel.0.iter_mut().enumerate() {
             let own = [tint.r(), tint.g(), tint.b()][channel] as f32;
@@ -149,38 +222,57 @@ fn decode(bytes: &[u8]) -> Option<(ColorImage, ColorImage, Color32)> {
         }
     }
     let soft = image::imageops::resize(&soft, 128, 128, image::imageops::FilterType::CatmullRom);
-    let image = |p: &image::RgbImage| ColorImage::from_rgb([p.width() as usize, p.height() as usize], p.as_raw());
+    let image = |p: &image::RgbImage| {
+        ColorImage::from_rgb([p.width() as usize, p.height() as usize], p.as_raw())
+    };
     Some((image(&picture), image(&soft), tint))
 }
-fn luma([r, g, b]: [u8; 3]) -> f32 {
+fn luminance([r, g, b]: [u8; 3]) -> f32 {
     0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32
 }
-/// The cover's own colour: an average that listens mostly to vivid pixels.
-fn tint(small: &image::RgbImage) -> Color32 {
+/// The average colour, weighted towards vivid pixels.
+fn background_tint(small: &image::RgbImage) -> Color32 {
     let mut sum = [0.0f32; 3];
-    let mut weight = 0.0;
+    let mut total_weight = 0.0;
     for pixel in small.pixels() {
         let [r, g, b] = pixel.0;
         let vivid = (r.max(g).max(b) - r.min(g).min(b)) as f32 / 255.0;
-        let w = 0.04 + vivid * vivid;
-        for (s, c) in sum.iter_mut().zip([r, g, b]) { *s += c as f32 * w; }
-        weight += w;
+        let weight = 0.04 + vivid * vivid;
+        for (s, c) in sum.iter_mut().zip([r, g, b]) {
+            *s += c as f32 * weight;
+        }
+        total_weight += weight;
     }
-    let [r, g, b] = sum.map(|s| s / f32::max(weight, 0.001));
-    let scale = (110.0 / luma([r as u8, g as u8, b as u8]).max(1.0)).min(1.0);
+    let [r, g, b] = sum.map(|s| s / f32::max(total_weight, 0.001));
+    let scale = (110.0 / luminance([r as u8, g as u8, b as u8]).max(1.0)).min(1.0);
     Color32::from_rgb((r * scale) as u8, (g * scale) as u8, (b * scale) as u8)
 }
-/// Keeps the folder under its limit, oldest covers first.
-fn trim(folder: &std::path::Path) {
-    let mut files: Vec<_> = std::fs::read_dir(folder).into_iter().flatten().flatten().filter_map(|f| {
-        let meta = f.metadata().ok()?;
-        meta.is_file().then(|| (meta.modified().unwrap_or(std::time::UNIX_EPOCH), meta.len(), f.path()))
-    }).collect();
+/// Removes the oldest covers first.
+fn trim_cache(folder: &std::path::Path) {
+    let mut files: Vec<_> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|f| {
+            let meta = f.metadata().ok()?;
+            meta.is_file().then(|| {
+                (
+                    meta.modified().unwrap_or(std::time::UNIX_EPOCH),
+                    meta.len(),
+                    f.path(),
+                )
+            })
+        })
+        .collect();
     let mut size: u64 = files.iter().map(|f| f.1).sum();
     files.sort();
     for (_, len, path) in files {
-        if size <= DISK { break; }
-        if std::fs::remove_file(path).is_ok() { size -= len; }
+        if size <= MAX_CACHE_BYTES {
+            break;
+        }
+        if std::fs::remove_file(path).is_ok() {
+            size -= len;
+        }
     }
 }
 
@@ -200,7 +292,8 @@ mod tests {
     }
     #[test]
     fn a_broken_saved_cover_is_fetched_again() {
-        let folder = std::env::temp_dir().join(format!("ghostly-covers-{:016x}", rand::random::<u64>()));
+        let folder =
+            std::env::temp_dir().join(format!("ghostly-covers-{:016x}", rand::random::<u64>()));
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("broken"), b"half a picture").unwrap();
         let mut covers = Covers::new(folder.clone(), egui::Context::default());
@@ -208,7 +301,9 @@ mod tests {
         for _ in 0..100 {
             std::thread::sleep(Duration::from_millis(20));
             covers.update(&egui::Context::default());
-            if matches!(covers.slots["http://nowhere/broken"], Slot::Failed(_)) { break; }
+            if matches!(covers.slots["http://nowhere/broken"], Slot::Failed(_)) {
+                break;
+            }
         }
         assert!(!folder.join("broken").exists());
         std::fs::remove_dir_all(folder).unwrap();
