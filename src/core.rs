@@ -1862,6 +1862,28 @@ pub fn album_card(track: &Track) -> Card {
         ..Default::default()
     }
 }
+/// Empty when Spotify refuses, because older sign-ins don't include permission to read this.
+async fn load_followed_artists(core: &Core) -> Result<Vec<Value>, ApiError> {
+    let mut artists = Vec::new();
+    let mut path = "/me/following?type=artist&limit=50".to_owned();
+    while artists.len() < 1000 {
+        let mut answer = match core.api.get(&path).await {
+            Err(ApiError::Refused(403, _)) => break,
+            answer => answer?,
+        };
+        let page = answer["artists"].take();
+        let items = page["items"].as_array().cloned().unwrap_or_default();
+        let is_empty = items.is_empty();
+        artists.extend(items);
+        match page["cursors"]["after"].as_str() {
+            Some(after) if !is_empty && page["next"].is_string() => {
+                path = format!("/me/following?type=artist&limit=50&after={after}");
+            }
+            _ => break,
+        }
+    }
+    Ok(artists)
+}
 async fn load_library(core: &Core) -> Result<Option<Content>, ApiError> {
     let mut albums = Vec::new();
     let mut offset = 0;
@@ -1882,15 +1904,11 @@ async fn load_library(core: &Core) -> Result<Option<Content>, ApiError> {
             break;
         }
     }
-    let artists = core
-        .api
-        .get("/me/following?type=artist&limit=50")
-        .await
-        .unwrap_or_default();
+    let artists = load_followed_artists(core).await?;
     Ok(Some(Content {
         shelves: non_empty_shelves(vec![
             ("Albums", parse_cards(&Value::Array(albums))),
-            ("Artists", parse_cards(&artists["artists"]["items"])),
+            ("Artists", parse_cards(&Value::Array(artists))),
         ]),
         done: true,
         ..Default::default()
@@ -2265,6 +2283,71 @@ mod tests {
     }
     fn done(core: &Core) {
         std::fs::remove_dir_all(core.dirs.config.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_library_lists_every_followed_artist() {
+        let (core, _heard, _seen, _cmds) = pretend(|line, _, _| {
+            if line == "POST /token" {
+                return token();
+            }
+            if line.contains("/me/albums") {
+                return (200, json!({"items": []}));
+            }
+            let first = line
+                .split_once("after=")
+                .map_or(0, |(_, last)| last.parse::<usize>().unwrap() + 1);
+            let last = (first + 50).min(130);
+            let items: Vec<_> = (first..last)
+                .map(|n| json!({"uri": format!("spotify:artist:{n}"), "name": format!("Artist {n}")}))
+                .collect();
+            let next = (last < 130).then_some("more");
+            let after = (last < 130).then(|| (last - 1).to_string());
+            (
+                200,
+                json!({"artists": {"items": items, "next": next, "cursors": {"after": after}}}),
+            )
+        })
+        .await;
+        let library = load_library(&core).await.unwrap().unwrap();
+        let (name, artists) = &library.shelves[0];
+        assert_eq!((name.as_str(), artists.len()), ("Artists", 130));
+        assert_eq!(artists[129].name, "Artist 129");
+        done(&core);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_half_loaded_library_never_replaces_the_saved_one() {
+        let (core, heard, _seen, _cmds) = pretend(|line, _, _| match line {
+            "POST /token" => token(),
+            l if l.contains("/me/albums") => (200, json!({"items": []})),
+            l if l.contains("after=") => (500, json!({})),
+            _ => (
+                200,
+                json!({"artists": {
+                    "items": [{"uri": "spotify:artist:0", "name": "Artist 0"}],
+                    "next": "more",
+                    "cursors": {"after": "0"},
+                }}),
+            ),
+        })
+        .await;
+        let artist = |n: usize| Card {
+            uri: format!("spotify:artist:{n}"),
+            name: format!("Artist {n}"),
+            ..Default::default()
+        };
+        let saved = Content {
+            shelves: vec![("Artists".into(), (0..60).map(artist).collect())],
+            done: true,
+            ..Default::default()
+        };
+        store::save_json(&core.page_path("library"), &saved);
+        load_page(core.clone(), "library".into()).await;
+        let kept: Content = store::load_json(&core.page_path("library"));
+        assert_eq!(kept.shelves[0].1.len(), 60);
+        assert_eq!(heard.try_iter().count(), 1);
+        done(&core);
     }
 
     #[tokio::test(flavor = "multi_thread")]

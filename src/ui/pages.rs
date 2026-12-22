@@ -209,6 +209,7 @@ impl App {
         if let Some((_, uris)) = self.removed_tracks.take_if(|(k, _)| k == key) {
             let before = page.tracks.len();
             page.tracks.retain(|t| !uris.contains(&t.uri));
+            self.row_order = None;
             page.card.count = page
                 .card
                 .count
@@ -336,22 +337,20 @@ impl App {
                     .iter()
                     .any(|p| p.uri == key && self.is_own_playlist(p));
             if list && (!words.is_empty() || self.sort.is_some()) {
-                let mut found: Vec<usize> = page
-                    .tracks
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, t)| {
-                        let all = format!("{} {} {}", t.name, t.artist_names(), t.album.name)
-                            .to_lowercase();
-                        words.iter().all(|w| all.contains(w))
-                    })
-                    .map(|(i, _)| i)
-                    .collect();
-                if let Some((by, up)) = self.sort {
-                    sort_rows(&mut found, &page.tracks, by, up);
-                }
-                self.track_rows(ui, key, &page.tracks, &found);
+                let order = self
+                    .row_order
+                    .take()
+                    .filter(|o| o.key == key && o.filter == self.filter && o.sort == self.sort)
+                    .unwrap_or_else(|| RowOrder {
+                        key: key.to_owned(),
+                        filter: self.filter.clone(),
+                        sort: self.sort,
+                        rows: matching_rows(&page.tracks, &words, self.sort),
+                    });
+                self.track_rows(ui, key, &page.tracks, &order.rows);
+                self.row_order = Some(order);
             } else {
+                self.row_order = None;
                 self.track_rows(
                     ui,
                     key,
@@ -1862,6 +1861,26 @@ impl App {
     }
 }
 
+pub fn matching_rows(tracks: &[Track], words: &[String], sort: Option<(Sort, bool)>) -> Vec<usize> {
+    let mut rows: Vec<usize> = (0..tracks.len()).collect();
+    if !words.is_empty() {
+        rows.retain(|&row| {
+            let track = &tracks[row];
+            let text = format!(
+                "{} {} {}",
+                track.name,
+                track.artist_names(),
+                track.album.name
+            )
+            .to_lowercase();
+            words.iter().all(|word| text.contains(word))
+        });
+    }
+    if let Some((by, ascending)) = sort {
+        sort_rows(&mut rows, tracks, by, ascending);
+    }
+    rows
+}
 fn sort_rows(rows: &mut [usize], tracks: &[Track], by: Sort, up: bool) {
     let key = |i: &usize| {
         let t = &tracks[*i];

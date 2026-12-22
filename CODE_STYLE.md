@@ -1,0 +1,39 @@
+# Code style
+
+Run `./check.sh` before every commit. It must pass: formatting, lints and tests.
+
+## Formatting
+
+- Use `cargo fmt` with its default settings. Never format by hand.
+- `cargo fmt` skips code inside `tokio::select!` and any statement with a very long string. Keep `select!` arms to a function call, and split long strings with `\`.
+
+## Names
+
+- A name says what the thing is or does: `cancel_autoplay`, not `hands_off`.
+- Functions that do something start with a verb: `load_library`, `parse_devices`. Ones that only return a value may be named after it: `final_track`. Yes-or-no questions start with `is_` or `has_`.
+- Times end in `_at`, durations in milliseconds in `_ms`.
+- One-letter names are only for coordinates (`x`, `y`), animation progress (`t`), loop counters (`i`) and one-line closures.
+- Don't rename fields of types that derive `Serialize`. They are the names in people's saved settings, history and pages.
+
+## Comments
+
+- Explain why, not what: a Spotify quirk, a limit, or a reason the obvious way doesn't work.
+- If a comment only repeats the code, delete it. If the code needs one to be understood, try a better name first.
+- Use plain, short sentences.
+
+## Functions
+
+- One function does one job. Split it when it grows past about 100 lines.
+- Give repeated or unexplained numbers a named constant.
+
+## Behaviour
+
+- The window never waits for the network or the disk. Send an `Ask` and handle the `News`.
+- A failed request must not replace saved data with less data.
+- Anything remembered between frames must be cleared when the data behind it changes.
+
+## Tests
+
+- Reproduce a bug with a failing test before fixing it.
+- Test names are sentences: `the_library_lists_every_followed_artist`.
+- Tests that need the internet, PipeWire or a session bus are marked `#[ignore]` with the reason.

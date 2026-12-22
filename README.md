@@ -134,7 +134,7 @@ For Replay, Ghostly also keeps its own count of what you play. That count stays 
 cargo test real_ -- --ignored
 ```
 
-`check.sh` checks formatting, lints and tests; run it before every commit. The second line downloads the real player, plays a test tone to a silent output and asks LRCLIB for lyrics.
+`check.sh` checks formatting, lints and tests; run it before every commit. How to write the code is in [CODE_STYLE.md](CODE_STYLE.md). The second line downloads the real player, plays a test tone to a silent output and asks LRCLIB for lyrics.
 
 </details>
 

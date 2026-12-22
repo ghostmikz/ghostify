@@ -88,6 +88,13 @@ pub enum Sort {
     Time,
 }
 
+struct RowOrder {
+    key: String,
+    filter: String,
+    sort: Option<(Sort, bool)>,
+    rows: Vec<usize>,
+}
+
 pub struct App {
     core: Option<Handle>,
     /// Replaced when a new window opens from the tray.
@@ -137,6 +144,8 @@ pub struct App {
     /// Where a Shift-click range starts.
     selection_anchor: usize,
     sort: Option<(Sort, bool)>,
+    /// The last sorted or filtered list. Cleared whenever a page's songs change.
+    row_order: Option<RowOrder>,
     /// Songs removed from the page currently being drawn.
     removed_tracks: Option<(String, Vec<String>)>,
     hand_queued: Vec<Track>,
@@ -262,6 +271,7 @@ impl App {
             selection: Default::default(),
             selection_anchor: 0,
             sort: None,
+            row_order: None,
             removed_tracks: None,
             hand_queued: vec![],
             dragged_queue_row: None,
@@ -860,6 +870,7 @@ impl App {
                         egui::Popup::close_all(ctx);
                     }
                 }
+                self.row_order = None;
                 self.pages.insert(key, content);
             }
             News::PlaylistChanged(playlist) => {
@@ -870,6 +881,7 @@ impl App {
                 }
             }
             News::MoreTracks(key, tracks, done) => {
+                self.row_order = None;
                 if let Some(page) = self.pages.get_mut(&key) {
                     page.tracks.extend(tracks);
                     page.done = done;
@@ -2344,6 +2356,44 @@ mod tests {
     }
 
     #[test]
+    fn a_sorted_or_filtered_list_keeps_up_with_its_songs() {
+        let mut bench = Bench::new();
+        let key = "spotify:playlist:0";
+        let shown = |bench: &mut Bench| {
+            bench.step(vec![]);
+            let rows = &bench.app.row_order.as_ref().unwrap().rows;
+            rows.iter()
+                .map(|&row| bench.app.pages[key].tracks[row].name.clone())
+                .collect::<Vec<_>>()
+        };
+        bench.app.sort = Some((Sort::Title, false));
+        assert_eq!(shown(&mut bench)[0], "Song 9");
+        let ctx = bench.ctx.clone();
+        let extra = Track {
+            name: "Song 99".into(),
+            uri: "spotify:track:99".into(),
+            ..Default::default()
+        };
+        bench
+            .app
+            .handle_news(&ctx, News::MoreTracks(key.into(), vec![extra], true));
+        assert_eq!(shown(&mut bench)[0], "Song 99");
+        bench.app.removed_tracks = Some((key.into(), vec!["spotify:track:99".into()]));
+        bench.step(vec![]);
+        assert_eq!(shown(&mut bench)[0], "Song 9");
+        let mut page = bench.app.pages[key].clone();
+        page.tracks[3].name = "Zebra".into();
+        bench.app.handle_news(&ctx, News::Page(key.into(), page));
+        assert_eq!(shown(&mut bench)[0], "Zebra");
+        bench.app.filter = "zeb".into();
+        assert_eq!(shown(&mut bench), ["Zebra"]);
+        bench.app.filter = "song 1".into();
+        assert_eq!(shown(&mut bench).len(), 13);
+        bench.app.sort = None;
+        assert_eq!(shown(&mut bench)[0], "Song 1");
+    }
+
+    #[test]
     fn songs_can_be_dragged_within_a_list_and_onto_others() {
         let mut bench = Bench::new();
         bench.asked();
@@ -2812,6 +2862,7 @@ mod tests {
             "spotify:album:1",
             "spotify:artist:1",
         ];
+        let mut orders_checked = 0;
         let mut size = vec2(1200.0, 770.0);
         let mut pos;
         for _ in 0..steps {
@@ -2998,6 +3049,24 @@ mod tests {
                     bench.app.demo_levels();
                     None
                 }
+                21 | 22 => {
+                    let columns = [Sort::Title, Sort::Artist, Sort::Album, Sort::Time];
+                    bench.app.sort = Some((*columns.choose(&mut rng).unwrap(), rng.random()));
+                    None
+                }
+                23 | 24 => {
+                    bench.app.filter = ["", "song", "1", "song 2"]
+                        .choose(&mut rng)
+                        .copied()
+                        .unwrap()
+                        .into();
+                    None
+                }
+                25 | 26 => Some(News::MoreTracks(
+                    bench.app.page().to_owned(),
+                    some,
+                    rng.random(),
+                )),
                 _ => None,
             };
             if let Some(news) = news {
@@ -3027,7 +3096,23 @@ mod tests {
                 .textures_delta
                 .clear();
             assert!(app.settings.sizes.main.iter().all(|v| v.is_finite()));
+            if let Some(order) = &app.row_order
+                && let Some(page) = app.pages.get(&order.key)
+            {
+                let words: Vec<String> = order
+                    .filter
+                    .to_lowercase()
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect();
+                assert_eq!(
+                    order.rows,
+                    pages::matching_rows(&page.tracks, &words, order.sort)
+                );
+                orders_checked += 1;
+            }
             app.sent_asks.take();
         }
+        println!("{orders_checked} sorted or filtered lists checked");
     }
 }

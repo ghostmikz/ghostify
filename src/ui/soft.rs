@@ -12,6 +12,8 @@ pub struct SoftCanvas {
     width: usize,
     height: usize,
     light: Vec<f32>,
+    /// Rows above this one are still blank.
+    first_lit_row: usize,
 }
 impl SoftCanvas {
     /// `blur` uses the same scale as Ghostly for Android. The image extends past `rect` to leave
@@ -31,6 +33,7 @@ impl SoftCanvas {
             width,
             height,
             light: vec![0.0; width * height],
+            first_lit_row: height,
         }
     }
     pub fn fill_strip(&mut self, left: f32, right: f32, top: f32, shade: impl Fn(f32) -> f32) {
@@ -42,6 +45,7 @@ impl SoftCanvas {
             ((right - self.area.left()) / self.step).min(self.width as f32),
         );
         let first = ((top - self.area.top()) / self.step).max(0.0);
+        self.first_lit_row = self.first_lit_row.min(first as usize);
         for row in first as usize..self.height {
             let light = shade(self.area.top() + (row as f32 + 0.5) * self.step)
                 * covered(row, first, f32::MAX);
@@ -82,36 +86,43 @@ impl SoftCanvas {
         let sum = kernel[0] + 2.0 * kernel[1..].iter().sum::<f32>();
         kernel.iter_mut().for_each(|k| *k /= sum);
         let (width, height) = (self.width, self.height);
-        let mut half = vec![0.0f32; width * height];
-        let add = |to: &mut [f32], from: &[f32], k: f32| {
-            to.iter_mut().zip(from).for_each(|(t, f)| *t += f * k)
+        let add_pair = |to: &mut [f32], a: &[f32], b: &[f32], k: f32| {
+            for ((to, a), b) in to.iter_mut().zip(a).zip(b) {
+                *to += (a + b) * k;
+            }
         };
-        for y in 0..height {
-            let (to, from) = (
-                &mut half[y * width..][..width],
-                &self.light[y * width..][..width],
-            );
-            add(to, from, kernel[0]);
-            for (i, k) in kernel
-                .iter()
-                .enumerate()
-                .skip(1)
-                .filter(|(i, _)| *i < width)
-            {
-                add(&mut to[i..], from, *k);
-                add(to, &from[i..], *k);
+        let mut half = vec![0.0f32; width * height];
+        for y in self.first_lit_row..height {
+            let to = &mut half[y * width..][..width];
+            let from = &self.light[y * width..][..width];
+            for (to, from) in to.iter_mut().zip(from) {
+                *to = from * kernel[0];
+            }
+            for (i, &k) in kernel.iter().enumerate().skip(1) {
+                if i * 2 >= width {
+                    break;
+                }
+                for x in 0..i {
+                    to[x] += from[x + i] * k;
+                    to[width - 1 - x] += from[width - 1 - x - i] * k;
+                }
+                add_pair(&mut to[i..width - i], from, &from[i * 2..], k);
             }
         }
         self.light.fill(0.0);
-        for y in 0..height {
+        for y in self.first_lit_row.saturating_sub(reach)..height {
             let to = &mut self.light[y * width..][..width];
-            for (i, k) in kernel.iter().enumerate() {
-                if y >= i {
-                    add(to, &half[(y - i) * width..][..width], *k);
-                }
+            let row = |y: usize| &half[y * width..][..width];
+            for (to, from) in to.iter_mut().zip(row(y)) {
+                *to = from * kernel[0];
+            }
+            for (i, &k) in kernel.iter().enumerate().skip(1) {
                 // Extend past the bottom edge so it doesn't darken.
-                if i > 0 {
-                    add(to, &half[(y + i).min(height - 1) * width..][..width], *k);
+                let below = row((y + i).min(height - 1));
+                if y >= i {
+                    add_pair(to, row(y - i), below, k);
+                } else {
+                    to.iter_mut().zip(below).for_each(|(to, b)| *to += b * k);
                 }
             }
         }
@@ -173,6 +184,42 @@ mod tests {
                 "{blur}: {before} {after}"
             );
             assert!(softer <= peak + 1e-4);
+        }
+    }
+    #[test]
+    fn the_fast_blur_matches_a_plain_one() {
+        for (blur, size) in [
+            (1, vec2(90.0, 40.0)),
+            (6, vec2(200.0, 60.0)),
+            (24, vec2(30.0, 90.0)),
+        ] {
+            let rect = Rect::from_min_size(pos2(0.0, 0.0), size);
+            let mut soft = SoftCanvas::new(rect, blur);
+            soft.fill_strip(2.0, 9.0, 25.0, |y| y / 90.0);
+            soft.fill_strip(size.x - 6.0, size.x, 31.0, |_| 0.7);
+            let (width, height) = (soft.width as isize, soft.height as isize);
+            let light = soft.light.clone();
+            let sigma = soft.sigma;
+            let reach = (sigma * 3.0).ceil() as isize;
+            let weight = |i: isize| (-((i * i) as f32) / (2.0 * sigma * sigma)).exp();
+            let sum: f32 = (-reach..=reach).map(weight).sum();
+            soft.blur();
+            for y in 0..height {
+                for x in 0..width {
+                    let mut plain = 0.0;
+                    for j in (-reach..=reach).filter(|j| y + j >= 0) {
+                        for i in (-reach..=reach).filter(|i| (0..width).contains(&(x + i))) {
+                            let at = (y + j).min(height - 1) * width + x + i;
+                            plain += light[at as usize] * weight(i) * weight(j) / (sum * sum);
+                        }
+                    }
+                    let fast = soft.light[(y * width + x) as usize];
+                    assert!(
+                        (plain - fast).abs() < 1e-3,
+                        "{blur} at {x},{y}: {plain} {fast}"
+                    );
+                }
+            }
         }
     }
     #[test]
