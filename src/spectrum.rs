@@ -5,7 +5,7 @@
 //! still and the song plays on.
 use rustfft::{Fft, FftPlanner, num_complex::Complex};
 use serde_json::Value;
-use std::{f32::consts::PI, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU32, Ordering}}, time::Duration};
+use std::{f32::consts::PI, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU32, Ordering}}, time::{Duration, Instant}};
 use tokio::{io::AsyncReadExt, process::Command};
 
 pub const BANDS: usize = 72;
@@ -17,13 +17,14 @@ const HIGH: f32 = 16_000.0;
 /// The most recent sound, shared between the recorder and the picture.
 pub struct Tap {
     ring: Mutex<Vec<f32>>,
-    /// Whether anyone is looking. Nothing records otherwise.
-    pub wanted: AtomicBool,
+    /// Whether anyone is looking, and when they last did. Nothing records otherwise.
+    wanted: AtomicBool,
+    looked: Mutex<Instant>,
     pub pid: AtomicU32,
 }
 impl Default for Tap {
     fn default() -> Self {
-        Self { ring: Mutex::new(vec![0.0; SIZE]), wanted: AtomicBool::new(false), pid: AtomicU32::new(0) }
+        Self { ring: Mutex::new(vec![0.0; SIZE]), wanted: AtomicBool::new(false), looked: Mutex::new(Instant::now()), pid: AtomicU32::new(0) }
     }
 }
 impl Tap {
@@ -36,6 +37,14 @@ impl Tap {
         let new = mono.len().min(SIZE);
         ring.drain(..new);
         ring.extend_from_slice(&mono[mono.len() - new..]);
+    }
+    /// Said again with every picture drawn, so a window that's out of sight stops the recording.
+    pub fn look(&self, on: bool) {
+        self.wanted.store(on, Ordering::Relaxed);
+        if on { *self.looked.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now(); }
+    }
+    fn watched(&self) -> bool {
+        self.wanted.load(Ordering::Relaxed) && self.looked.lock().unwrap_or_else(|e| e.into_inner()).elapsed() < Duration::from_secs(2)
     }
     fn clear(&self) {
         self.ring.lock().unwrap_or_else(|e| e.into_inner()).fill(0.0);
@@ -50,7 +59,7 @@ pub async fn listen(tap: Arc<Tap>) {
     loop {
         tokio::time::sleep(Duration::from_millis(250)).await;
         let pid = tap.pid.load(Ordering::Relaxed);
-        if pid == 0 || !tap.wanted.load(Ordering::Relaxed) {
+        if pid == 0 || !tap.watched() {
             continue;
         }
         let Some(serial) = find(pid).await else {
@@ -65,7 +74,7 @@ pub async fn listen(tap: Arc<Tap>) {
         tap.clear();
         if started.elapsed() > Duration::from_secs(3) {
             wait = Duration::from_secs(1);
-        } else if tap.wanted.load(Ordering::Relaxed) {
+        } else if tap.watched() {
             // It ended at once, so trying again right away would only do the same.
             tokio::time::sleep(wait).await;
             wait = (wait * 2).min(Duration::from_secs(30));
@@ -104,7 +113,7 @@ async fn record(tap: &Tap, serial: u64, pid: u32) -> anyhow::Result<()> {
     let mut buffer = vec![0u8; 16_384];
     let mut held = 0;
     loop {
-        if !tap.wanted.load(Ordering::Relaxed) || tap.pid.load(Ordering::Relaxed) != pid {
+        if !tap.watched() || tap.pid.load(Ordering::Relaxed) != pid {
             break;
         }
         match tokio::time::timeout(Duration::from_millis(700), out.read(&mut buffer[held..])).await {
@@ -224,18 +233,18 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(500)).await;
         let tap = Arc::new(Tap::default());
         tap.pid.store(song.id().unwrap(), Ordering::Relaxed);
-        tap.wanted.store(true, Ordering::Relaxed);
         let task = tokio::spawn(listen(tap.clone()));
         let mut analyzer = Analyzer::default();
         let mut heard = false;
         for _ in 0..60 {
             tokio::time::sleep(Duration::from_millis(50)).await;
+            tap.look(true);
             analyzer.step(&tap, true, 0.05);
             heard |= analyzer.shown.iter().any(|v| *v > 0.6);
         }
         let playing = song.try_wait().unwrap().is_none();
-        tap.wanted.store(false, Ordering::Relaxed);
-        tokio::time::sleep(Duration::from_millis(900)).await;
+        // Nobody looks any more, as when the window is minimized.
+        tokio::time::sleep(Duration::from_millis(2900)).await;
         let quiet = tap.latest().iter().all(|s| *s == 0.0);
         task.abort();
         let _ = song.kill().await;

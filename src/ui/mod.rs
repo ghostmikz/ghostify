@@ -330,7 +330,7 @@ impl App {
     fn set_volume(&mut self, volume: u8, done: bool) {
         if volume != self.now.volume { self.cmd(Cmd::Volume(volume)); }
         self.now.volume = volume;
-        self.settings.volume = volume;
+        if self.route.is_none() { self.settings.volume = volume; }
         self.volume_hold = Some(Instant::now());
         if done { self.save(); }
     }
@@ -353,7 +353,7 @@ impl App {
     }
     fn play_all(&mut self, context: &str, shuffle: bool) {
         self.ask(Ask::Play { context: context.into(), from: None, shuffle, around: vec![] });
-        if !shuffle && let Some(track) = self.pages.get(context).and_then(|p| p.tracks.first()).cloned() {
+        if !shuffle && !self.now.shuffle && let Some(track) = self.pages.get(context).and_then(|p| p.tracks.first()).cloned() {
             self.show_now(track);
         }
     }
@@ -511,95 +511,107 @@ impl App {
     fn hear(&mut self, ctx: &egui::Context) {
         let Some(core) = &self.core else { return };
         let news: Vec<_> = core.news.try_iter().collect();
-        for news in news {
-            match news {
-                News::Account(account) => {
-                    let new = self.account.as_ref() != Some(&account);
-                    self.account = Some(account);
-                    self.signed_out = false;
-                    self.signing_in = false;
-                    self.problem = None;
-                    if new {
-                        let key = self.page().to_owned();
-                        self.refresh(&key);
-                        self.on_track();
-                    }
+        for news in news { self.take_in(ctx, news); }
+    }
+    fn take_in(&mut self, ctx: &egui::Context, news: News) {
+        match news {
+            News::Account(account) => {
+                let new = self.account.as_ref() != Some(&account);
+                self.account = Some(account);
+                self.signed_out = false;
+                self.signing_in = false;
+                self.problem = None;
+                if new {
+                    let key = self.page().to_owned();
+                    self.refresh(&key);
+                    self.on_track();
                 }
-                News::SignedOut => {
-                    self.signed_out = true;
-                    self.signing_in = false;
-                    self.account = None;
-                    self.pages.clear();
-                    self.query.clear();
-                    self.playlists.clear();
-                    self.liked.clear();
+            }
+            News::SignedOut => {
+                self.signed_out = true;
+                self.signing_in = false;
+                self.account = None;
+                self.pages.clear();
+                self.query.clear();
+                self.playlists.clear();
+                self.liked.clear();
+            }
+            News::SignInFailed(why) => { self.signing_in = false; self.problem = Some(why); }
+            News::Playlists(list) => {
+                self.liked.retain(|uri, _| kind(uri) != "playlist");
+                self.playlists = list;
+            }
+            News::Page(key, content) => {
+                if key == "liked" { self.liked.extend(content.tracks.iter().map(|t| (t.uri.clone(), true))); }
+                if key == "library" {
+                    for card in content.shelves.iter().flat_map(|(_, cards)| cards) { self.liked.entry(card.uri.clone()).or_insert(true); }
                 }
-                News::SignInFailed(why) => { self.signing_in = false; self.problem = Some(why); }
-                News::Playlists(list) => {
-                    self.liked.retain(|uri, _| kind(uri) != "playlist");
-                    self.playlists = list;
+                // The page was read again, so places count from what it says now.
+                if kind(&key) == "playlist" { self.moving = false; }
+                if self.held.as_ref().is_some_and(|h| h.key == key) { self.held = None; }
+                // Chosen songs are known by their places, which may be other songs now.
+                if self.pages.get(&key).is_some_and(|old| old.tracks != content.tracks) {
+                    if self.picked.0 == key { self.picked = Default::default(); }
+                    if self.page() == key { egui::Popup::close_all(ctx); }
                 }
-                News::Page(key, content) => {
-                    if key == "liked" { self.liked.extend(content.tracks.iter().map(|t| (t.uri.clone(), true))); }
-                    if key == "library" {
-                        for card in content.shelves.iter().flat_map(|(_, cards)| cards) { self.liked.entry(card.uri.clone()).or_insert(true); }
-                    }
-                    // The page was read again, so places count from what it says now.
-                    if kind(&key) == "playlist" { self.moving = false; }
-                    if self.held.as_ref().is_some_and(|h| h.key == key) { self.held = None; }
-                    self.pages.insert(key, content);
-                }
-                News::More(key, tracks, done) => if let Some(page) = self.pages.get_mut(&key) {
-                    page.tracks.extend(tracks);
-                    page.done = done;
-                },
-                News::Liked(uri, on) => { self.liked.insert(uri, on); }
-                News::Lyrics(uri, result) => if self.lyrics.as_ref().is_some_and(|(u, _)| *u == uri) { self.lyrics = Some((uri, Some(result))); },
-                News::Toast(text) => self.toast(text),
-                News::DidntPlay => { self.hold(); self.now.playing = false; }
-                News::Queue(own) => { self.own = own; self.lifted = None; }
-                News::Slept => self.sleep = None,
-                News::Devices(devices) => self.devices = Some(devices),
-                News::Route(route) => {
-                    let place = route.as_ref().map_or("this computer".to_owned(), |d| d.name.clone());
-                    if self.route != route { self.toast(format!("Playing on {place}")); }
-                    self.route = route;
-                }
-                News::Quit => self.quit(ctx),
-                News::TrayLost => if self.settings.tray { self.raised = true; },
-                News::Raise => {
-                    self.raised = true;
-                    ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus);
-                }
-                News::Player(event) => match event {
-                    Event::Status(status) => {
-                        if matches!(status, Status::NeedsKey | Status::Failed(_)) { self.key_sent = false; }
-                        if status == Status::NeedsKey && self.settings.player_key_saved {
-                            self.settings.player_key_saved = false;
-                            self.save();
-                        }
-                        if status == Status::Ready { self.setup_hidden = false; }
-                        if matches!(status, Status::Restarting | Status::Failed(_)) && self.route.is_none() { self.hold(); self.now.playing = false; }
-                        self.status = status;
-                    }
-                    Event::KeySaved => {
-                        self.settings.player_key_saved = true;
-                        self.key.clear();
-                        self.key_sent = false;
-                        self.changing_key = false;
+                self.pages.insert(key, content);
+            }
+            News::Added(playlist) => if self.page() == playlist { self.refresh(&playlist); } else { self.pages.remove(&playlist); },
+            News::More(key, tracks, done) => if let Some(page) = self.pages.get_mut(&key) {
+                page.tracks.extend(tracks);
+                page.done = done;
+            },
+            News::Liked(uri, on) => { self.liked.insert(uri, on); }
+            News::Lyrics(uri, result) => if self.lyrics.as_ref().is_some_and(|(u, _)| *u == uri) { self.lyrics = Some((uri, Some(result))); },
+            News::Toast(text) => self.toast(text),
+            News::DidntPlay => { self.hold(); self.now.playing = false; }
+            News::Queue(own) => { self.own = own; self.lifted = None; }
+            News::Slept => {
+                self.sleep = None;
+                // The music may fade out now. That isn't the volume to keep.
+                self.volume_hold = Some(Instant::now() + Duration::from_secs(6));
+            }
+            News::Devices(devices) => self.devices = Some(devices),
+            News::Route(route) => {
+                let place = route.as_ref().map_or("this computer".to_owned(), |d| d.name.clone());
+                if self.route != route { self.toast(format!("Playing on {place}")); }
+                self.route = route;
+                if self.route.is_some() { self.queue.clear(); }
+            }
+            News::Quit => self.quit(ctx),
+            News::TrayLost => if self.settings.tray { self.raised = true; },
+            News::Raise => {
+                self.raised = true;
+                ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus);
+            }
+            News::Player(event) => match event {
+                Event::Status(status) => {
+                    if matches!(status, Status::NeedsKey | Status::Failed(_)) { self.key_sent = false; }
+                    if status == Status::NeedsKey && self.settings.player_key_saved {
+                        self.settings.player_key_saved = false;
                         self.save();
                     }
-                    Event::State(state) => self.report(state),
-                    Event::Queue(queue) => self.queue = queue,
-                    Event::Problem(text) => {
-                        self.key_sent = false;
-                        if self.status != Status::Ready && self.route.is_none() { self.hold(); self.now.playing = false; }
-                        self.toast(text);
-                    }
-                    Event::Pid(_) => {}
-                },
-            }
+                    if status == Status::Ready { self.setup_hidden = false; }
+                    if matches!(status, Status::Restarting | Status::Failed(_)) && self.route.is_none() { self.hold(); self.now.playing = false; }
+                    self.status = status;
+                }
+                Event::KeySaved => {
+                    self.settings.player_key_saved = true;
+                    self.key.clear();
+                    self.key_sent = false;
+                    self.changing_key = false;
+                    self.save();
+                }
+                Event::State(state) => self.report(state),
+                Event::Queue(queue) => self.queue = queue,
+                Event::Problem(text) => {
+                    self.key_sent = false;
+                    if self.status != Status::Ready && self.route.is_none() { self.hold(); self.now.playing = false; }
+                    self.toast(text);
+                }
+                Event::Pid(_) => {}
+            },
         }
     }
     fn report(&mut self, state: Playback) {
@@ -611,7 +623,8 @@ impl App {
         }
         let changed = self.now.track.as_ref().map(|t| &t.uri) != state.track.as_ref().map(|t| &t.uri);
         let volume = if self.volume_hold.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) { self.now.volume } else { state.volume };
-        if volume != self.settings.volume {
+        // A phone's volume is its own; here the music shouldn't start that loud.
+        if self.route.is_none() && volume != self.settings.volume {
             self.settings.volume = volume;
             self.save();
         }
@@ -624,17 +637,22 @@ impl App {
         if ctx.input(|i| i.pointer.button_clicked(egui::PointerButton::Extra1)) { self.back(); }
         if ctx.input(|i| i.pointer.button_clicked(egui::PointerButton::Extra2)) { self.forward(); }
         let typing = ctx.egui_wants_keyboard_input();
-        let (ctrl, alt, pressed) = ctx.input(|i| (i.modifiers.command, i.modifiers.alt, [Key::F, Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown, Key::L, Key::M, Key::Q, Key::U].map(|k| i.key_pressed(k))));
-        let [f, left, right, up, down, l, m, q, u] = pressed;
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+        let (ctrl, alt, pressed) = ctx.input(|i| (i.modifiers.command, i.modifiers.alt, [Key::F, Key::ArrowLeft, Key::ArrowRight, Key::L, Key::M, Key::Q, Key::U, Key::Space, Key::Escape, Key::F11].map(|k| {
+            // Held down, a key counts once.
+            i.events.iter().any(|e| matches!(e, egui::Event::Key { key, pressed: true, repeat: false, .. } if *key == k))
+        })));
+        // But the volume keeps going.
+        let [up, down] = [Key::ArrowUp, Key::ArrowDown].map(|k| ctx.input(|i| i.key_pressed(k)));
+        let [f, left, right, l, m, q, u, space, escape, f11] = pressed;
+        if escape {
             if self.dialog.is_some() { self.dialog = None; } else if self.held.take().is_some() {} else if self.full { self.set_full(ctx, false); } else if !self.picked.1.is_empty() && !self.open { self.picked.1.clear(); } else if self.open { self.open = false; }
         }
-        if ctx.input(|i| i.key_pressed(Key::F11)) { self.set_full(ctx, !self.full); }
+        if f11 { self.set_full(ctx, !self.full); }
         if ctrl && f { self.open = false; self.focus_search = true; }
         if ctrl && q { self.quit(ctx); }
         if self.dialog.is_some() { return; }
         if typing { return; }
-        if ctx.input(|i| i.key_pressed(Key::Space)) { self.play_pause(); }
+        if space { self.play_pause(); }
         if ctrl && right { self.cmd(Cmd::Next); }
         if ctrl && left { self.cmd(Cmd::Previous); }
         if ctrl && up { self.set_volume((self.now.volume + 5).min(100), true); }
@@ -911,7 +929,7 @@ impl App {
         let dt = self.last_frame.elapsed().as_secs_f32().min(0.1);
         self.last_frame = Instant::now();
         let on = self.settings.visualizer != Visualizer::Off;
-        if let Some(core) = &self.core { core.tap.wanted.store(on && self.now.playing, Ordering::Relaxed); }
+        if let Some(core) = &self.core { core.tap.look(on && self.now.playing); }
         // A mini window nobody can see isn't redrawn, so it can't finish leaving by itself.
         if self.mini_leaving.is_some_and(|at| at.elapsed() > Duration::from_millis(350)) { self.end_mini(ctx); }
         let playing = self.now.playing;
@@ -1080,7 +1098,7 @@ pub fn rest(app: &Arc<Mutex<App>>) -> bool {
         app.mini_up.store(false, Ordering::Relaxed);
         if app.resized.take().is_some() { app.save(); }
         if app.quitting || !app.stays() { return false; }
-        if let Some(core) = &app.core { core.tap.wanted.store(false, Ordering::Relaxed); }
+        if let Some(core) = &app.core { core.tap.look(false); }
     }
     loop {
         std::thread::sleep(Duration::from_millis(200));
@@ -1341,5 +1359,171 @@ mod tests {
             assert_eq!(bench.app.saved("spotify:album:a"), Some(on));
         }
         assert_eq!((bench.app.saved("spotify:playlist:0"), bench.app.saved("spotify:playlist:2"), bench.app.saved("spotify:playlist:9")), (None, Some(true), Some(false)));
+    }
+    #[test]
+    fn a_held_key_presses_once() {
+        let mut bench = Bench::new();
+        bench.app.now = Playback { track: Some(Track { uri: "spotify:track:1".into(), duration_ms: 200_000, ..Default::default() }), playing: true, ..Default::default() };
+        bench.asked();
+        let key = |key, repeat, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat, modifiers };
+        let ctrl = egui::Modifiers::COMMAND;
+        for i in 0..6 { bench.step(vec![key(Key::Space, i > 0, Default::default())]); }
+        assert!(matches!(&bench.asked()[..], [Ask::Player(Cmd::Pause)]));
+        for i in 0..6 {
+            bench.step(vec![egui::Event::ModifiersChanged(ctrl), key(Key::ArrowRight, i > 0, ctrl)]);
+        }
+        assert_eq!(bench.asked().iter().filter(|a| matches!(a, Ask::Player(Cmd::Next))).count(), 1);
+    }
+    #[test]
+    fn the_phones_volume_isnt_kept_for_this_computer() {
+        let mut bench = Bench::new();
+        let ctx = bench.ctx.clone();
+        let state = |volume| News::Player(Event::State(Playback { track: Some(Track { uri: "spotify:track:1".into(), ..Default::default() }), playing: true, active: true, volume, ..Default::default() }));
+        bench.app.take_in(&ctx, state(35));
+        assert_eq!(bench.app.settings.volume, 35);
+        bench.app.take_in(&ctx, News::Route(Some(Device { id: "p".into(), name: "Phone".into(), ..Default::default() })));
+        bench.app.take_in(&ctx, state(100));
+        assert_eq!((bench.app.now.volume, bench.app.settings.volume), (100, 35));
+        bench.app.set_volume(90, true);
+        assert_eq!((bench.app.now.volume, bench.app.settings.volume), (90, 35));
+    }
+    #[test]
+    fn falling_asleep_doesnt_leave_the_volume_down() {
+        let mut bench = Bench::new();
+        let ctx = bench.ctx.clone();
+        let state = |volume| News::Player(Event::State(Playback { track: Some(Track { uri: "spotify:track:1".into(), ..Default::default() }), playing: true, active: true, volume, ..Default::default() }));
+        bench.app.take_in(&ctx, state(60));
+        bench.app.take_in(&ctx, News::Slept);
+        std::thread::sleep(Duration::from_millis(1100));
+        for volume in [40, 20, 6] { bench.app.take_in(&ctx, state(volume)); }
+        assert_eq!(bench.app.settings.volume, 60);
+    }
+    #[test]
+    fn chosen_songs_stay_the_same_songs_when_the_list_changes() {
+        let mut bench = Bench::new();
+        let ctx = bench.ctx.clone();
+        bench.step(vec![egui::Event::PointerMoved(row(2))]);
+        bench.button(row(2), true);
+        bench.button(row(2), false);
+        assert_eq!(bench.app.picked.1, [2].into());
+        let mut page = bench.app.pages["spotify:playlist:0"].clone();
+        page.tracks.insert(0, Track { uri: "spotify:track:new".into(), ..Default::default() });
+        bench.app.take_in(&ctx, News::Page("spotify:playlist:0".into(), page));
+        bench.asked();
+        bench.step(vec![egui::Event::Key { key: Key::Delete, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+        assert!(!bench.asked().iter().any(|a| matches!(a, Ask::RemoveFromPlaylist { uris, .. } if uris[..] != ["spotify:track:2"])));
+    }
+    #[test]
+    fn play_on_a_page_answers_at_once_and_only_names_a_song_it_knows() {
+        for shuffle in [false, true] {
+            let mut bench = Bench::new();
+            bench.app.now.shuffle = shuffle;
+            let play = pos2(236.0 + 30.0 + 208.0 + 30.0 + 50.0, 242.0);
+            bench.step(vec![egui::Event::PointerMoved(play)]);
+            bench.button(play, true);
+            bench.button(play, false);
+            assert!(bench.asked().iter().any(|a| matches!(a, Ask::Play { .. })));
+            assert_eq!(bench.app.now.track.as_ref().map(|t| t.name.as_str()), (!shuffle).then_some("Song 0"));
+        }
+    }
+    #[test]
+    fn the_count_follows_songs_taken_off_liked_songs() {
+        let mut bench = Bench::new();
+        let page = Content { card: Card { uri: "liked".into(), name: "Liked Songs".into(), count: 40, ..Default::default() }, ..bench.app.pages["spotify:playlist:0"].clone() };
+        bench.app.go("liked");
+        bench.app.pages.insert("liked".into(), page);
+        bench.settle();
+        bench.app.picked = ("liked".into(), [1, 3].into());
+        bench.step(vec![egui::Event::Key { key: Key::Delete, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+        let page = &bench.app.pages["liked"];
+        assert_eq!((page.tracks.len(), page.card.count), (38, 38));
+    }
+    #[test]
+    fn while_the_phone_plays_the_list_from_here_isnt_shown() {
+        let mut bench = Bench::new();
+        let ctx = bench.ctx.clone();
+        bench.app.take_in(&ctx, News::Player(Event::Queue(vec![Track::default()])));
+        bench.app.take_in(&ctx, News::Route(Some(Device::default())));
+        assert!(bench.app.queue.is_empty());
+    }
+    /// Presses anything anywhere, in windows of any size, with news coming in between.
+    /// More of it: GHOSTLY_MONKEY=20000 cargo test monkey
+    #[test]
+    fn a_monkey_at_the_window_breaks_nothing() {
+        use rand::{Rng, SeedableRng, seq::IndexedRandom};
+        let steps: usize = std::env::var("GHOSTLY_MONKEY").ok().and_then(|v| v.parse().ok()).unwrap_or(400);
+        let seed: u64 = std::env::var("GHOSTLY_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+        println!("seed {seed}");
+        let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+        let mut bench = Bench::new();
+        let small = egui::Context::default();
+        theme::install(&small);
+        let songs = bench.app.pages["spotify:playlist:0"].tracks.clone();
+        let named = |kind: &str, n: usize| Card { uri: format!("spotify:{kind}:{n}"), name: format!("{kind} {n}"), subtitle: "me".into(), count: 3, ..Default::default() };
+        let keys = [Key::Space, Key::Escape, Key::F11, Key::Enter, Key::Delete, Key::Tab, Key::A, Key::F, Key::L, Key::M, Key::U, Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight, Key::Backspace];
+        let pages = ["home", "library", "liked", "settings", "search", "replay:here", "replay:short_term", "spotify:playlist:0", "spotify:playlist:2", "spotify:album:1", "spotify:artist:1"];
+        let mut size = vec2(1200.0, 770.0);
+        let mut pos;
+        for _ in 0..steps {
+            let mut events = vec![];
+            let modifiers = [egui::Modifiers::NONE, egui::Modifiers::NONE, egui::Modifiers::COMMAND, egui::Modifiers::SHIFT, egui::Modifiers::ALT].choose(&mut rng).copied().unwrap();
+            events.push(egui::Event::ModifiersChanged(modifiers));
+            match rng.random_range(0..12) {
+                0..=6 => {
+                    pos = pos2(rng.random_range(0.0..size.x), rng.random_range(0.0..size.y));
+                    events.push(egui::Event::PointerMoved(pos));
+                    let button = if rng.random_ratio(1, 5) { egui::PointerButton::Secondary } else { egui::PointerButton::Primary };
+                    events.push(egui::Event::PointerButton { pos, button, pressed: rng.random_bool(0.6), modifiers });
+                    if rng.random_bool(0.5) { events.push(egui::Event::PointerButton { pos, button, pressed: false, modifiers }); }
+                }
+                7 => events.push(egui::Event::MouseWheel { source: egui::MouseWheelSource::Wheel, unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, rng.random_range(-600.0..600.0)), modifiers, phase: egui::TouchPhase::Move }),
+                8 | 9 => {
+                    let key = *keys.choose(&mut rng).unwrap();
+                    for pressed in [true, false] { events.push(egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }); }
+                }
+                10 => events.push(egui::Event::Text("ab c".into())),
+                _ => events.push(egui::Event::PointerGone),
+            }
+            let ctx = bench.ctx.clone();
+            let count = rng.random_range(0..30);
+            let some = songs.iter().skip(rng.random_range(0..10)).take(count).cloned().collect::<Vec<_>>();
+            let news = match rng.random_range(0..40) {
+                0 => { size = vec2(rng.random_range(780.0..1900.0), rng.random_range(560.0..1100.0)); None }
+                1 | 2 => { bench.app.go(pages.choose(&mut rng).unwrap()); None }
+                3 | 4 => {
+                    let key = bench.app.page().to_owned();
+                    let key = if key == "search" { format!("search:{}", bench.app.query.trim()) } else { key };
+                    let shelves = if rng.random_bool(0.6) { vec![("Your Artists".into(), (0..7).map(|n| named("artist", n)).collect()), ("Recently Played".into(), (0..count).map(|n| named("album", n)).collect())] } else { vec![] };
+                    let error = rng.random_ratio(1, 9).then(|| "No".to_owned());
+                    let card = Card { uri: key.clone(), name: if matches!(kind(&key), "playlist" | "album" | "artist") { "A name".into() } else { String::new() }, count: some.len() as u32, version: "v".into(), ..Default::default() };
+                    Some(News::Page(key, Content { card, tracks: some, shelves, done: rng.random_bool(0.8), error, plays: 3 }))
+                }
+                5 => Some(News::Queue(some)),
+                6 => Some(News::Player(Event::Queue(some))),
+                7 | 8 => Some(News::Player(Event::State(Playback { track: some.first().cloned(), playing: rng.random(), active: true, position_ms: rng.random_range(0..2000), volume: rng.random_range(0..=100), ..Default::default() }))),
+                9 => Some(News::Route(rng.random_bool(0.5).then(|| Device { id: "p".into(), name: "Phone".into(), ..Default::default() }))),
+                10 => Some(News::Devices(vec![Device { name: "Phone".into(), ..Default::default() }])),
+                11 => Some(News::Player(Event::Status([Status::Ready, Status::NeedsKey, Status::Pairing("x".into()), Status::Failed("why".into()), Status::Downloading(0.4)].choose(&mut rng).cloned().unwrap()))),
+                12 => Some(News::Slept),
+                13 => bench.app.lyrics.as_ref().map(|(uri, _)| News::Lyrics(uri.clone(), Ok(Some(Lyrics { lines: (0..count as u64).map(|n| (n * 90, format!("line {n}"))).collect(), synced: true, instrumental: false })))),
+                14 => Some(News::DidntPlay),
+                15 if rng.random_ratio(1, 4) => Some(News::SignedOut),
+                16..=18 => Some(News::Account(Account { id: "me".into(), name: "me".into(), premium: true })),
+                19 => Some(News::Playlists((0..count % 5).map(|n| named("playlist", n)).collect())),
+                20 => { bench.app.settings.look = *Look::ALL.choose(&mut rng).unwrap(); bench.app.settings.visualizer = *Visualizer::ALL.choose(&mut rng).unwrap(); bench.app.pretend_levels(); None }
+                _ => None,
+            };
+            if let Some(news) = news { bench.app.take_in(&ctx, news); }
+            bench.time += rng.random_range(0.01..0.3);
+            let input = |size, events| egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), time: Some(bench.time), events, focused: true, ..Default::default() };
+            let app = &mut bench.app;
+            if app.mini && rng.random_bool(0.7) {
+                let mini = vec2(rng.random_range(140.0..700.0), rng.random_range(72.0..700.0));
+                small.clone().run_ui(input(mini, events.clone()), |ui| app.mini_frame(ui)).textures_delta.clear();
+            }
+            ctx.run_ui(input(size, events), |ui| app.frame(ui)).textures_delta.clear();
+            assert!(app.settings.sizes.main.iter().all(|v| v.is_finite()));
+            app.asked.take();
+        }
     }
 }

@@ -86,7 +86,11 @@ impl App {
         // Lent out while drawing, so the page's songs needn't be copied each frame.
         self.page_body(ui, key, &page);
         let mut page = page;
-        if let Some((_, uris)) = self.gone.take_if(|(k, _)| k == key) { page.tracks.retain(|t| !uris.contains(&t.uri)); }
+        if let Some((_, uris)) = self.gone.take_if(|(k, _)| k == key) {
+            let before = page.tracks.len();
+            page.tracks.retain(|t| !uris.contains(&t.uri));
+            page.card.count = page.card.count.saturating_sub((before - page.tracks.len()) as u32);
+        }
         self.pages.entry(key.to_owned()).or_insert(page);
     }
     fn page_body(&mut self, ui: &mut Ui, key: &str, page: &Content) {
@@ -168,7 +172,11 @@ impl App {
             line(ui, pos2(x, art.top() + 116.0), Align2::LEFT_CENTER, width, &facts.join("  ·  "), regular(14.0), veil(0.6));
         }
         let y = art.bottom() - 46.0;
-        if self.pill(ui, "play", Rect::from_min_size(pos2(x, y), vec2(116.0, 42.0)), Some(Icon::Play), "Play", true).clicked() { self.play_all(key, false); }
+        if self.pill(ui, "play", Rect::from_min_size(pos2(x, y), vec2(116.0, 42.0)), Some(Icon::Play), "Play", true).clicked() {
+            self.play_all(key, false);
+            // The page is lent out while it's drawn, so its first song is shown from here.
+            if !self.now.shuffle && let Some(track) = page.tracks.first() { self.show_now(track.clone()); }
+        }
         if self.pill(ui, "shuffle", Rect::from_min_size(pos2(x + 126.0, y), vec2(122.0, 42.0)), Some(Icon::Shuffle), "Shuffle", false).clicked() { self.play_all(key, true); }
         let mut used = 258.0;
         if let Some(saved) = self.saved(key) {
@@ -370,8 +378,7 @@ impl App {
     }
     fn remove(&mut self, key: &str, tracks: &[Track]) {
         let uris: Vec<String> = tracks.iter().map(|t| t.uri.clone()).collect();
-        if let Some(page) = self.pages.get_mut(key) { page.tracks.retain(|t| !uris.contains(&t.uri)); }
-        // The page being drawn is lent out, so it's told to come back fresh too.
+        // The page being drawn is lent out, so it's told to come back without them.
         self.gone = Some((key.to_owned(), uris.clone()));
         self.picked = Default::default();
         if key == "liked" { self.like_all(uris, false); } else { self.ask(Ask::RemoveFromPlaylist { playlist: key.to_owned(), uris }); }

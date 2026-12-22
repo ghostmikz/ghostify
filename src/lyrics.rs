@@ -45,7 +45,8 @@ pub fn parse(text: &str) -> Vec<(u64, String)> {
 fn time(tag: &str) -> Option<u64> {
     let (minutes, seconds) = tag.split_once(':')?;
     let seconds: f64 = seconds.replace(':', ".").parse().ok()?;
-    (seconds.is_finite() && seconds >= 0.0).then_some(minutes.trim().parse::<u64>().ok()? * 60_000 + (seconds * 1000.0).round() as u64)
+    let minutes = minutes.trim().parse::<u64>().ok()?.checked_mul(60_000)?;
+    (seconds.is_finite() && seconds >= 0.0).then_some(minutes.saturating_add((seconds * 1000.0).round() as u64))
 }
 fn read(value: &Value) -> Option<Lyrics> {
     if value["instrumental"] == true {
@@ -108,7 +109,7 @@ mod tests {
     }
     #[test]
     fn broken_lyrics_never_panic() {
-        for text in ["[", "[]", "[::]", "[aa:bb]x", "[00:-1]x", "[99999999999999999999:00]x", "[00:1e999]x", "[Chorus]\nla"] {
+        for text in ["[", "[]", "[::]", "[aa:bb]x", "[00:-1]x", "[99999999999999999999:00]x", "[999999999999999999:00]x", "[1:99999999999999999999999]x", "[00:1e999]x", "[Chorus]\nla"] {
             parse(text);
         }
     }

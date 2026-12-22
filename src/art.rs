@@ -40,6 +40,8 @@ impl Covers {
                 loop {
                     let Ok(url) = rx.lock().unwrap_or_else(|e| e.into_inner()).recv() else { return };
                     let result = fetch(&runtime, &http, &folder, &url).and_then(|bytes| decode(&bytes));
+                    // A saved file that's no picture would stay broken forever.
+                    if result.is_none() && let Some(file) = saved(&folder, &url) { let _ = std::fs::remove_file(file); }
                     if tx.send(Decoded { url, result }).is_err() { return }
                     ctx.request_repaint();
                 }
@@ -93,12 +95,17 @@ impl Covers {
     }
 }
 
+/// Where a cover is kept on disk.
+fn saved(folder: &std::path::Path, url: &str) -> Option<PathBuf> {
+    if url.starts_with("file://") { return None; }
+    let name = url.rsplit('/').next().filter(|n| !n.is_empty() && n.len() < 120 && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))?;
+    Some(folder.join(name))
+}
 fn fetch(runtime: &tokio::runtime::Runtime, http: &reqwest::Client, folder: &std::path::Path, url: &str) -> Option<Vec<u8>> {
     if let Some(path) = url.strip_prefix("file://") {
         return std::fs::read(path).ok();
     }
-    let name = url.rsplit('/').next().filter(|n| !n.is_empty() && n.len() < 120 && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
-    let file = name.map(|n| folder.join(n));
+    let file = saved(folder, url);
     if let Some(bytes) = file.as_ref().and_then(|f| std::fs::read(f).ok()).filter(|b| !b.is_empty()) {
         return Some(bytes);
     }
@@ -190,5 +197,20 @@ mod tests {
         assert!(soft.pixels().iter().all(|p| p.r() <= 100));
         assert!(tint.r() <= 111);
         assert!(decode(b"not a picture").is_none());
+    }
+    #[test]
+    fn a_broken_saved_cover_is_fetched_again() {
+        let folder = std::env::temp_dir().join(format!("ghostly-covers-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("broken"), b"half a picture").unwrap();
+        let mut covers = Covers::new(folder.clone(), egui::Context::default());
+        covers.get("http://nowhere/broken");
+        for _ in 0..100 {
+            std::thread::sleep(Duration::from_millis(20));
+            covers.update(&egui::Context::default());
+            if matches!(covers.slots["http://nowhere/broken"], Slot::Failed(_)) { break; }
+        }
+        assert!(!folder.join("broken").exists());
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

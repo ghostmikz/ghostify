@@ -323,6 +323,7 @@ impl Player {
                             Ok(()) => return Ok(End::Restart),
                             Err(error) => { self.tell(Event::Problem(format!("{error:#}"))); false }
                         },
+                        Cmd::Retry => false,
                         _ if !logged_in => { self.tell(Event::Problem("The player isn't connected to Spotify yet.".into())); false }
                         cmd => {
                             if let Cmd::Volume(v) = cmd { self.prefs.volume = v; }

@@ -1,13 +1,14 @@
 //! Media keys, the GNOME player in the notification list, and playerctl.
 use crate::{core::{Ask, News}, model::{Playback, Repeat}, soloist::Cmd};
 use mpris_server::{LoopStatus, Metadata, PlaybackStatus, Player, Time, TrackId};
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc::UnboundedSender, watch};
 
 pub fn start(now: watch::Receiver<Playback>, ask: UnboundedSender<Ask>, news: std::sync::mpsc::Sender<News>, wake: impl Fn() + Send + 'static) {
     let result = std::thread::Builder::new().name("media-keys".into()).spawn(move || {
         let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
         // Without a session bus there are no media keys; the music still plays.
-        if let Err(error) = tokio::task::LocalSet::new().block_on(&runtime, serve(now, ask, news, wake)) {
+        if let Err(error) = tokio::task::LocalSet::new().block_on(&runtime, serve("ghostly", now, ask, news, wake)) {
             log::warn!("No media keys: {error}");
         }
     });
@@ -25,8 +26,8 @@ pub fn raise() -> anyhow::Result<()> {
     })
 }
 
-async fn serve(mut now: watch::Receiver<Playback>, ask: UnboundedSender<Ask>, news: std::sync::mpsc::Sender<News>, wake: impl Fn() + 'static) -> mpris_server::zbus::Result<()> {
-    let player = Player::builder("ghostly")
+async fn serve(name: &str, mut now: watch::Receiver<Playback>, ask: UnboundedSender<Ask>, news: std::sync::mpsc::Sender<News>, wake: impl Fn() + 'static) -> mpris_server::zbus::Result<()> {
+    let player = Player::builder(name)
         .identity("Ghostly").desktop_entry("dev.ghostmikz.Ghostly")
         .can_play(true).can_pause(true).can_go_next(true).can_go_previous(true).can_seek(true).can_control(true).can_raise(true)
         .build().await?;
@@ -47,9 +48,11 @@ async fn serve(mut now: watch::Receiver<Playback>, ask: UnboundedSender<Ask>, ne
         let _ = a.send(Ask::Player(cmd));
     });
     let (a, state) = (to(&ask), now.clone());
-    player.connect_seek(move |_, by| {
-        let at = state.borrow().position_ms as i64 + by.as_millis();
-        let _ = a.send(Ask::Player(Cmd::Seek(at.max(0) as u64)));
+    player.connect_seek(move |p, by| {
+        let at = (p.position().as_millis() + by.as_millis()).max(0) as u64;
+        let end = state.borrow().track.as_ref().map_or(0, |t| t.duration_ms);
+        // Past the end means the next song.
+        let _ = a.send(Ask::Player(if end > 0 && at >= end { Cmd::Next } else { Cmd::Seek(at) }));
     });
     let a = to(&ask);
     player.connect_set_position(move |_, _, at| { let _ = a.send(Ask::Player(Cmd::Seek(at.as_millis().max(0) as u64))); });
@@ -68,6 +71,8 @@ async fn serve(mut now: watch::Receiver<Playback>, ask: UnboundedSender<Ask>, ne
     let mut shown = String::new();
     loop {
         let state = now.borrow_and_update().clone();
+        let since = Instant::now();
+        let expected = player.position().as_millis();
         player.set_position(Time::from_millis(state.position_ms as i64));
         let uri = state.track.as_ref().map(|t| t.uri.clone()).unwrap_or_default();
         if uri != shown {
@@ -83,7 +88,7 @@ async fn serve(mut now: watch::Receiver<Playback>, ask: UnboundedSender<Ask>, ne
             }
             player.set_metadata(data).await?;
             shown = uri;
-        } else {
+        } else if (state.position_ms as i64 - expected).abs() > 1_500 {
             player.seeked(Time::from_millis(state.position_ms as i64)).await?;
         }
         player.set_playback_status(match (&state.track, state.playing) {
@@ -94,8 +99,44 @@ async fn serve(mut now: watch::Receiver<Playback>, ask: UnboundedSender<Ask>, ne
         player.set_volume(state.volume as f64 / 100.0).await?;
         player.set_shuffle(state.shuffle).await?;
         player.set_loop_status(match state.repeat { Repeat::Off => LoopStatus::None, Repeat::Track => LoopStatus::Track, Repeat::Context => LoopStatus::Playlist }).await?;
-        if now.changed().await.is_err() {
-            return Ok(());
+        // Others ask where the song is at any time, so that moves on between reports.
+        let end = state.track.as_ref().map(|t| t.duration_ms).filter(|ms| *ms > 0).unwrap_or(u64::MAX);
+        loop {
+            let Ok(changed) = tokio::time::timeout(if state.playing { Duration::from_millis(500) } else { Duration::MAX }, now.changed()).await else {
+                player.set_position(Time::from_millis((state.position_ms + since.elapsed().as_millis() as u64).min(end) as i64));
+                continue;
+            };
+            if changed.is_err() { return Ok(()); }
+            break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mpris_server::zbus;
+    /// Run on a bus of its own: dbus-run-session -- cargo test media_keys -- --ignored
+    #[tokio::test]
+    #[ignore = "needs a session bus"]
+    async fn media_keys_know_where_the_song_is_between_reports() {
+        let (tell, now) = watch::channel(Playback::default());
+        let (ask, mut asks) = tokio::sync::mpsc::unbounded_channel();
+        let local = tokio::task::LocalSet::new();
+        local.spawn_local(async move { serve("ghostly.test", now, ask, std::sync::mpsc::channel().0, || {}).await.unwrap() });
+        local.run_until(async move {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            let track = crate::model::Track { uri: "spotify:track:a".into(), duration_ms: 200_000, ..Default::default() };
+            tell.send(Playback { track: Some(track), playing: true, position_ms: 10_000, ..Default::default() }).unwrap();
+            tokio::time::sleep(Duration::from_millis(2_300)).await;
+            let bus = zbus::Connection::session().await.unwrap();
+            let player = zbus::Proxy::new(&bus, "org.mpris.MediaPlayer2.ghostly.test", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player").await.unwrap();
+            let at: i64 = player.get_property("Position").await.unwrap();
+            assert!((11_700_000..12_600_000).contains(&at), "{at}");
+            player.call_method("Seek", &(5_000_000i64,)).await.unwrap();
+            player.call_method("Seek", &(500_000_000i64,)).await.unwrap();
+            assert!(matches!(asks.recv().await, Some(Ask::Player(Cmd::Seek(ms))) if (16_700..17_800).contains(&ms)));
+            assert!(matches!(asks.recv().await, Some(Ask::Player(Cmd::Next))));
+        }).await;
     }
 }

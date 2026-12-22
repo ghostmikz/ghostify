@@ -103,7 +103,8 @@ impl Spotify {
             access: String::new(),
             good_until: Instant::now(),
             retry_at: None,
-            backoff: Backoff::new(Duration::from_secs(3), Duration::from_secs(300)),
+            // Not much longer, or the app stays offline for minutes after the internet is back.
+            backoff: Backoff::new(Duration::from_secs(3), Duration::from_secs(30)),
         });
     }
     pub async fn sign_out(&self) {
@@ -261,6 +262,8 @@ pub fn valid_client_id(id: &str) -> bool {
 }
 /// Opens a link without waiting: some desktops keep xdg-open running.
 pub fn open(url: &str) {
+    // Tests press every button there is.
+    if cfg!(test) { return; }
     match std::process::Command::new("xdg-open").arg(url).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
         Ok(mut child) => {
             std::thread::spawn(move || child.wait());
