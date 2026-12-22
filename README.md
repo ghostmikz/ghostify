@@ -11,9 +11,12 @@ A Spotify player for Linux with the look of Ghostly for Android. Written from sc
 - Light and dark themes, following the desktop if you like, and windows that open at the size you left them
 - A queue you can rearrange, "Play next", and a sleep timer
 - Make, rename and delete playlists, sort them, and pick several songs at once
+- Drag songs onto a playlist in the sidebar, or up and down inside your own playlists
+- Save albums and follow artists
+- Keeps playing similar songs when the music runs out (can be turned off)
 - Plays on your phone or speakers too
 - Replay: your top songs, artists and albums
-- Keeps playing from the top bar when you close the window
+- Stays in the top bar when you close the window
 - Lossless sound, if your plan has it
 - If Soloist won't play, it can use Spotify's own app instead
 

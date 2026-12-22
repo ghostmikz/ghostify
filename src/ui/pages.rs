@@ -118,6 +118,9 @@ impl App {
             if !heading.is_empty() { section(ui, heading); }
             if list { self.columns(ui, key); }
             let words: Vec<String> = self.filter.to_lowercase().split_whitespace().map(str::to_owned).collect();
+            // Songs only have a place of their own while the whole list is shown as it is.
+            self.movable = list && words.is_empty() && self.sort.is_none() && page.done && !self.moving && page.tracks.len() == page.card.count as usize
+                && self.playlists.iter().any(|p| p.uri == key && self.mine(p));
             if list && (!words.is_empty() || self.sort.is_some()) {
                 let mut found: Vec<usize> = page.tracks.iter().enumerate().filter(|(_, t)| {
                     let all = format!("{} {} {}", t.name, t.artist_line(), t.album.name).to_lowercase();
@@ -168,6 +171,14 @@ impl App {
         if self.pill(ui, "play", Rect::from_min_size(pos2(x, y), vec2(116.0, 42.0)), Some(Icon::Play), "Play", true).clicked() { self.play_all(key, false); }
         if self.pill(ui, "shuffle", Rect::from_min_size(pos2(x + 126.0, y), vec2(122.0, 42.0)), Some(Icon::Shuffle), "Shuffle", false).clicked() { self.play_all(key, true); }
         let mut used = 258.0;
+        if let Some(saved) = self.saved(key) {
+            let artist = kind(key) == "artist";
+            let (text, wide) = match (artist, saved) { (true, true) => ("Following", 126.0), (true, false) => ("Follow", 108.0), (_, true) => ("Saved", 104.0), (_, false) => ("Save", 98.0) };
+            let icon = if saved { Icon::StarFilled } else { Icon::Star };
+            let about = match (artist, saved) { (true, true) => "Stop following", (true, false) => "Follow this artist", (_, true) => "Remove from your library", (_, false) => "Add to your library" };
+            if self.pill(ui, "save", Rect::from_min_size(pos2(x + used, y), vec2(wide, 42.0)), Some(icon), text, false).on_hover_text(about).clicked() { self.save_card(&page.card, !saved); }
+            used += wide + 10.0;
+        }
         if let Some(card) = self.playlists.iter().find(|c| c.uri == key).cloned() {
             let more = self.round_button(ui, "list-more", Icon::More, pos2(x + used + 21.0, y + 21.0), 21.0, veil(0.1), "More");
             egui::Popup::menu(&more).show(|ui| { ui.set_min_width(150.0); self.playlist_menu(ui, &card); });
@@ -268,6 +279,21 @@ impl App {
         let (align, x) = if artist { (Align2::CENTER_CENTER, rect.center().x) } else { (Align2::LEFT_CENTER, rect.left()) };
         line(ui, pos2(x, art.bottom() + 17.0), align, rect.width(), &card.name, semibold(14.0), fg());
         line(ui, pos2(x, art.bottom() + 36.0), align, rect.width(), &card.subtitle, regular(12.5), dim());
+        if response.secondary_clicked() { self.ask_saved(&card.uri); }
+        response.context_menu(|ui| {
+            ui.set_min_width(150.0);
+            if ui.button("Play").clicked() { self.play_all(&card.uri, false); ui.close(); }
+            if ui.button("Shuffle").clicked() { self.play_all(&card.uri, true); ui.close(); }
+            if let Some(saved) = self.saved(&card.uri) {
+                let text = match (artist, saved) { (true, true) => "Stop following", (true, false) => "Follow", (_, true) => "Remove from library", (_, false) => "Save to library" };
+                if ui.button(text).clicked() { self.save_card(card, !saved); ui.close(); }
+            }
+            if ui.button("Copy link").clicked() {
+                ui.ctx().copy_text(format!("https://open.spotify.com/{}/{}", kind(&card.uri), crate::model::id(&card.uri)));
+                self.toast("Copied");
+                ui.close();
+            }
+        });
         let _cover = on_cover(true);
         if response.contains_pointer() && self.round_button(ui, id.with("play"), Icon::Play, if artist { art.center() } else { art.right_bottom() - vec2(30.0, 30.0) }, 20.0, Color32::from_rgb(62, 62, 66), "Play").clicked() { self.play_all(&card.uri, false); }
         else if response.clicked() { self.go(&card.uri); }
@@ -325,6 +351,15 @@ impl App {
             let rect = Rect::from_min_size(pos2(r.left() + PAD - 8.0, r.top() + row as f32 * ROW), vec2(r.width() - PAD * 2.0 + 16.0, ROW));
             self.row(ui, key, tracks, order, row, rect);
         }
+        if self.movable && self.held.as_ref().is_some_and(|h| h.key == key) && let Some(hand) = self.hand(ui.ctx()) && clip.x_range().contains(hand.x) && hand.y < clip.bottom() {
+            scroll_near_edge(ui, clip, hand);
+            let slot = (((hand.y - r.top()) / ROW).round().max(0.0) as usize).min(order.len());
+            self.onto = Some(Onto::Place(slot));
+            let y = r.top() + slot as f32 * ROW;
+            let (left, right) = (r.left() + PAD - 4.0, r.right() - PAD + 4.0);
+            ui.painter().hline(left + 3.0..=right, y, Stroke::new(2.0, ACCENT));
+            ui.painter().circle_stroke(pos2(left, y), 3.0, Stroke::new(2.0, ACCENT));
+        }
     }
     fn play_row(&mut self, key: &str, tracks: &[Track], order: &[usize], row: usize) {
         if self.sort.is_some() || key.starts_with("replay:") { self.play_these(order[row..].iter().map(|i| tracks[*i].clone()).collect()); }
@@ -345,9 +380,14 @@ impl App {
         let at = order[row];
         let track = &tracks[at];
         let id = Id::unique(("row", key, at));
-        let response = ui.interact(rect, id, Sense::click());
+        let response = ui.interact(rect, id, Sense::click_and_drag());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}, {}", track.name, track.artist_line())));
-        let over = response.contains_pointer();
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            if !(self.picked.0 == key && self.picked.1.contains(&at)) { self.pick(key, order, row, false, false); }
+            let at: Vec<usize> = order.iter().copied().filter(|i| self.picked.1.contains(i)).collect();
+            self.held = Some(Held { key: key.to_owned(), tracks: at.iter().map(|i| tracks[*i].clone()).collect(), at, still: None });
+        }
+        let over = response.contains_pointer() && self.held.is_none();
         let picked = self.picked.0 == key && self.picked.1.contains(&at);
         if over || picked { ui.painter().rect_filled(rect, 11.0, veil(if picked { 0.15 } else { 0.07 })); }
         let current = self.now.track.as_ref().is_some_and(|t| t.uri == track.uri);
@@ -508,6 +548,8 @@ impl App {
         let r = setting(ui, "Sound quality", "Changing it restarts the player for a moment. Lossless needs a plan that includes it.");
         let at = qualities.iter().position(|q| *q == self.settings.quality).unwrap_or(0);
         if let Some(i) = self.choice(ui, "quality", control(r, 400.0), &["Auto", "Normal", "High", "Very high", "Lossless"], at) { self.settings.quality = qualities[i]; }
+        let r = setting(ui, "Keep playing", "When the music runs out, go on with similar songs.");
+        if self.toggle(ui, "keep-playing", pos2(r.right() - 19.0, r.center().y), self.settings.keep_playing, "Keep playing") { self.settings.keep_playing ^= true; }
         let r = setting(ui, "Same loudness for every song", "Quiet and loud songs play at about the same level.");
         if self.toggle(ui, "normalize", pos2(r.right() - 19.0, r.center().y), self.settings.normalize, "Same loudness for every song") { self.settings.normalize ^= true; }
         section(ui, "Player");

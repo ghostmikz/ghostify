@@ -17,7 +17,7 @@ const PORT: u16 = 8989;
 const API: &str = "https://api.spotify.com/v1";
 const TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
 const SCOPES: &str = "playlist-modify-private playlist-modify-public playlist-read-collaborative playlist-read-private \
-user-follow-read user-library-modify user-library-read user-modify-playback-state user-read-playback-state \
+user-follow-modify user-follow-read user-library-modify user-library-read user-modify-playback-state user-read-playback-state \
 user-read-private user-read-recently-played user-top-read";
 
 #[derive(Clone, Debug, PartialEq)]

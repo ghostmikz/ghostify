@@ -154,6 +154,8 @@ pub struct Settings {
     /// Spotify's own quality number, 2 (normal) to 5 (lossless). None leaves it to Spotify.
     pub quality: Option<u8>,
     pub normalize: bool,
+    /// Go on with similar songs when the music runs out.
+    pub keep_playing: bool,
     /// Moves lyrics against the music, for Bluetooth speakers that lag.
     pub lyrics_offset_ms: i64,
     pub player_key_saved: bool,
@@ -172,6 +174,7 @@ impl Default for Settings {
             visualizer_blur: 4,
             quality: None,
             normalize: true,
+            keep_playing: true,
             lyrics_offset_ms: 0,
             player_key_saved: false,
             look: Look::Cover,

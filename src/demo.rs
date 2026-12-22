@@ -40,7 +40,7 @@ struct Demo {
     done: Arc<AtomicUsize>,
     scenes: Vec<String>,
 }
-const SCENES: [&str; 22] = ["home", "playlist", "library", "search", "settings", "player", "lyrics", "queue", "lyricsqueue", "wave", "glow", "mini", "setup", "signin", "vinyl", "vinylwords", "poster", "posterwords", "select", "dialog", "failed", "replay"];
+const SCENES: [&str; 26] = ["home", "playlist", "library", "search", "settings", "player", "lyrics", "queue", "lyricsqueue", "wave", "glow", "mini", "setup", "signin", "vinyl", "vinylwords", "poster", "posterwords", "select", "dialog", "failed", "replay", "album", "artist", "drag", "dragto"];
 
 impl Demo {
     fn set(&mut self, ctx: &egui::Context) {
@@ -55,7 +55,9 @@ impl Demo {
         let name = name.trim_start_matches("light-");
         self.windows.app().demo(name, ctx, Lyrics { lines: lyrics::parse(words), synced: true, instrumental: false }, playlists.clone(), tracks.clone(), match name {
             "home" | "dialog" | "failed" => vec![("home".into(), page(Card::default(), tracks, vec![("Recently Played", cards.clone()), ("Your Artists", artists.clone())]))],
-            "playlist" | "select" | "queue" => vec![(playlists[0].uri.clone(), page(playlists[0].clone(), tracks, vec![]))],
+            "playlist" | "select" | "queue" | "drag" | "dragto" => vec![(playlists[0].uri.clone(), page(Card { count: tracks.len() as u32, ..playlists[0].clone() }, tracks, vec![]))],
+            "album" => vec![(cards[0].uri.clone(), page(cards[0].clone(), &tracks[..12], vec![]))],
+            "artist" => vec![(artists[0].uri.clone(), page(artists[0].clone(), tracks, vec![("Albums", cards.clone())]))],
             "replay" => vec![("replay:short_term".into(), page(Card::default(), tracks, vec![("Top Artists", artists), ("Top Albums", cards.clone())]))],
             "library" => vec![("library".into(), page(Card::default(), &[], vec![("Albums", cards.clone()), ("Artists", artists)]))],
             "search" => vec![("search:rain".into(), page(Card::default(), tracks, vec![("Artists", artists)]))],

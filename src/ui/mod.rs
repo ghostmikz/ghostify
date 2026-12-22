@@ -8,7 +8,7 @@ mod setup;
 pub mod theme;
 
 use crate::{art::{Cover, Covers}, core::{Account, Ask, Content, Handle, News, Sleep}, lyrics::Lyrics, model::*, soloist::{Cmd, Event, Status}, spectrum::Analyzer, store::{Dirs, Look, Settings, Sizes, Theme, Visualizer}};
-use eframe::egui::{self, Align2, Color32, CornerRadius, CursorIcon, Id, Key, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, CornerRadius, CursorIcon, Id, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2};
 use kit::*;
 use std::{collections::{BTreeSet, HashMap}, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant}};
 use theme::*;
@@ -110,6 +110,14 @@ pub struct App {
     /// Songs queued by hand, which play before the rest of the list.
     own: Vec<Track>,
     lifted: Option<usize>,
+    #[cfg(test)]
+    asked: std::cell::RefCell<Vec<Ask>>,
+    /// Songs being dragged, and what is under them this frame.
+    held: Option<Held>,
+    onto: Option<Onto>,
+    /// The list on show can be rearranged, and whether a move is still on its way to Spotify.
+    movable: bool,
+    moving: bool,
     devices: Option<Vec<Device>>,
     route: Option<Device>,
     sleep: Option<Sleep>,
@@ -178,7 +186,10 @@ impl App {
             now: Playback { track, volume: settings.volume, position_ms: last["position_ms"].as_u64().unwrap_or(0), context: last["context"].as_str().unwrap_or_default().into(), ..Default::default() },
             anchor: Instant::now(), seeking: None, volume_hold: None, queue: vec![], liked: HashMap::new(), lyrics: None, lyrics_touched: None,
             playlists: vec![], pages: HashMap::new(), trail: vec![], ahead: vec![], query: String::new(), typed: None, focus_search: false, filter: String::new(),
-            open: false, side: Side::Lyrics, queue_open: false, picked: Default::default(), pivot: 0, sort: None, gone: None, own: vec![], lifted: None, devices: None, route: None, sleep: None, dialog: None, turned: 0.0, speed: 0.0, arm: -0.35, spun: Instant::now(), needle: false, to_mini: false, mini_soon: false, mini_shown: 0.0, mini_leaving: None, mini_frame_at: Instant::now(), turned_page: (String::new(), Instant::now()), morph: None, mini_hover: false, mini_start: settings.sizes.sane().mini, resized: None, dressed: None, unmuted: None, mini: false, mini_up: mini_up.clone(), full: false,
+            open: false, side: Side::Lyrics, queue_open: false, picked: Default::default(), pivot: 0, sort: None, gone: None, own: vec![], lifted: None,
+            #[cfg(test)]
+            asked: Default::default(),
+            held: None, onto: None, movable: false, moving: false, devices: None, route: None, sleep: None, dialog: None, turned: 0.0, speed: 0.0, arm: -0.35, spun: Instant::now(), needle: false, to_mini: false, mini_soon: false, mini_shown: 0.0, mini_leaving: None, mini_frame_at: Instant::now(), turned_page: (String::new(), Instant::now()), morph: None, mini_hover: false, mini_start: settings.sizes.sane().mini, resized: None, dressed: None, unmuted: None, mini: false, mini_up: mini_up.clone(), full: false,
             backdrop: None, backdrop_before: None, backdrop_at: Instant::now(), toasts: vec![], last_frame: Instant::now(), demo_mode: false,
             settings,
         };
@@ -226,6 +237,8 @@ impl App {
         ctx.request_repaint_of(ViewportId::ROOT);
     }
     fn ask(&self, ask: Ask) {
+        #[cfg(test)]
+        self.asked.borrow_mut().push(ask.clone());
         if let Some(core) = &self.core { core.send(ask); }
     }
     fn cmd(&self, cmd: Cmd) {
@@ -268,6 +281,7 @@ impl App {
             self.pages.retain(|k, _| trail.contains(k) || k == "home" || k == "library" || *k == search);
         }
         if self.account.is_some() { self.ask(Ask::Load(key.to_owned())); }
+        self.ask_saved(key);
     }
     fn back(&mut self) {
         if self.open { self.open = false; }
@@ -412,6 +426,87 @@ impl App {
         self.toast(if on { "Added to Liked Songs" } else { "Removed from Liked Songs" });
     }
 
+    /// Whether an album, artist or somebody else's playlist is in the library. None for what can't be saved.
+    fn saved(&self, uri: &str) -> Option<bool> {
+        let known = self.liked.get(uri).copied();
+        match kind(uri) {
+            "album" | "artist" => Some(known.unwrap_or(false)),
+            "playlist" => {
+                let here = self.playlists.iter().find(|p| p.uri == uri);
+                if here.is_some_and(|p| self.mine(p)) { None } else { Some(known.unwrap_or(here.is_some())) }
+            }
+            _ => None,
+        }
+    }
+    fn ask_saved(&mut self, uri: &str) {
+        if matches!(kind(uri), "album" | "artist") && !self.liked.contains_key(uri) && self.account.is_some() { self.ask(Ask::CheckLiked(uri.to_owned())); }
+    }
+    fn save_card(&mut self, card: &Card, on: bool) {
+        self.liked.insert(card.uri.clone(), on);
+        self.ask(Ask::Like(vec![card.uri.clone()], on));
+        self.toast(match (kind(&card.uri), on) {
+            ("artist", true) => format!("Following {}", card.name),
+            ("artist", false) => format!("Not following {} any more", card.name),
+            (_, true) => "Added to your library".into(),
+            (_, false) => "Removed from your library".into(),
+        });
+    }
+
+    // ---- dragging songs ----
+    fn hand(&self, ctx: &egui::Context) -> Option<Pos2> {
+        self.held.as_ref()?.still.or_else(|| ctx.input(|i| i.pointer.latest_pos()))
+    }
+    /// Draws what's in the hand, and puts it down when the button is let go.
+    fn carry(&mut self, ctx: &egui::Context) {
+        let onto = self.onto.take();
+        self.movable = false;
+        let Some(hand) = self.hand(ctx) else { self.held = None; return };
+        let Some(held) = &self.held else { return };
+        let still = held.still.is_some();
+        if self.open || self.dialog.is_some() || self.account.is_none() { self.held = None; return; }
+        if !still && !ctx.input(|i| i.pointer.primary_down()) {
+            let held = self.held.take();
+            // Let go outside of the window, nothing happens.
+            if ctx.input(|i| i.pointer.primary_released()) && let (Some(held), Some(onto)) = (held, onto) { self.put_down(held, onto); }
+            return;
+        }
+        ctx.set_cursor_icon(if onto.is_some() { CursorIcon::Grabbing } else { CursorIcon::NoDrop });
+        let (name, art) = (if held.tracks.len() == 1 { held.tracks[0].name.clone() } else { format!("{} songs", held.tracks.len()) }, held.tracks[0].art.small.clone());
+        let about = match &onto {
+            Some(Onto::Place(_)) => "Move here".to_owned(),
+            Some(Onto::Playlist(card)) => format!("Add to {}", card.name),
+            Some(Onto::Liked) => "Add to Liked Songs".into(),
+            None => held.tracks[0].artist_line(),
+        };
+        egui::Area::new(Id::unique("held")).order(egui::Order::Tooltip).interactable(false).constrain(false).fixed_pos(hand + vec2(14.0, 12.0)).show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(vec2(230.0, 52.0), Sense::hover());
+            ui.painter().add(egui::Shadow { offset: [0, 6], blur: 20, spread: 0, color: Color32::from_black_alpha(90) }.as_shape(rect, 13));
+            ui.painter().rect_filled(rect, 13.0, card_high());
+            ui.painter().rect_stroke(rect, 13.0, Stroke::new(1.0, border()), StrokeKind::Inside);
+            self.cover(ui, Rect::from_min_size(rect.min + vec2(6.0, 6.0), Vec2::splat(40.0)), &art, 9.0);
+            line(ui, pos2(rect.left() + 57.0, rect.center().y - 9.0), Align2::LEFT_CENTER, 160.0, &name, medium(13.5), fg());
+            line(ui, pos2(rect.left() + 57.0, rect.center().y + 9.0), Align2::LEFT_CENTER, 160.0, &about, regular(12.0), if onto.is_some() { ACCENT } else { dim() });
+        });
+    }
+    fn put_down(&mut self, held: Held, onto: Onto) {
+        let uris: Vec<String> = held.tracks.iter().map(|t| t.uri.clone()).collect();
+        match onto {
+            Onto::Playlist(playlist) => self.ask(Ask::AddToPlaylist { playlist, uris }),
+            Onto::Liked => self.like_all(uris, true),
+            Onto::Place(to) => {
+                let moves = crate::core::moves(&held.at, to);
+                let Some(page) = self.pages.get_mut(&held.key).filter(|_| !moves.is_empty()) else { return };
+                crate::core::apply(&mut page.tracks, &moves);
+                let version = page.card.version.clone();
+                let first = to - held.at.iter().filter(|i| **i < to).count();
+                self.pivot = first;
+                self.picked = (held.key.clone(), (first..first + held.at.len()).collect());
+                self.moving = !self.demo_mode;
+                self.ask(Ask::MoveInPlaylist { playlist: held.key, version, moves });
+            }
+        }
+    }
+
     // ---- news ----
     fn hear(&mut self, ctx: &egui::Context) {
         let Some(core) = &self.core else { return };
@@ -440,9 +535,18 @@ impl App {
                     self.liked.clear();
                 }
                 News::SignInFailed(why) => { self.signing_in = false; self.problem = Some(why); }
-                News::Playlists(list) => self.playlists = list,
+                News::Playlists(list) => {
+                    self.liked.retain(|uri, _| kind(uri) != "playlist");
+                    self.playlists = list;
+                }
                 News::Page(key, content) => {
                     if key == "liked" { self.liked.extend(content.tracks.iter().map(|t| (t.uri.clone(), true))); }
+                    if key == "library" {
+                        for card in content.shelves.iter().flat_map(|(_, cards)| cards) { self.liked.entry(card.uri.clone()).or_insert(true); }
+                    }
+                    // The page was read again, so places count from what it says now.
+                    if kind(&key) == "playlist" { self.moving = false; }
+                    if self.held.as_ref().is_some_and(|h| h.key == key) { self.held = None; }
                     self.pages.insert(key, content);
                 }
                 News::More(key, tracks, done) => if let Some(page) = self.pages.get_mut(&key) {
@@ -523,7 +627,7 @@ impl App {
         let (ctrl, alt, pressed) = ctx.input(|i| (i.modifiers.command, i.modifiers.alt, [Key::F, Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown, Key::L, Key::M, Key::Q, Key::U].map(|k| i.key_pressed(k))));
         let [f, left, right, up, down, l, m, q, u] = pressed;
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            if self.dialog.is_some() { self.dialog = None; } else if self.full { self.set_full(ctx, false); } else if !self.picked.1.is_empty() && !self.open { self.picked.1.clear(); } else if self.open { self.open = false; }
+            if self.dialog.is_some() { self.dialog = None; } else if self.held.take().is_some() {} else if self.full { self.set_full(ctx, false); } else if !self.picked.1.is_empty() && !self.open { self.picked.1.clear(); } else if self.open { self.open = false; }
         }
         if ctx.input(|i| i.key_pressed(Key::F11)) { self.set_full(ctx, !self.full); }
         if ctrl && f { self.open = false; self.focus_search = true; }
@@ -700,6 +804,7 @@ impl App {
                 let rows = self.playlists.len() + 1;
                 let (all, _) = ui.allocate_exact_size(vec2(area.width(), rows as f32 * LIST), Sense::hover());
                 let clip = ui.clip_rect();
+                if let Some(hand) = self.hand(ui.ctx()) && clip.contains(hand) { scroll_near_edge(ui, clip, hand); }
                 let first = ((clip.top() - all.top()) / LIST).max(0.0) as usize;
                 let last = (((clip.bottom() - all.top()) / LIST).max(0.0) as usize + 1).min(rows);
                 for i in first..last {
@@ -708,7 +813,12 @@ impl App {
                     let response = ui.interact(rect, Id::unique(("list", i)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
                     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &card.name));
                     let here = page == card.uri;
-                    if here || response.hovered() { ui.painter().rect_filled(rect, 12.0, veil(if here { 0.13 } else { 0.06 })); }
+                    let taker = if i == 0 { Some(Onto::Liked) } else if self.mine(&card) { Some(Onto::Playlist(card.clone())) } else { None };
+                    if let (Some(held), Some(hand), Some(onto)) = (&self.held, self.hand(ui.ctx()), taker) && held.key != card.uri && rect.intersect(clip).contains(hand) {
+                        self.onto = Some(onto);
+                        ui.painter().rect_filled(rect, 12.0, ACCENT.gamma_multiply(0.22));
+                        ui.painter().rect_stroke(rect, 12.0, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
+                    } else if here || response.hovered() { ui.painter().rect_filled(rect, 12.0, veil(if here { 0.13 } else { 0.06 })); }
                     let art = Rect::from_min_size(rect.min + vec2(6.0, 5.0), Vec2::splat(40.0));
                     if i == 0 {
                         ui.painter().rect_filled(art, 9.0, ACCENT);
@@ -865,6 +975,7 @@ impl App {
                 });
             }
         }
+        self.carry(&ctx);
         self.show_dialog(&ctx);
         if round > 0 { ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("frame"))).rect_stroke(window, round, Stroke::new(1.0, veil(0.09)), StrokeKind::Inside); }
         self.toasts(ui, window);
@@ -932,6 +1043,30 @@ impl eframe::App for Windows {
         [0.0; 4]
     }
 }
+/// Songs picked up from a page: their places there, and the songs themselves.
+struct Held {
+    key: String,
+    at: Vec<usize>,
+    tracks: Vec<Track>,
+    /// Holds the hand in one spot, for screenshots.
+    still: Option<Pos2>,
+}
+enum Onto {
+    Playlist(Card),
+    Liked,
+    /// In front of this row.
+    Place(usize),
+}
+/// Lets a list slide along while something is held at its edge.
+fn scroll_near_edge(ui: &mut Ui, clip: Rect, hand: Pos2) {
+    const EDGE: f32 = 56.0;
+    let push = ((clip.top() + EDGE - hand.y) / EDGE).clamp(0.0, 1.0) - ((hand.y - clip.bottom() + EDGE) / EDGE).clamp(0.0, 1.0);
+    if push != 0.0 {
+        let dt = ui.input(|i| i.stable_dt).min(0.05);
+        ui.scroll_with_delta_animation(vec2(0.0, push * 900.0 * dt), egui::style::ScrollAnimation::none());
+        ui.ctx().request_repaint();
+    }
+}
 /// Waits in the tray after the window closed. True means: open it again.
 pub fn rest(app: &Arc<Mutex<App>>) -> bool {
     let lock = || app.lock().unwrap_or_else(|e| e.into_inner());
@@ -978,6 +1113,7 @@ impl App {
         self.queue_open = false;
         self.dialog = None;
         self.morph = None;
+        self.held = None;
         self.arm = 0.12;
         self.signed_out = false;
         self.setup_hidden = false;
@@ -999,6 +1135,12 @@ impl App {
                 self.side = if scene.ends_with("words") { Side::Lyrics } else { Side::None };
             }
             "select" => { self.go("spotify:playlist:0"); self.picked = ("spotify:playlist:0".into(), [1, 2, 4].into()); self.sort = Some((Sort::Title, true)); }
+            "drag" | "dragto" => {
+                self.go("spotify:playlist:0");
+                self.picked = ("spotify:playlist:0".into(), [1, 2, 4].into());
+                let still = Some(if scene == "drag" { pos2(620.0, 560.0) } else { pos2(120.0, 460.0) });
+                self.held = Some(Held { key: "spotify:playlist:0".into(), at: vec![1, 2, 4], tracks: [1, 2, 4].map(|i| tracks[i].clone()).to_vec(), still });
+            }
             "dialog" => { self.go("home"); self.dialog = Some((Dialog::New(vec![]), "Winter nights".into())); }
             "failed" => { self.go("home"); self.status = Status::Failed("The player keeps stopping.".into()); }
             "barhover" => self.mini_hover = true,
@@ -1034,5 +1176,111 @@ impl App {
             "signin" => { self.signed_out = true; self.account = None; }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A window without a screen, moved through by hand.
+    struct Bench { ctx: egui::Context, app: App, time: f64, root: std::path::PathBuf }
+    impl Bench {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!("ghostly-ui-{:016x}", rand::random::<u64>()));
+            let ctx = egui::Context::default();
+            let dirs = Dirs { config: root.join("config"), state: root.join("state"), cache: root.join("cache") };
+            let mut app = App::new(&ctx, dirs, Settings::default(), false).unwrap();
+            app.account = Some(Account { id: "me".into(), name: "me".into(), premium: true });
+            app.status = Status::Ready;
+            let list = |n: usize, by: &str| Card { uri: format!("spotify:playlist:{n}"), name: format!("List {n}"), subtitle: by.into(), version: "v1".into(), count: 40, ..Default::default() };
+            app.playlists = vec![list(0, "me"), list(1, "me"), list(2, "somebody")];
+            let tracks = (0..40).map(|n| Track { uri: format!("spotify:track:{n}"), name: format!("Song {n}"), duration_ms: 1000, ..Default::default() }).collect();
+            app.go("spotify:playlist:0");
+            app.pages.insert("spotify:playlist:0".into(), Content { card: list(0, "me"), tracks, done: true, ..Default::default() });
+            let mut bench = Self { ctx, app, time: 0.0, root };
+            bench.settle();
+            bench
+        }
+        fn step(&mut self, events: Vec<egui::Event>) {
+            self.time += 0.05;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 770.0))), time: Some(self.time), events, focused: true, ..Default::default() };
+            let app = &mut self.app;
+            self.ctx.clone().run_ui(input, |ui| app.frame(ui)).textures_delta.clear();
+        }
+        /// Waits for a new page to slide in, which goes by the real clock.
+        fn settle(&mut self) {
+            self.step(vec![]);
+            std::thread::sleep(Duration::from_millis(500));
+            for _ in 0..2 { self.step(vec![]); }
+        }
+        fn button(&mut self, pos: Pos2, pressed: bool) {
+            self.step(vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }]);
+        }
+        fn drag(&mut self, from: Pos2, to: Pos2) {
+            self.step(vec![egui::Event::PointerMoved(from)]);
+            self.button(from, true);
+            for part in 1..=6 { self.step(vec![egui::Event::PointerMoved(from.lerp(to, part as f32 / 6.0))]); }
+            self.button(to, false);
+            self.step(vec![]);
+        }
+        fn asked(&self) -> Vec<Ask> { self.app.asked.take().into_iter().filter(|a| !matches!(a, Ask::Settings(_))).collect() }
+        fn songs(&self) -> Vec<&str> { self.app.pages["spotify:playlist:0"].tracks.iter().take(6).map(|t| t.name.trim_start_matches("Song ")).collect() }
+    }
+    impl Drop for Bench {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.root); }
+    }
+    /// The middle of a song's row, and of a list in the sidebar.
+    fn row(n: usize) -> Pos2 { pos2(560.0, 346.0 + 52.0 * n as f32) }
+    fn list(n: usize) -> Pos2 { pos2(120.0, 278.0 + 50.0 * n as f32) }
+
+    #[test]
+    fn songs_can_be_dragged_within_a_list_and_onto_others() {
+        let mut bench = Bench::new();
+        bench.asked();
+        // Song 0 to between 2 and 3.
+        bench.drag(row(0), row(3) - vec2(0.0, 20.0));
+        assert_eq!(bench.songs(), ["1", "2", "0", "3", "4", "5"]);
+        assert!(matches!(&bench.asked()[..], [Ask::MoveInPlaylist { version, moves, .. }] if version == "v1" && moves[..] == [(0, 1, 3)]));
+        // Until Spotify has answered, places can't be trusted, so nothing moves.
+        bench.drag(row(0), row(3));
+        assert!(bench.asked().is_empty());
+        assert_eq!(bench.songs(), ["1", "2", "0", "3", "4", "5"]);
+        bench.app.moving = false;
+        // Onto another list of one's own, Liked Songs, somebody else's list, and the list it's from.
+        bench.drag(row(1), list(2));
+        assert!(matches!(&bench.asked()[..], [Ask::AddToPlaylist { playlist, uris }] if playlist.uri == "spotify:playlist:1" && uris[..] == ["spotify:track:2"]));
+        bench.drag(row(1), list(0));
+        assert!(matches!(&bench.asked()[..], [Ask::Like(uris, true)] if uris[..] == ["spotify:track:2"]));
+        bench.drag(row(1), list(3));
+        bench.drag(row(1), list(1));
+        assert!(bench.asked().is_empty() && bench.app.held.is_none());
+        // Sorted by name there are no places to move to.
+        bench.app.sort = Some((Sort::Title, true));
+        bench.drag(row(0), row(3));
+        assert!(bench.asked().is_empty());
+        // And a double click still plays.
+        bench.app.sort = None;
+        for _ in 0..2 { bench.button(row(2), true); bench.button(row(2), false); }
+        assert!(bench.asked().iter().any(|a| matches!(a, Ask::Play { .. })));
+    }
+    #[test]
+    fn an_album_can_be_saved_and_let_go_again() {
+        let mut bench = Bench::new();
+        bench.app.go("spotify:album:a");
+        let card = Card { uri: "spotify:album:a".into(), name: "A".into(), count: 1, ..Default::default() };
+        let track = Track { uri: "spotify:track:1".into(), ..Default::default() };
+        bench.app.pages.insert(card.uri.clone(), Content { card, tracks: vec![track], done: true, ..Default::default() });
+        assert!(bench.asked().iter().any(|a| matches!(a, Ask::CheckLiked(uri) if uri == "spotify:album:a")));
+        bench.settle();
+        for on in [true, false] {
+            bench.step(vec![egui::Event::PointerMoved(pos2(785.0, 240.0))]);
+            bench.button(pos2(785.0, 240.0), true);
+            bench.button(pos2(785.0, 240.0), false);
+            let asked = bench.asked();
+            assert!(matches!(&asked[..], [Ask::Like(uris, now)] if uris[..] == ["spotify:album:a"] && *now == on), "{on} {asked:?}");
+            assert_eq!(bench.app.saved("spotify:album:a"), Some(on));
+        }
+        assert_eq!((bench.app.saved("spotify:playlist:0"), bench.app.saved("spotify:playlist:2"), bench.app.saved("spotify:playlist:9")), (None, Some(true), Some(false)));
     }
 }
