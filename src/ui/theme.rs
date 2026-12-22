@@ -1,20 +1,53 @@
 //! Ghostly's colours, type and icons.
 use eframe::egui::{self, Color32, FontFamily, FontId, TextureHandle, TextureOptions};
-use std::{collections::HashMap, sync::Arc};
+use std::{cell::Cell, collections::HashMap, sync::{Arc, atomic::{AtomicBool, Ordering}}};
 
-pub const BLACK: Color32 = Color32::BLACK;
-pub const SURFACE: Color32 = Color32::from_rgb(13, 13, 15);
-pub const CARD: Color32 = Color32::from_rgb(28, 28, 30);
-pub const CARD_HIGH: Color32 = Color32::from_rgb(44, 44, 46);
-pub const TEXT: Color32 = Color32::WHITE;
-pub const SECOND: Color32 = Color32::from_rgb(142, 142, 147);
-pub const BORDER: Color32 = Color32::from_rgb(42, 42, 45);
-pub const SELECTED: Color32 = Color32::from_rgb(90, 90, 94);
-pub const FAINT: Color32 = Color32::from_rgb(90, 90, 94);
+/// Set by the window from the settings and the desktop.
+pub static LIGHT: AtomicBool = AtomicBool::new(false);
+thread_local! { static COVER: Cell<bool> = const { Cell::new(false) }; }
+
+/// While this lives, colours suit a cover's own backdrop: white on dark, in
+/// either theme. `on_cover(false)` goes back to the theme, for menus.
+#[must_use]
+pub fn on_cover(yes: bool) -> OnCover { OnCover(COVER.replace(yes)) }
+pub struct OnCover(bool);
+impl Drop for OnCover {
+    fn drop(&mut self) { COVER.set(self.0); }
+}
+pub fn light() -> bool { LIGHT.load(Ordering::Relaxed) && !COVER.get() }
+
+macro_rules! colours {
+    ($($name:ident: $dark:expr, $light:expr;)*) => {
+        $(pub fn $name() -> Color32 {
+            const DARK: Color32 = { let [r, g, b]: [u8; 3] = $dark; Color32::from_rgb(r, g, b) };
+            const LIGHT: Color32 = { let [r, g, b]: [u8; 3] = $light; Color32::from_rgb(r, g, b) };
+            if light() { LIGHT } else { DARK }
+        })*
+    };
+}
+colours! {
+    bg: [0, 0, 0], [255, 255, 255];
+    surface: [13, 13, 15], [247, 247, 249];
+    row_fill: [20, 20, 22], [245, 245, 247];
+    card_fill: [28, 28, 30], [238, 238, 241];
+    card_high: [44, 44, 46], [226, 226, 231];
+    fg: [255, 255, 255], [24, 24, 27];
+    mild: [186, 186, 186], [72, 72, 78];
+    dim: [142, 142, 147], [108, 108, 114];
+    border: [42, 42, 45], [218, 218, 223];
+    selected: [90, 90, 94], [255, 255, 255];
+    track: [57, 57, 61], [205, 205, 211];
+    faint: [90, 90, 94], [172, 172, 178];
+}
 pub const ACCENT: Color32 = Color32::from_rgb(250, 45, 72);
 
 pub fn white(alpha: f32) -> Color32 {
     Color32::from_white_alpha((alpha.clamp(0.0, 1.0) * 255.0) as u8)
+}
+/// A thin layer over the background, or quieter text.
+pub fn veil(alpha: f32) -> Color32 {
+    // Black on white shows sooner than white on black, so thin layers are thinner.
+    if light() { Color32::from_black_alpha((alpha.clamp(0.0, 1.0) * if alpha < 0.3 { 150.0 } else { 235.0 }) as u8) } else { white(alpha) }
 }
 pub fn regular(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
@@ -43,7 +76,12 @@ pub fn install(ctx: &egui::Context) {
     fonts.families.insert(FontFamily::Proportional, vec!["regular".into()]);
     fonts.families.insert(FontFamily::Monospace, vec!["regular".into()]);
     ctx.set_fonts(fonts);
-    ctx.set_theme(egui::Theme::Dark);
+    style(ctx);
+}
+/// What egui draws itself: menus, hints and text fields.
+pub fn style(ctx: &egui::Context) {
+    let _plain = on_cover(false);
+    ctx.set_theme(if light() { egui::Theme::Light } else { egui::Theme::Dark });
     ctx.all_styles_mut(|style| {
         style.interaction.selectable_labels = false;
         style.spacing.item_spacing = egui::Vec2::ZERO;
@@ -53,23 +91,24 @@ pub fn install(ctx: &egui::Context) {
         style.text_styles.insert(egui::TextStyle::Body, regular(14.0));
         style.text_styles.insert(egui::TextStyle::Button, regular(13.5));
         let v = &mut style.visuals;
-        v.override_text_color = Some(TEXT);
-        v.panel_fill = BLACK;
-        v.window_fill = CARD;
-        v.window_stroke = egui::Stroke::new(1.0, BORDER);
+        v.override_text_color = Some(fg());
+        v.panel_fill = bg();
+        v.window_fill = if light() { Color32::WHITE } else { card_fill() };
+        v.window_stroke = egui::Stroke::new(1.0, border());
         v.menu_corner_radius = 10.into();
-        v.extreme_bg_color = CARD;
-        v.selection.bg_fill = Color32::from_rgb(70, 70, 76);
-        v.popup_shadow = egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(140) };
+        v.extreme_bg_color = card_fill();
+        v.selection.bg_fill = if light() { card_high() } else { Color32::from_rgb(70, 70, 76) };
+        v.selection.stroke.color = fg();
+        v.popup_shadow = egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(if light() { 50 } else { 140 }) };
         for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
             w.corner_radius = 6.into();
             w.bg_stroke = egui::Stroke::NONE;
             w.expansion = 0.0;
         }
         v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
-        v.widgets.hovered.weak_bg_fill = CARD_HIGH;
-        v.widgets.open.weak_bg_fill = CARD_HIGH;
-        v.widgets.active.weak_bg_fill = SELECTED;
+        v.widgets.hovered.weak_bg_fill = card_high();
+        v.widgets.open.weak_bg_fill = card_high();
+        v.widgets.active.weak_bg_fill = border();
     });
 }
 

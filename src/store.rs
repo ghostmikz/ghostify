@@ -102,6 +102,47 @@ impl Look {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Theme {
+    /// As the desktop is set.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+impl Theme {
+    pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+        }
+    }
+}
+
+/// How big the windows were left.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sizes {
+    pub main: [f32; 2],
+    pub maximized: bool,
+    pub mini: [f32; 2],
+}
+impl Default for Sizes {
+    fn default() -> Self { Self { main: [1240.0, 800.0], maximized: false, mini: [340.0, 452.0] } }
+}
+impl Sizes {
+    pub const LEAST: [f32; 2] = [780.0, 560.0];
+    pub const LEAST_MINI: [f32; 2] = [140.0, 72.0];
+    /// What was saved, unless it makes no sense.
+    pub fn sane(self) -> Self {
+        let fit = |size: [f32; 2], least: [f32; 2], normal: [f32; 2]| if size.iter().all(|v| v.is_finite() && *v < 10_000.0) { [size[0].max(least[0]), size[1].max(least[1])] } else { normal };
+        let normal = Self::default();
+        Self { main: fit(self.main, Self::LEAST, normal.main), mini: fit(self.mini, Self::LEAST_MINI, normal.mini), ..self }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -119,6 +160,8 @@ pub struct Settings {
     pub look: Look,
     /// Closing the window leaves the music and a tray icon.
     pub tray: bool,
+    pub theme: Theme,
+    pub sizes: Sizes,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -133,6 +176,8 @@ impl Default for Settings {
             player_key_saved: false,
             look: Look::Cover,
             tray: true,
+            theme: Theme::System,
+            sizes: Sizes::default(),
         }
     }
 }
@@ -159,6 +204,12 @@ pub async fn delete_token() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn odd_window_sizes_are_put_right() {
+        let sizes = Sizes { main: [10.0, 900.0], maximized: true, mini: [f32::MAX, 3.0] }.sane();
+        assert_eq!(sizes, Sizes { main: [780.0, 900.0], maximized: true, mini: [340.0, 452.0] });
+        assert_eq!(Sizes::default().sane(), Sizes::default());
+    }
     #[test]
     fn settings_survive_a_round_trip_and_damage_is_set_aside() {
         let dir = std::env::temp_dir().join(format!("ghostly-store-{}", std::process::id()));

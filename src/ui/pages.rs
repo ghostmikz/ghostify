@@ -12,7 +12,7 @@ impl App {
         if let Some(cover) = self.pages.get(&key).map(|p| p.card.art.large.clone()).and_then(|u| self.covers.get(&u)) {
             let mut mesh = egui::Mesh::default();
             let top = Rect::from_min_size(area.min, vec2(area.width(), 380.0));
-            let (a, b) = (mix(BLACK, cover.tint, 0.72), BLACK);
+            let (a, b) = (mix(bg(), cover.tint, if light() { 0.4 } else { 0.72 }), bg());
             mesh.colored_vertex(top.left_top(), a); mesh.colored_vertex(top.right_top(), a);
             mesh.colored_vertex(top.left_bottom(), b); mesh.colored_vertex(top.right_bottom(), b);
             mesh.add_triangle(0, 1, 2); mesh.add_triangle(1, 2, 3);
@@ -31,7 +31,7 @@ impl App {
                 ui.set_width(body.width());
                 match key.as_str() {
                     "settings" => self.settings_page(ui),
-                    "search" => { let r = space(ui, 220.0); line(ui, r.center(), Align2::CENTER_CENTER, r.width(), "Find songs, artists, albums and playlists.", regular(15.0), SECOND); }
+                    "search" => { let r = space(ui, 220.0); line(ui, r.center(), Align2::CENTER_CENTER, r.width(), "Find songs, artists, albums and playlists.", regular(15.0), dim()); }
                     k if k.starts_with("replay:") => self.replay_page(ui, &key),
                     _ => self.content(ui, &key),
                 }
@@ -45,24 +45,24 @@ impl App {
     fn top_bar(&mut self, ui: &mut Ui, area: Rect) {
         let y = area.top() + 26.0;
         let x = area.left() + PAD;
-        let ink = |on: bool| if on { TEXT } else { Color32::from_gray(70) };
+        let ink = |on: bool| if on { fg() } else { faint() };
         if self.icon_button(ui, "back", Icon::Back, pos2(x + 6.0, y), 16.0, ink(self.trail.len() > 1), "Back").clicked() { self.back(); }
         if self.icon_button(ui, "forward", Icon::Right, pos2(x + 38.0, y), 16.0, ink(!self.ahead.is_empty()), "Forward").clicked() { self.forward(); }
         let rect = Rect::from_center_size(pos2(0.0, y), vec2((area.width() - PAD - 210.0).clamp(120.0, 420.0), 36.0));
         let rect = rect.translate(vec2(x + 66.0 - rect.left(), 0.0));
-        ui.painter().rect_filled(rect, 18.0, white(0.11));
-        self.icons.paint(ui.painter(), Icon::Search, pos2(rect.left() + 20.0, y), 16.0, SECOND);
+        ui.painter().rect_filled(rect, 18.0, veil(0.11));
+        self.icons.paint(ui.painter(), Icon::Search, pos2(rect.left() + 20.0, y), 16.0, dim());
         let mut query = std::mem::take(&mut self.query);
-        let edit = egui::TextEdit::singleline(&mut query).id(Id::unique("search")).hint_text(egui::RichText::new("Search").color(SECOND))
+        let edit = egui::TextEdit::singleline(&mut query).id(Id::unique("search")).hint_text(egui::RichText::new("Search").color(dim()))
             .font(regular(13.5)).frame(egui::Frame::NONE).align(egui::Align2::LEFT_CENTER);
         let response = ui.place(Rect::from_min_max(rect.min + vec2(38.0, 0.0), rect.max - vec2(34.0, 0.0)), edit);
         self.query = query;
         if std::mem::take(&mut self.focus_search) { response.request_focus(); }
-        if response.has_focus() { ui.painter().rect_stroke(rect, 18.0, Stroke::new(1.0, white(0.25)), StrokeKind::Inside); }
+        if response.has_focus() { ui.painter().rect_stroke(rect, 18.0, Stroke::new(1.0, veil(0.25)), StrokeKind::Inside); }
         if response.changed() { self.typed = Some(Instant::now()); }
         let entered = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         if (response.changed() || entered) && !self.query.trim().is_empty() && self.page() != "search" { self.go("search"); }
-        if !self.query.is_empty() && self.icon_button(ui, "clear", Icon::Close, pos2(rect.right() - 17.0, y), 12.0, SECOND, "Clear").clicked() {
+        if !self.query.is_empty() && self.icon_button(ui, "clear", Icon::Close, pos2(rect.right() - 17.0, y), 12.0, dim(), "Clear").clicked() {
             self.query.clear();
             self.focus_search = true;
         }
@@ -80,7 +80,7 @@ impl App {
     fn content(&mut self, ui: &mut Ui, key: &str) {
         let Some(page) = self.pages.remove(key) else {
             let r = space(ui, 260.0);
-            line(ui, r.center(), Align2::CENTER_CENTER, r.width(), "Loading", medium(15.0), SECOND);
+            line(ui, r.center(), Align2::CENTER_CENTER, r.width(), "Loading", medium(15.0), dim());
             return;
         };
         // Lent out while drawing, so the page's songs needn't be copied each frame.
@@ -96,8 +96,8 @@ impl App {
         if let Some(error) = &page.error {
             let r = space(ui, 150.0);
             let known = self.playlists.iter().find(|c| c.uri == key).map(|c| c.name.clone());
-            if let Some(name) = &known { line(ui, r.center_top() + vec2(0.0, 44.0), Align2::CENTER_CENTER, r.width() - 80.0, name, bold(22.0), TEXT); }
-            line(ui, r.center() + vec2(0.0, 14.0), Align2::CENTER_CENTER, r.width() - 80.0, error, medium(14.5), SECOND);
+            if let Some(name) = &known { line(ui, r.center_top() + vec2(0.0, 44.0), Align2::CENTER_CENTER, r.width() - 80.0, name, bold(22.0), fg()); }
+            line(ui, r.center() + vec2(0.0, 14.0), Align2::CENTER_CENTER, r.width() - 80.0, error, medium(14.5), dim());
             let r = space(ui, 44.0);
             if known.is_some() {
                 if self.pill(ui, "play-anyway", Rect::from_center_size(r.center() - vec2(58.0, 0.0), vec2(108.0, 34.0)), Some(Icon::Play), "Play", true).clicked() { self.play_all(key, false); }
@@ -126,12 +126,12 @@ impl App {
                 if let Some((by, up)) = self.sort { sort_rows(&mut found, &page.tracks, by, up); }
                 self.rows(ui, key, &page.tracks, &found);
             } else { self.rows(ui, key, &page.tracks, &(0..page.tracks.len().min(most)).collect::<Vec<_>>()); }
-            if !page.done { let r = space(ui, 50.0); line(ui, r.center(), Align2::CENTER_CENTER, 300.0, "Loading more", regular(13.0), SECOND); }
+            if !page.done { let r = space(ui, 50.0); line(ui, r.center(), Align2::CENTER_CENTER, 300.0, "Loading more", regular(13.0), dim()); }
         }
         if key != "home" { for (name, cards) in &page.shelves { self.shelf(ui, name, cards, key == "library"); } }
         if page.done && page.tracks.is_empty() && page.shelves.is_empty() {
             let r = space(ui, 160.0);
-            line(ui, r.center(), Align2::CENTER_CENTER, r.width(), "Nothing here yet.", medium(15.0), SECOND);
+            line(ui, r.center(), Align2::CENTER_CENTER, r.width(), "Nothing here yet.", medium(15.0), dim());
         }
     }
 
@@ -141,7 +141,7 @@ impl App {
         let radius = if kind(key) == "artist" { 104.0 } else { 16.0 };
         if key == "liked" {
             ui.painter().rect_filled(art, radius, ACCENT);
-            self.icons.paint(ui.painter(), Icon::StarFilled, art.center(), 76.0, TEXT);
+            self.icons.paint(ui.painter(), Icon::StarFilled, art.center(), 76.0, Color32::WHITE);
         } else {
             ui.painter().add(egui::Shadow { offset: [0, 10], blur: 34, spread: 0, color: Color32::from_black_alpha(120) }.as_shape(art, radius as u8));
             self.cover(ui, art, &page.card.art.large, radius);
@@ -157,29 +157,29 @@ impl App {
             if page.done && length > 0 { facts.push(if length >= 60 { format!("{} h {} min", length / 60, length % 60) } else { format!("{length} min") }); }
         }
         let size = if page.card.name.chars().count() > 24 { 28.0 } else { 40.0 };
-        line(ui, pos2(x, art.top() + 50.0), Align2::LEFT_CENTER, width, &page.card.name, heavy(size), TEXT);
+        line(ui, pos2(x, art.top() + 50.0), Align2::LEFT_CENTER, width, &page.card.name, heavy(size), fg());
         if kind(key) != "artist" {
             if kind(key) == "album" && let Some(artist) = page.tracks.first().and_then(|t| t.artists.first()) {
-                if link(ui, Id::unique("album-artist"), pos2(x, art.top() + 80.0), width, &page.card.subtitle, medium(16.0), white(0.75)).clicked() { self.go(&artist.uri.clone()); }
-            } else { line(ui, pos2(x, art.top() + 90.0), Align2::LEFT_CENTER, width, &page.card.subtitle, medium(16.0), white(0.75)); }
-            line(ui, pos2(x, art.top() + 116.0), Align2::LEFT_CENTER, width, &facts.join("  ·  "), regular(14.0), white(0.6));
+                if link(ui, Id::unique("album-artist"), pos2(x, art.top() + 80.0), width, &page.card.subtitle, medium(16.0), veil(0.75)).clicked() { self.go(&artist.uri.clone()); }
+            } else { line(ui, pos2(x, art.top() + 90.0), Align2::LEFT_CENTER, width, &page.card.subtitle, medium(16.0), veil(0.75)); }
+            line(ui, pos2(x, art.top() + 116.0), Align2::LEFT_CENTER, width, &facts.join("  ·  "), regular(14.0), veil(0.6));
         }
         let y = art.bottom() - 46.0;
         if self.pill(ui, "play", Rect::from_min_size(pos2(x, y), vec2(116.0, 42.0)), Some(Icon::Play), "Play", true).clicked() { self.play_all(key, false); }
         if self.pill(ui, "shuffle", Rect::from_min_size(pos2(x + 126.0, y), vec2(122.0, 42.0)), Some(Icon::Shuffle), "Shuffle", false).clicked() { self.play_all(key, true); }
         let mut used = 258.0;
         if let Some(card) = self.playlists.iter().find(|c| c.uri == key).cloned() {
-            let more = self.round_button(ui, "list-more", Icon::More, pos2(x + used + 21.0, y + 21.0), 21.0, white(0.1), "More");
+            let more = self.round_button(ui, "list-more", Icon::More, pos2(x + used + 21.0, y + 21.0), 21.0, veil(0.1), "More");
             egui::Popup::menu(&more).show(|ui| { ui.set_min_width(150.0); self.playlist_menu(ui, &card); });
             used += 52.0;
         }
         if kind(key) != "artist" && page.tracks.len() > 12 && width > used + 130.0 {
             let rect = Rect::from_min_size(pos2(x + used, y), vec2((width - used).min(220.0), 42.0));
             let mut filter = std::mem::take(&mut self.filter);
-            ui.painter().rect_filled(rect, 21.0, white(0.1));
-            self.icons.paint(ui.painter(), Icon::Search, pos2(rect.left() + 20.0, rect.center().y), 14.0, SECOND);
+            ui.painter().rect_filled(rect, 21.0, veil(0.1));
+            self.icons.paint(ui.painter(), Icon::Search, pos2(rect.left() + 20.0, rect.center().y), 14.0, dim());
             ui.place(Rect::from_min_max(rect.min + vec2(38.0, 0.0), rect.max - vec2(12.0, 0.0)), egui::TextEdit::singleline(&mut filter).id(Id::unique(("filter", key)))
-                .hint_text(egui::RichText::new("Find in list").color(SECOND)).font(regular(13.0)).frame(egui::Frame::NONE).align(egui::Align2::LEFT_CENTER));
+                .hint_text(egui::RichText::new("Find in list").color(dim())).font(regular(13.0)).frame(egui::Frame::NONE).align(egui::Align2::LEFT_CENTER));
             self.filter = filter;
         }
     }
@@ -206,18 +206,19 @@ impl App {
             let response = ui.interact(rect, Id::unique(("pick", i)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, big));
             let over = response.contains_pointer();
-            ui.painter().rect_filled(rect, 20.0, CARD);
+            let _cover = on_cover(true);
+            ui.painter().rect_filled(rect, 20.0, card_fill());
             if let Some(cover) = self.covers.get(&art) {
                 let ratio = width / height;
                 let (u, v) = if ratio < 1.0 { (ratio / 2.0, 0.5) } else { (0.5, 0.5 / ratio) };
-                ui.painter().add(egui::epaint::RectShape::filled(rect, 20.0, TEXT).with_texture(cover.texture.id(), Rect::from_min_max(pos2(0.5 - u, 0.5 - v), pos2(0.5 + u, 0.5 + v))));
+                ui.painter().add(egui::epaint::RectShape::filled(rect, 20.0, fg()).with_texture(cover.texture.id(), Rect::from_min_max(pos2(0.5 - u, 0.5 - v), pos2(0.5 + u, 0.5 + v))));
             }
-            textured(ui, rect, 20.0, shade, TEXT);
-            ui.painter().rect_stroke(rect, 20.0, Stroke::new(1.0, white(if over { 0.28 } else { 0.08 })), StrokeKind::Inside);
+            textured(ui, rect, 20.0, shade, fg());
+            ui.painter().rect_stroke(rect, 20.0, Stroke::new(1.0, veil(if over { 0.28 } else { 0.08 })), StrokeKind::Inside);
             let (x, left) = (rect.left() + 18.0, width - 36.0 - if over { 46.0 } else { 0.0 });
-            line(ui, pos2(x, rect.bottom() - 66.0), Align2::LEFT_CENTER, left, small, medium(13.0), white(0.85));
-            line(ui, pos2(x, rect.bottom() - 44.0), Align2::LEFT_CENTER, left, big, bold(20.0), TEXT);
-            line(ui, pos2(x, rect.bottom() - 22.0), Align2::LEFT_CENTER, left, about, regular(12.5), white(0.75));
+            line(ui, pos2(x, rect.bottom() - 66.0), Align2::LEFT_CENTER, left, small, medium(13.0), veil(0.85));
+            line(ui, pos2(x, rect.bottom() - 44.0), Align2::LEFT_CENTER, left, big, bold(20.0), fg());
+            line(ui, pos2(x, rect.bottom() - 22.0), Align2::LEFT_CENTER, left, about, regular(12.5), veil(0.75));
             let shuffle = uri == "liked";
             if over && self.round_button(ui, ("pick-play", i), if shuffle { Icon::Shuffle } else { Icon::Play }, rect.max - vec2(36.0, 38.0), 21.0, Color32::from_rgb(62, 62, 66), "Play").clicked() { self.play_all(&uri, shuffle); }
             else if response.clicked() { self.go(&uri); }
@@ -235,8 +236,8 @@ impl App {
         let mut at = ui.data(|d| d.get_temp::<usize>(id)).unwrap_or(0).min(pages.saturating_sub(1));
         if !all && pages > 1 {
             let y = head.bottom() - 22.0;
-            if at > 0 && self.icon_button(ui, id.with("l"), Icon::Back, pos2(head.right() - PAD - 44.0, y), 17.0, SECOND, "Back").clicked() { at -= 1; }
-            if at + 1 < pages && self.icon_button(ui, id.with("r"), Icon::Right, pos2(head.right() - PAD - 10.0, y), 17.0, SECOND, "More").clicked() { at += 1; }
+            if at > 0 && self.icon_button(ui, id.with("l"), Icon::Back, pos2(head.right() - PAD - 44.0, y), 17.0, dim(), "Back").clicked() { at -= 1; }
+            if at + 1 < pages && self.icon_button(ui, id.with("r"), Icon::Right, pos2(head.right() - PAD - 10.0, y), 17.0, dim(), "More").clicked() { at += 1; }
             ui.data_mut(|d| d.insert_temp(id, at));
         }
         let rows = if all { pages } else { 1 };
@@ -265,8 +266,9 @@ impl App {
         let hover = ui.ctx().animate_bool_with_time(id.with("h"), response.contains_pointer(), 0.14);
         if hover > 0.0 { ui.painter().rect_filled(art, radius, Color32::from_black_alpha((90.0 * hover) as u8)); }
         let (align, x) = if artist { (Align2::CENTER_CENTER, rect.center().x) } else { (Align2::LEFT_CENTER, rect.left()) };
-        line(ui, pos2(x, art.bottom() + 17.0), align, rect.width(), &card.name, semibold(14.0), TEXT);
-        line(ui, pos2(x, art.bottom() + 36.0), align, rect.width(), &card.subtitle, regular(12.5), SECOND);
+        line(ui, pos2(x, art.bottom() + 17.0), align, rect.width(), &card.name, semibold(14.0), fg());
+        line(ui, pos2(x, art.bottom() + 36.0), align, rect.width(), &card.subtitle, regular(12.5), dim());
+        let _cover = on_cover(true);
         if response.contains_pointer() && self.round_button(ui, id.with("play"), Icon::Play, if artist { art.center() } else { art.right_bottom() - vec2(30.0, 30.0) }, 20.0, Color32::from_rgb(62, 62, 66), "Play").clicked() { self.play_all(&card.uri, false); }
         else if response.clicked() { self.go(&card.uri); }
     }
@@ -284,22 +286,22 @@ impl App {
         let album = kind(key) == "album";
         let (names, second, time) = Self::places(left, right, album);
         let y = r.center().y - 2.0;
-        line(ui, pos2(left + 20.0, y), Align2::CENTER_CENTER, 30.0, "#", medium(12.5), SECOND);
+        line(ui, pos2(left + 20.0, y), Align2::CENTER_CENTER, 30.0, "#", medium(12.5), dim());
         let title = if album { names } else { names - 54.0 };
         self.column(ui, title, y, false, "Title", Sort::Title);
         self.column(ui, title + 62.0, y, false, "Artist", Sort::Artist);
         if second < time - 51.0 { self.column(ui, second, y, false, "Album", Sort::Album); }
         self.column(ui, time, y, true, "Time", Sort::Time);
-        ui.painter().hline(left..=right, r.bottom() - 3.0, Stroke::new(1.0, white(0.1)));
+        ui.painter().hline(left..=right, r.bottom() - 3.0, Stroke::new(1.0, veil(0.1)));
     }
     /// A column's name. Clicking sorts by it, then backwards, then not at all.
     fn column(&mut self, ui: &mut Ui, x: f32, y: f32, end: bool, name: &str, by: Sort) {
         let now = self.sort.filter(|(s, _)| *s == by).map(|(_, up)| up);
         let text = match now { Some(true) => format!("{name} ↑"), Some(false) => format!("{name} ↓"), None => name.to_owned() };
         let font = if now.is_some() { semibold(12.5) } else { medium(12.5) };
-        let width = ui.painter().layout_no_wrap(text.clone(), font.clone(), SECOND).size().x;
+        let width = ui.painter().layout_no_wrap(text.clone(), font.clone(), dim()).size().x;
         let at = pos2(if end { x - width } else { x }, y - 8.0);
-        if link(ui, Id::unique(("column", name)), at, width + 4.0, &text, font, if now.is_some() { TEXT } else { SECOND }).on_hover_text("Sort").clicked() {
+        if link(ui, Id::unique(("column", name)), at, width + 4.0, &text, font, if now.is_some() { fg() } else { dim() }).on_hover_text("Sort").clicked() {
             self.sort = match now { None => Some((by, true)), Some(true) => Some((by, false)), Some(false) => None };
             self.picked = Default::default();
         }
@@ -347,7 +349,7 @@ impl App {
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}, {}", track.name, track.artist_line())));
         let over = response.contains_pointer();
         let picked = self.picked.0 == key && self.picked.1.contains(&at);
-        if over || picked { ui.painter().rect_filled(rect, 11.0, white(if picked { 0.15 } else { 0.07 })); }
+        if over || picked { ui.painter().rect_filled(rect, 11.0, veil(if picked { 0.15 } else { 0.07 })); }
         let current = self.now.track.as_ref().is_some_and(|t| t.uri == track.uri);
         let y = rect.center().y;
         let album = kind(key) == "album";
@@ -356,27 +358,27 @@ impl App {
         let number = pos2(rect.left() + 20.0, y);
         if over {
             let icon = if current && self.now.playing { Icon::Pause } else { Icon::Play };
-            if self.icon_button(ui, id.with("play"), icon, number, 16.0, TEXT, "Play").clicked() {
+            if self.icon_button(ui, id.with("play"), icon, number, 16.0, fg(), "Play").clicked() {
                 if current { self.play_pause(); } else { started = true; }
             }
         } else if current { self.icons.paint(ui.painter(), Icon::Wave, number, 16.0, ACCENT); }
-        else { line(ui, number, Align2::CENTER_CENTER, 34.0, &(if key.starts_with("replay:") { row } else { at } + 1).to_string(), medium(13.0), SECOND); }
+        else { line(ui, number, Align2::CENTER_CENTER, 34.0, &(if key.starts_with("replay:") { row } else { at } + 1).to_string(), medium(13.0), dim()); }
         if !album { self.cover(ui, Rect::from_center_size(pos2(names - 33.0, y), Vec2::splat(42.0)), &track.art.small, 9.0); }
         let end = second - 16.0;
-        line(ui, pos2(names, y - 9.5), Align2::LEFT_CENTER, end - names, &track.name, medium(14.5), if current { ACCENT } else { TEXT });
+        line(ui, pos2(names, y - 9.5), Align2::LEFT_CENTER, end - names, &track.name, medium(14.5), if current { ACCENT } else { fg() });
         let mut x = names;
         for (i, artist) in track.artists.iter().take(4).enumerate() {
             if end - x < 24.0 { break; }
-            if i > 0 { x = line(ui, pos2(x, y + 1.0), Align2::LEFT_TOP, end - x, ", ", regular(12.5), SECOND).right(); }
-            let shown = link(ui, id.with(("artist", i)), pos2(x, y + 1.0), (end - x).max(8.0), &artist.name, regular(12.5), SECOND);
+            if i > 0 { x = line(ui, pos2(x, y + 1.0), Align2::LEFT_TOP, end - x, ", ", regular(12.5), dim()).right(); }
+            let shown = link(ui, id.with(("artist", i)), pos2(x, y + 1.0), (end - x).max(8.0), &artist.name, regular(12.5), dim());
             x = shown.rect.right();
             if shown.clicked() { self.go(&artist.uri); }
         }
-        if second < time - 51.0 && link(ui, id.with("album"), pos2(second, y - 8.0), time - 66.0 - second, &track.album.name, regular(13.5), SECOND).clicked() { self.go(&track.album.uri); }
-        line(ui, pos2(time, y), Align2::RIGHT_CENTER, 60.0, &clock(track.duration_ms), regular(12.5), SECOND);
-        if self.liked.get(&track.uri) == Some(&true) && key != "liked" { self.icons.paint(ui.painter(), Icon::StarFilled, pos2(time - 50.0, y), 12.0, SECOND); }
+        if second < time - 51.0 && link(ui, id.with("album"), pos2(second, y - 8.0), time - 66.0 - second, &track.album.name, regular(13.5), dim()).clicked() { self.go(&track.album.uri); }
+        line(ui, pos2(time, y), Align2::RIGHT_CENTER, 60.0, &clock(track.duration_ms), regular(12.5), dim());
+        if self.liked.get(&track.uri) == Some(&true) && key != "liked" { self.icons.paint(ui.painter(), Icon::StarFilled, pos2(time - 50.0, y), 12.0, dim()); }
         if over || egui::Popup::is_id_open(ui.ctx(), id.with("menu")) {
-            let more = self.icon_button(ui, id.with("more"), Icon::More, pos2(rect.right() - 18.0, y), 16.0, SECOND, "More");
+            let more = self.icon_button(ui, id.with("more"), Icon::More, pos2(rect.right() - 18.0, y), 16.0, dim(), "More");
             if more.clicked() && !picked { self.pick(key, order, row, false, false); }
             let some = self.chosen(key, tracks, order, at);
             egui::Popup::menu(&more).id(id.with("menu")).show(|ui| self.track_menu(ui, key, &some));
@@ -412,11 +414,12 @@ impl App {
     }
     /// `key` is the page the songs are on, or empty.
     pub fn track_menu(&mut self, ui: &mut Ui, key: &str, tracks: &[Track]) {
+        let _menu = on_cover(false);
         ui.set_min_width(200.0);
         let Some(track) = tracks.first() else { return };
         let uris = || tracks.iter().map(|t| t.uri.clone()).collect::<Vec<_>>();
         if tracks.len() > 1 {
-            ui.label(egui::RichText::new(format!("{} songs", tracks.len())).font(semibold(12.5)).color(SECOND));
+            ui.label(egui::RichText::new(format!("{} songs", tracks.len())).font(semibold(12.5)).color(dim()));
             ui.add_space(3.0);
         }
         if ui.button("Play next").clicked() { self.enqueue(tracks.to_vec(), true); ui.close(); }
@@ -455,7 +458,7 @@ impl App {
     fn replay_page(&mut self, ui: &mut Ui, key: &str) {
         const SPANS: [(&str, &str); 4] = [("4 weeks", "replay:short_term"), ("6 months", "replay:medium_term"), ("1 year", "replay:long_term"), ("In Ghostly", "replay:here")];
         let r = space(ui, 62.0);
-        line(ui, pos2(r.left() + PAD, r.center().y - 4.0), Align2::LEFT_CENTER, 300.0, "Replay", heavy(34.0), TEXT);
+        line(ui, pos2(r.left() + PAD, r.center().y - 4.0), Align2::LEFT_CENTER, 300.0, "Replay", heavy(34.0), fg());
         let at = SPANS.iter().position(|(_, k)| *k == key).unwrap_or(0);
         let strip = Rect::from_min_size(pos2(r.right() - PAD - 380.0, r.center().y - 21.0), vec2(380.0, 38.0));
         if let Some(i) = self.choice(ui, "span", strip, &SPANS.map(|s| s.0), at) {
@@ -465,7 +468,7 @@ impl App {
         }
         let Some(page) = self.pages.remove(key) else {
             let r = space(ui, 260.0);
-            line(ui, r.center(), Align2::CENTER_CENTER, r.width(), "Loading", medium(15.0), SECOND);
+            line(ui, r.center(), Align2::CENTER_CENTER, r.width(), "Loading", medium(15.0), dim());
             return;
         };
         if page.error.is_some() { self.page_body(ui, key, &page); }
@@ -473,24 +476,26 @@ impl App {
             // Number one, large, in its own colour.
             let r = space(ui, 232.0);
             let card = Rect::from_min_max(r.min + vec2(PAD, 6.0), r.max - vec2(PAD, 12.0));
-            let tint = self.covers.get(&first.art.large).map_or(CARD, |c| c.tint);
-            ui.painter().rect_filled(card, 22.0, mix(BLACK, tint, 0.85));
+            let tint = self.covers.get(&first.art.large).map_or(card_fill(), |c| c.tint);
+            let cover = on_cover(true);
+            ui.painter().rect_filled(card, 22.0, mix(Color32::BLACK, tint, 0.85));
             let art = Rect::from_min_size(card.min + vec2(20.0, 20.0), Vec2::splat(card.height() - 40.0));
             ui.painter().add(egui::Shadow { offset: [0, 10], blur: 30, spread: 0, color: Color32::from_black_alpha(110) }.as_shape(art, 14));
             self.cover(ui, art, &first.art.large, 14.0);
             let (x, width) = (art.right() + 28.0, card.right() - art.right() - 56.0);
-            line(ui, pos2(x, card.top() + 48.0), Align2::LEFT_CENTER, width, "Your number one song", semibold(14.0), white(0.75));
-            line(ui, pos2(x, card.top() + 82.0), Align2::LEFT_CENTER, width, &first.name, heavy(34.0), TEXT);
-            line(ui, pos2(x, card.top() + 114.0), Align2::LEFT_CENTER, width, &first.artist_line(), medium(16.0), white(0.75));
+            line(ui, pos2(x, card.top() + 48.0), Align2::LEFT_CENTER, width, "Your number one song", semibold(14.0), veil(0.75));
+            line(ui, pos2(x, card.top() + 82.0), Align2::LEFT_CENTER, width, &first.name, heavy(34.0), fg());
+            line(ui, pos2(x, card.top() + 114.0), Align2::LEFT_CENTER, width, &first.artist_line(), medium(16.0), veil(0.75));
             if self.pill(ui, "replay-play", Rect::from_min_size(pos2(x, card.bottom() - 62.0), vec2(140.0, 42.0)), Some(Icon::Play), "Play all", true).clicked() { self.play_these(page.tracks.clone()); }
-            if page.plays > 0 { line(ui, pos2(x + 160.0, card.bottom() - 41.0), Align2::LEFT_CENTER, width - 160.0, &format!("{} plays counted on this computer", page.plays), regular(13.5), white(0.7)); }
+            if page.plays > 0 { line(ui, pos2(x + 160.0, card.bottom() - 41.0), Align2::LEFT_CENTER, width - 160.0, &format!("{} plays counted on this computer", page.plays), regular(13.5), veil(0.7)); }
+            drop(cover);
             for (name, cards) in &page.shelves { self.shelf(ui, name, cards, false); }
             section(ui, "Top Songs");
             self.rows(ui, key, &page.tracks, &(0..page.tracks.len()).collect::<Vec<_>>());
         } else {
             let r = space(ui, 200.0);
             let text = if key == "replay:here" { "Play some music here and it gets counted." } else { "Spotify hasn't counted enough plays yet." };
-            line(ui, r.center(), Align2::CENTER_CENTER, r.width(), text, medium(15.0), SECOND);
+            line(ui, r.center(), Align2::CENTER_CENTER, r.width(), text, medium(15.0), dim());
         }
         self.pages.entry(key.to_owned()).or_insert(page);
     }
@@ -510,7 +515,7 @@ impl App {
         let at = Visualizer::ALL.iter().position(|v| *v == self.settings.visualizer).unwrap_or(0);
         if let Some(i) = self.choice(ui, "visualizer", control(r, 280.0), &Visualizer::ALL.map(Visualizer::name), at) { self.settings.visualizer = Visualizer::ALL[i]; }
         if self.settings.visualizer != Visualizer::Off {
-            let r = setting(ui, "Visualizer blur", "Makes the bars and the wave softer.");
+            let r = setting(ui, "Visualizer blur", "Makes it softer.");
             self.blur_slider(ui, control(r, 280.0));
         }
         let r = setting(ui, "Look", "How the big player shows the cover.");
@@ -518,11 +523,14 @@ impl App {
         if let Some(i) = self.choice(ui, "look", control(r, 280.0), &Look::ALL.map(Look::name), at) { self.settings.look = Look::ALL[i]; }
         let r = setting(ui, "Lyrics timing", "If the words come too early on a Bluetooth speaker, move them later.");
         let y = r.center().y;
-        if self.round_button(ui, "earlier", Icon::Min, pos2(r.right() - 118.0, y), 13.0, CARD_HIGH, "Earlier").clicked() { self.settings.lyrics_offset_ms -= 100; }
-        line(ui, pos2(r.right() - 66.0, y), Align2::CENTER_CENTER, 80.0, &format!("{:+.1} s", self.settings.lyrics_offset_ms as f32 / 1000.0), medium(14.0), TEXT);
-        if self.round_button(ui, "later", Icon::Plus, pos2(r.right() - 14.0, y), 13.0, CARD_HIGH, "Later").clicked() { self.settings.lyrics_offset_ms += 100; }
+        if self.round_button(ui, "earlier", Icon::Min, pos2(r.right() - 118.0, y), 13.0, card_high(), "Earlier").clicked() { self.settings.lyrics_offset_ms -= 100; }
+        line(ui, pos2(r.right() - 66.0, y), Align2::CENTER_CENTER, 80.0, &format!("{:+.1} s", self.settings.lyrics_offset_ms as f32 / 1000.0), medium(14.0), fg());
+        if self.round_button(ui, "later", Icon::Plus, pos2(r.right() - 14.0, y), 13.0, card_high(), "Later").clicked() { self.settings.lyrics_offset_ms += 100; }
         self.settings.lyrics_offset_ms = self.settings.lyrics_offset_ms.clamp(-5000, 5000);
         section(ui, "Window");
+        let r = setting(ui, "Theme", "System follows your desktop. Players keep the cover's colours either way.");
+        let at = Theme::ALL.iter().position(|v| *v == self.settings.theme).unwrap_or(0);
+        if let Some(i) = self.choice(ui, "theme", control(r, 280.0), &Theme::ALL.map(Theme::name), at) { self.settings.theme = Theme::ALL[i]; }
         let r = setting(ui, "Keep playing when closed", "Closing the window leaves the music on, with an icon in the top bar. Ctrl+Q quits.");
         if self.toggle(ui, "tray", pos2(r.right() - 19.0, r.center().y), self.settings.tray, "Keep playing when closed") { self.settings.tray ^= true; }
         section(ui, "Connections");
@@ -544,7 +552,7 @@ impl App {
         let r = setting(ui, "Spotify account", &who);
         if self.pill(ui, "out", control(r, 110.0), None, "Sign out", false).clicked() { self.ask(Ask::SignOut); }
         let r = space(ui, 70.0);
-        line(ui, r.center(), Align2::CENTER_CENTER, r.width(), concat!("ghostly ", env!("CARGO_PKG_VERSION")), regular(12.5), FAINT);
+        line(ui, r.center(), Align2::CENTER_CENTER, r.width(), concat!("ghostly ", env!("CARGO_PKG_VERSION")), regular(12.5), faint());
         if self.settings != before { self.save(); }
     }
 }
@@ -567,27 +575,27 @@ pub fn space(ui: &mut Ui, height: f32) -> Rect {
 }
 fn title(ui: &mut Ui, text: &str) {
     let r = space(ui, 56.0);
-    line(ui, pos2(r.left() + PAD, r.center().y - 2.0), Align2::LEFT_CENTER, r.width(), text, heavy(34.0), TEXT);
+    line(ui, pos2(r.left() + PAD, r.center().y - 2.0), Align2::LEFT_CENTER, r.width(), text, heavy(34.0), fg());
 }
 fn section(ui: &mut Ui, text: &str) -> Rect {
     let r = space(ui, 56.0);
-    line(ui, pos2(r.left() + PAD, r.bottom() - 22.0), Align2::LEFT_CENTER, r.width() - PAD * 2.0 - 80.0, text, bold(21.0), TEXT);
+    line(ui, pos2(r.left() + PAD, r.bottom() - 22.0), Align2::LEFT_CENTER, r.width() - PAD * 2.0 - 80.0, text, bold(21.0), fg());
     r
 }
 /// A row of the settings page; returns the space its control may use.
 fn setting(ui: &mut Ui, name: &str, about: &str) -> Rect {
     let r = space(ui, 72.0);
     let card = Rect::from_min_max(r.min + vec2(PAD, 0.0), r.max - vec2(PAD, 6.0));
-    ui.painter().rect_filled(card, 16.0, Color32::from_rgb(20, 20, 22));
+    ui.painter().rect_filled(card, 16.0, row_fill());
     let width = card.width() - 40.0;
-    line(ui, pos2(card.left() + 20.0, card.center().y - if about_rows(ui, about, width) > 1 { 17.0 } else { 9.0 }), Align2::LEFT_CENTER, width * 0.5, name, medium(13.5), TEXT);
-    let galley = ui.painter().layout(about.to_owned(), regular(12.0), SECOND, (width * 0.44).max(200.0));
+    line(ui, pos2(card.left() + 20.0, card.center().y - if about_rows(ui, about, width) > 1 { 17.0 } else { 9.0 }), Align2::LEFT_CENTER, width * 0.5, name, medium(13.5), fg());
+    let galley = ui.painter().layout(about.to_owned(), regular(12.0), dim(), (width * 0.44).max(200.0));
     let y = if galley.rows.len() > 1 { card.center().y - 6.0 } else { card.center().y + 3.0 };
-    ui.painter().galley(pos2(card.left() + 20.0, y), galley, SECOND);
+    ui.painter().galley(pos2(card.left() + 20.0, y), galley, dim());
     card.shrink2(vec2(20.0, 0.0))
 }
 fn about_rows(ui: &Ui, about: &str, width: f32) -> usize {
-    ui.painter().layout(about.to_owned(), regular(12.0), SECOND, (width * 0.44).max(200.0)).rows.len()
+    ui.painter().layout(about.to_owned(), regular(12.0), dim(), (width * 0.44).max(200.0)).rows.len()
 }
 fn control(r: Rect, width: f32) -> Rect {
     let width = width.min(r.width() * 0.54);

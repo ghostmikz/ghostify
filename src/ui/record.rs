@@ -57,11 +57,11 @@ impl App {
         let arm = self.kept(ui.ctx(), "arm", || theme::draw(include_bytes!("../../assets/images/arm.svg"), 1680, 390).unwrap_or_default());
         let body = Rect::from_center_size(center, Vec2::splat(radius * 2.0));
         ui.painter().add(egui::Shadow { offset: [0, (radius * 0.06) as i8], blur: (radius * 0.22) as u8, spread: 0, color: Color32::from_black_alpha(150) }.as_shape(body, (radius as u32).min(255) as u8));
-        ui.painter().add(round_picture(center, radius, disc, 0.0, 0.5, TEXT));
+        ui.painter().add(round_picture(center, radius, disc, 0.0, 0.5, fg()));
         let label = radius * LABEL;
         match self.covers.get(&track.art.large) {
-            Some(cover) => { ui.painter().add(round_picture(center, label, cover.texture.id(), self.turned, 0.5, TEXT)); }
-            None => { ui.painter().circle_filled(center, label, CARD); }
+            Some(cover) => { ui.painter().add(round_picture(center, label, cover.texture.id(), self.turned, 0.5, fg())); }
+            None => { ui.painter().circle_filled(center, label, card_fill()); }
         }
         ui.painter().circle_stroke(center, label - 0.8, Stroke::new(1.6, Color32::from_black_alpha(71)));
         ui.painter().circle_stroke(center, label * 0.94, Stroke::new(1.0, white(0.14)));
@@ -86,7 +86,7 @@ impl App {
         // The arm, drawn on a scale of 1000 to the unit the phone uses.
         let unit = radius / 0.703 / 1000.0;
         let angle = place.angle(self.arm);
-        ui.painter().add(turned(pivot, 0.0, vec2(200.0, 300.0) * unit, vec2(90.0, 100.0) * unit, mount, TEXT));
+        ui.painter().add(turned(pivot, 0.0, vec2(200.0, 300.0) * unit, vec2(90.0, 100.0) * unit, mount, fg()));
         let (size, hold) = (vec2(1120.0, 260.0) * unit, vec2(160.0, 130.0) * unit);
         let drop = radius * (0.02 + 0.026 * raised);
         for i in 0..3 {
@@ -94,7 +94,7 @@ impl App {
             ui.painter().add(turned(pivot + vec2(drop + spread, drop * 1.45 + spread), angle, size, hold, arm, Color32::from_black_alpha(26)));
         }
         let lift = 1.0 + raised * 0.022;
-        ui.painter().add(turned(pivot, angle, size * lift, hold * lift, arm, TEXT));
+        ui.painter().add(turned(pivot, angle, size * lift, hold * lift, arm, fg()));
     }
 }
 

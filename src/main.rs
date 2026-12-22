@@ -7,6 +7,7 @@ mod history;
 mod lyrics;
 mod model;
 mod mpris;
+mod scheme;
 mod soloist;
 mod spectrum;
 mod spotify;
@@ -40,14 +41,14 @@ fn main() -> anyhow::Result<()> {
     }
     logger.init();
 
-    let options = || eframe::NativeOptions {
+    let options = |sizes: store::Sizes| eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_app_id("dev.ghostmikz.Ghostly").with_title("Ghostly")
-            .with_inner_size([1240.0, 800.0]).with_min_inner_size([780.0, 560.0]).with_decorations(false).with_transparent(true),
+            .with_inner_size(sizes.main).with_maximized(sizes.maximized).with_min_inner_size(store::Sizes::LEAST).with_decorations(false).with_transparent(true),
         ..Default::default()
     };
     #[cfg(debug_assertions)]
     if std::env::args().nth(1).as_deref() == Some("--demo") {
-        return demo::run(dirs, options());
+        return demo::run(dirs, options(Default::default()));
     }
     let Some(_lock) = only_copy(&dirs) else {
         // Opening Ghostly again brings back the one that's running.
@@ -59,9 +60,10 @@ fn main() -> anyhow::Result<()> {
     // the app itself waits here for the next one.
     let mut resting: Option<Arc<Mutex<ui::App>>> = None;
     loop {
+        let sizes = resting.as_ref().map_or(settings.sizes, |app| app.lock().unwrap_or_else(|e| e.into_inner()).sizes()).sane();
         let app: Arc<Mutex<Option<Arc<Mutex<ui::App>>>>> = Default::default();
         let (made, dirs, settings) = (app.clone(), dirs.clone(), settings.clone());
-        let opened = eframe::run_native("Ghostly", options(), Box::new(move |cc| {
+        let opened = eframe::run_native("Ghostly", options(sizes), Box::new(move |cc| {
             let windows = match resting {
                 Some(app) => ui::Windows(app),
                 None => ui::Windows::new(ui::App::new(&cc.egui_ctx, dirs, settings, true)?),

@@ -50,7 +50,9 @@ impl Demo {
         let playlists: Vec<Card> = cards.iter().enumerate().map(|(i, c)| Card { uri: format!("spotify:playlist:{i}"), name: ["Late Night Drive", "Шөнийн дуу", "Focus", "Old Records", "Rainy Days"][i % 5].into(), subtitle: "ghostmikz".into(), ..c.clone() }).collect();
         let words = "[00:01.00]Every line arrives on time\n[00:08.00]Soft and slow and never loud\n[00:15.00]This one is long enough that it has to wrap onto a second row\n[00:22.00]The current line is bright\n[00:29.00]And the others wait\n[00:36.00]\n[00:43.00]Click a line to jump to it\n[00:50.00]Scroll and it lets you read\n[00:57.00]Then finds its place again\n[01:04.00]One more to fill the page";
         let name = self.scenes[self.scene].clone();
-        let name = name.as_str();
+        let light = name.starts_with("light-");
+        self.windows.app().demo_theme(light);
+        let name = name.trim_start_matches("light-");
         self.windows.app().demo(name, ctx, Lyrics { lines: lyrics::parse(words), synced: true, instrumental: false }, playlists.clone(), tracks.clone(), match name {
             "home" | "dialog" | "failed" => vec![("home".into(), page(Card::default(), tracks, vec![("Recently Played", cards.clone()), ("Your Artists", artists.clone())]))],
             "playlist" | "select" | "queue" => vec![(playlists[0].uri.clone(), page(playlists[0].clone(), tracks, vec![]))],
@@ -62,6 +64,31 @@ impl Demo {
     }
 }
 /// The mini window must keep going while the big one is hidden, and close when told.
+/// Both windows must take a new size, note it, and the mini one come back with it.
+fn check_sizes(windows: Windows, ctx: egui::Context) {
+    std::thread::spawn(move || {
+        let nap = |ms| std::thread::sleep(Duration::from_millis(ms));
+        let resize = |id, size: [f32; 2]| {
+            ctx.send_viewport_cmd_to(id, ViewportCommand::InnerSize(size.into()));
+            ctx.request_repaint_of(id);
+            nap(900);
+        };
+        nap(1500);
+        resize(egui::ViewportId::ROOT, [1000.0, 700.0]);
+        println!("main after asking for 1000 x 700: {:?}", windows.app().sizes().main);
+        for size in [[220.0, 220.0], [340.0, 80.0], [340.0, 452.0], [300.0, 90.0]] {
+            resize(crate::ui::mini_id(), size);
+            println!("mini after asking for {size:?}: {:?}", windows.app().sizes().mini);
+        }
+        windows.app().demo_mini(&ctx, false);
+        nap(900);
+        println!("closed: {}", !windows.app().mini_open());
+        windows.app().demo_mini(&ctx, true);
+        nap(1500);
+        println!("mini opened again: {:?}", windows.app().sizes().mini);
+        std::process::exit(0);
+    });
+}
 fn check_windows(windows: Windows, ctx: egui::Context) {
     std::thread::spawn(move || {
         let age = || windows.app().frame_age();
@@ -93,7 +120,7 @@ impl eframe::App for Demo {
         }
         self.windows.app().pretend_levels();
         self.windows.ui(ui, frame);
-        if self.since.elapsed() > Duration::from_millis(1500) && !self.asked && self.scenes[0] != "hidden" {
+        if self.since.elapsed() > Duration::from_millis(1500) && !self.asked && !matches!(self.scenes[0].as_str(), "hidden" | "minisizes") {
             self.asked = true;
             let (path, done) = (self.out.join(format!("{}.png", self.scenes[self.scene])), self.done.clone());
             let window = if self.scenes[self.scene].starts_with("mini") { crate::ui::mini_id() } else { egui::ViewportId::ROOT };
@@ -119,6 +146,7 @@ pub fn run(dirs: Dirs, options: eframe::NativeOptions) -> anyhow::Result<()> {
         let mut demo = Demo { windows: Windows::new(app), pretend: Pretend::new(&covers), out, scene: 0, since: Instant::now(), asked: false, done: Default::default(), scenes };
         demo.set(&cc.egui_ctx);
         if demo.scenes[0] == "hidden" { check_windows(Windows(demo.windows.0.clone()), cc.egui_ctx.clone()); }
+        if demo.scenes[0] == "minisizes" { check_sizes(Windows(demo.windows.0.clone()), cc.egui_ctx.clone()); }
         Ok(Box::new(demo))
     })).map_err(|e| anyhow::anyhow!("{e}"))
 }

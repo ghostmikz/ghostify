@@ -7,7 +7,8 @@ A Spotify player for Linux with the look of Ghostly for Android. Written from sc
 - Home, search, library, liked songs, playlists, albums and artists
 - A full player with three looks (cover, spinning record, poster) and large lyrics that follow the song
 - Three calm visualizers: bars, wave and glow, as sharp or blurred as you like
-- A mini player in its own window, with the current lyric line
+- A mini player in its own window, with the current lyric line. Shrink it to just the cover or a thin strip
+- Light and dark themes, following the desktop if you like, and windows that open at the size you left them
 - A queue you can rearrange, "Play next", and a sleep timer
 - Make, rename and delete playlists, sort them, and pick several songs at once
 - Plays on your phone or speakers too

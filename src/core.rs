@@ -158,8 +158,10 @@ impl Handle {
         let flags = Arc::new(tray::Flags::default());
         flags.wanted.store(settings.tray, Ordering::Relaxed);
         runtime.spawn(tray::run(flags.clone(), now_rx.clone(), ask.clone(), core.news.clone(), wake.clone()));
+        let light_wake = wake.clone();
         crate::mpris::start(now_rx, ask.clone(), core.news.clone(), wake);
         runtime.spawn(spectrum::listen(tap.clone()));
+        runtime.spawn(crate::scheme::follow(light_wake));
         let main = runtime.spawn(main(core, settings, asks, events, now, tap.clone(), supervisor));
         Ok(Self { ask, news, tap, tray: flags, runtime: Some(runtime), main: Some(main) })
     }

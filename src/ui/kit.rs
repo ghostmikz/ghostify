@@ -21,7 +21,7 @@ pub fn link(ui: &mut Ui, id: Id, at: Pos2, width: f32, text: &str, font: FontId,
     let galley = ui.painter().layout_job(job);
     let rect = Rect::from_min_size(at, galley.size());
     let response = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-    let color = if response.hovered() { TEXT } else { color };
+    let color = if response.hovered() { fg() } else { color };
     ui.painter().galley(at, galley, color);
     if response.hovered() {
         ui.painter().hline(rect.x_range(), rect.bottom() - 1.0, Stroke::new(1.0, color));
@@ -57,8 +57,8 @@ impl App {
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
         let hover = ui.ctx().animate_bool_with_time(response.id.with("h"), response.hovered(), 0.12);
         let press = ui.ctx().animate_bool_with_time(response.id.with("p"), response.is_pointer_button_down_on(), 0.08);
-        if hover > 0.0 { ui.painter().circle_filled(center, rect.width() / 2.0, white(0.11 * hover)); }
-        self.icons.paint(ui.painter(), icon, center, size * (1.0 - 0.08 * press), mix(color, TEXT, hover * 0.7));
+        if hover > 0.0 { ui.painter().circle_filled(center, rect.width() / 2.0, veil(0.11 * hover)); }
+        self.icons.paint(ui.painter(), icon, center, size * (1.0 - 0.08 * press), mix(color, fg(), hover * 0.7));
         response
     }
     /// A round button on its own disc, like Ghostly's top buttons.
@@ -67,8 +67,8 @@ impl App {
         let response = ui.interact(rect, ui.scope_id().with(id), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(label);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
         let hover = ui.ctx().animate_bool_with_time(response.id.with("h"), response.hovered(), 0.12);
-        ui.painter().circle_filled(center, radius, mix(fill, TEXT, hover * 0.12));
-        self.icons.paint(ui.painter(), icon, center, radius * 1.05, TEXT);
+        ui.painter().circle_filled(center, radius, mix(fill, fg(), hover * 0.12));
+        self.icons.paint(ui.painter(), icon, center, radius * 1.05, fg());
         response
     }
     pub fn pill(&mut self, ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, rect: Rect, icon: Option<Icon>, text: &str, strong: bool) -> Response {
@@ -77,7 +77,7 @@ impl App {
         let hover = ui.ctx().animate_bool_with_time(response.id.with("h"), response.hovered(), 0.12);
         let press = ui.ctx().animate_bool_with_time(response.id.with("p"), response.is_pointer_button_down_on(), 0.08);
         let rect = rect.shrink(press);
-        let (fill, ink) = if strong { (mix(TEXT, Color32::from_gray(205), hover), BLACK) } else { (mix(white(0.08), white(0.17), hover), TEXT) };
+        let (fill, ink) = if strong { (mix(fg(), dim(), hover * 0.35), bg()) } else { (mix(veil(0.08), veil(0.17), hover), fg()) };
         ui.painter().rect_filled(rect, rect.height() / 2.0, fill);
         let galley = ui.painter().layout_no_wrap(text.to_owned(), semibold(14.5), ink);
         let gap = if icon.is_some() { 22.0 } else { 0.0 };
@@ -91,16 +91,16 @@ impl App {
     /// A strip of choices with a sliding marker. Returns the newly picked index.
     pub fn choice(&mut self, ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, rect: Rect, names: &[&str], picked: usize) -> Option<usize> {
         let id = ui.scope_id().with(id);
-        ui.painter().rect_filled(rect, rect.height() / 2.0, CARD);
+        ui.painter().rect_filled(rect, rect.height() / 2.0, card_fill());
         let width = rect.width() / names.len() as f32;
         let slot = |i: f32| Rect::from_min_size(rect.min + vec2(i * width, 0.0), vec2(width, rect.height())).shrink(3.0);
         let at = ui.ctx().animate_value_with_time(id, picked as f32, 0.16);
-        ui.painter().rect_filled(slot(at), slot(at).height() / 2.0, SELECTED);
+        ui.painter().rect_filled(slot(at), slot(at).height() / 2.0, selected());
         let mut choice = None;
         for (i, name) in names.iter().enumerate() {
             let response = ui.interact(slot(i as f32), id.with(i), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, i == picked, *name));
-            let color = if i == picked || response.hovered() { TEXT } else { SECOND };
+            let color = if i == picked || response.hovered() { fg() } else { dim() };
             line(ui, slot(i as f32).center(), Align2::CENTER_CENTER, width - 8.0, name, medium(13.0), color);
             if response.clicked() && i != picked { choice = Some(i); }
         }
@@ -111,8 +111,8 @@ impl App {
         let response = ui.interact(rect, ui.scope_id().with(id), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, label));
         let t = ui.ctx().animate_bool_with_time(response.id, on, 0.15);
-        ui.painter().rect_filled(rect, 11.0, mix(Color32::from_rgb(57, 57, 61), TEXT, t));
-        ui.painter().circle_filled(pos2(egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, t), center.y), 8.5, mix(TEXT, BLACK, t));
+        ui.painter().rect_filled(rect, 11.0, mix(track(), fg(), t));
+        ui.painter().circle_filled(pos2(egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, t), center.y), 8.5, mix(fg(), bg(), t));
         response.clicked()
     }
     /// A thin bar that thickens under the pointer. `Some` while it's dragged,
@@ -127,29 +127,29 @@ impl App {
         let grow = ui.ctx().animate_bool_with_time(response.id.with("g"), response.hovered() || held, 0.12);
         let bar = Rect::from_center_size(rect.center(), vec2(rect.width(), 4.0 + 4.0 * grow));
         let radius = bar.height() / 2.0;
-        ui.painter().rect_filled(bar, radius, white(0.22));
+        ui.painter().rect_filled(bar, radius, veil(0.22));
         let fill = Rect::from_min_max(bar.min, pos2(bar.left() + (bar.width() * shown).max(bar.height()), bar.bottom()));
         if shown > 0.001 {
-            ui.painter().rect_filled(fill, radius, white(0.92));
+            ui.painter().rect_filled(fill, radius, veil(0.92));
         }
         let done = response.drag_stopped() || response.clicked();
         (held || done).then_some(())?;
         Some((at.unwrap_or(shown), done))
     }
     pub fn cover(&mut self, ui: &Ui, rect: Rect, url: &str, radius: f32) {
-        ui.painter().rect_filled(rect, radius, CARD);
+        ui.painter().rect_filled(rect, radius, card_fill());
         match self.covers.get(url) {
             Some(cover) => {
                 let t = ui.ctx().animate_bool_with_time_and_easing(Id::unique(("cover", url)), true, 0.18, ease);
                 textured(ui, rect, radius, cover.texture.id(), white(t.max(0.05)));
             }
-            None => self.icons.paint(ui.painter(), Icon::Note, rect.center(), (rect.width() * 0.36).min(64.0), FAINT),
+            None => self.icons.paint(ui.painter(), Icon::Note, rect.center(), (rect.width() * 0.36).min(64.0), faint()),
         }
     }
     /// A labelled box of text to type in.
     pub fn field(&mut self, ui: &mut Ui, rect: Rect, text: &mut String, hint: &str, secret: bool) -> Response {
-        ui.painter().rect(rect, 14.0, CARD_HIGH, Stroke::new(1.0, BORDER), StrokeKind::Inside);
-        ui.place(rect.shrink2(vec2(14.0, 0.0)), egui::TextEdit::singleline(text).hint_text(egui::RichText::new(hint).color(SECOND)).password(secret)
+        ui.painter().rect(rect, 14.0, card_high(), Stroke::new(1.0, border()), StrokeKind::Inside);
+        ui.place(rect.shrink2(vec2(14.0, 0.0)), egui::TextEdit::singleline(text).hint_text(egui::RichText::new(hint).color(dim())).password(secret)
             .font(regular(14.5)).frame(egui::Frame::NONE).align(egui::Align2::LEFT_CENTER).desired_width(rect.width() - 28.0))
     }
 }
