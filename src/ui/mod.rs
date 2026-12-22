@@ -961,17 +961,20 @@ impl App {
             if panel > 0.0 { self.queue_panel(ui, Rect::from_min_max(pos2(above.right() - panel, above.top()), pos2(window.right(), egui::lerp(above.bottom()..=window.bottom(), t)))); }
             if t < 1.0 || panel > 0.0 { self.window_buttons(ui, window); }
             if self.mini_soon && t < 0.1 { self.start_mini(&ctx); }
-            if t == 0.0 && !self.open && !self.mini_soon { self.to_mini = false; }
+            // Once it's all the way open or shut, where it came from no longer matters.
+            if t == 0.0 && !self.open && !self.mini_soon || t == 1.0 && self.open { self.to_mini = false; }
             if t > 0.0 {
                 let view = Rect::from_min_max(window.min, window.max - vec2(panel, 0.0));
                 let from = if self.to_mini { Rect::from_center_size(view.center(), Vec2::from(self.settings.sizes.sane().mini).min(view.size())) } else { player::bar_of(Rect::from_min_max(pos2(window.left(), above.bottom()), window.max)) };
-                egui::Area::new(Id::unique("player")).order(egui::Order::Middle).fixed_pos(view.min).constrain(false).movable(false).show(&ctx, |ui| {
+                // On its way down it's only a picture, so what is under it can be pressed already.
+                egui::Area::new(Id::unique("player")).order(egui::Order::Middle).interactable(self.open).fixed_pos(view.min).constrain(false).movable(false).show(&ctx, |ui| {
                     let _cover = on_cover(true);
                     ui.set_clip_rect(view);
-                    ui.allocate_rect(view, Sense::click_and_drag());
-                    self.title_bar(ui, view, true, TOP);
+                    ui.allocate_rect(view, if self.open { Sense::click_and_drag() } else { Sense::hover() });
+                    if self.open { self.title_bar(ui, view, true, TOP); } else { ui.disable(); }
                     self.now_playing(ui, view, from, t);
-                    if panel == 0.0 { self.window_buttons(ui, window); }
+                    ui.set_clip_rect(view);
+                    if self.open && panel == 0.0 { self.window_buttons(ui, window); }
                 });
             }
         }
@@ -1263,6 +1266,62 @@ mod tests {
         bench.app.sort = None;
         for _ in 0..2 { bench.button(row(2), true); bench.button(row(2), false); }
         assert!(bench.asked().iter().any(|a| matches!(a, Ask::Play { .. })));
+    }
+    #[test]
+    fn the_bars_on_the_playing_song_move_until_it_is_paused() {
+        let mut bench = Bench::new();
+        bench.app.settings.visualizer = Visualizer::Off;
+        bench.app.now.track = Some(Track { uri: "spotify:track:1".into(), duration_ms: 200_000, ..Default::default() });
+        // The heights of everything drawn in the accent colour where the song's number goes.
+        let bars = |bench: &mut Bench| {
+            bench.time += 0.05;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 770.0))), time: Some(bench.time), ..Default::default() };
+            let app = &mut bench.app;
+            let mut out = bench.ctx.clone().run_ui(input, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            out.shapes.iter().filter_map(|s| match &s.shape { egui::Shape::Rect(r) if r.fill == ACCENT && r.rect.width() < 3.0 => Some(r.rect.height()), _ => None }).collect::<Vec<_>>()
+        };
+        bench.app.now.playing = true;
+        for _ in 0..10 { bars(&mut bench); }
+        let (one, two) = (bars(&mut bench), bars(&mut bench));
+        assert!(one.len() == 5 && one != two, "{one:?} {two:?}");
+        bench.app.now.playing = false;
+        for _ in 0..10 { bars(&mut bench); }
+        assert!(bars(&mut bench).iter().all(|tall| (tall - 2.2).abs() < 0.01));
+    }
+    #[test]
+    fn the_big_player_opened_from_the_mini_one_closes_like_any_other() {
+        for from_mini in [false, true] {
+            let mut bench = Bench::new();
+            bench.app.now.track = Some(Track { uri: "spotify:track:1".into(), duration_ms: 200_000, ..Default::default() });
+            let ctx = bench.ctx.clone();
+            if from_mini { bench.app.start_mini(&ctx); bench.step(vec![]); bench.app.unfold(&ctx); } else { bench.app.open = true; }
+            // The square button works while the player opens, when it's open, and while it closes.
+            let press = |bench: &mut Bench| {
+                let pos = pos2(1200.0 - 58.0, 26.0);
+                let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+                let mut sent = vec![];
+                for events in [vec![egui::Event::PointerMoved(pos)], vec![button(true)], vec![button(false)]] {
+                    bench.time += 0.05;
+                    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 770.0))), time: Some(bench.time), events, focused: true, ..Default::default() };
+                    let app = &mut bench.app;
+                    let mut out = bench.ctx.clone().run_ui(input, |ui| app.frame(ui));
+                    out.textures_delta.clear();
+                    sent.extend(out.viewport_output.into_values().flat_map(|v| v.commands).filter(|c| !matches!(c, ViewportCommand::Minimized(false) | ViewportCommand::Focus)));
+                }
+                sent
+            };
+            let grow = [ViewportCommand::Maximized(true)];
+            for _ in 0..2 { bench.step(vec![]); }
+            assert_eq!(press(&mut bench), grow, "opening, from mini: {from_mini}");
+            for _ in 0..20 { bench.step(vec![]); }
+            assert!(bench.app.open && !bench.app.to_mini);
+            assert_eq!(press(&mut bench), grow, "open, from mini: {from_mini}");
+            for _ in 0..20 { bench.step(vec![]); }
+            bench.step(vec![egui::Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+            assert!(!bench.app.open && !bench.app.to_mini);
+            assert_eq!(press(&mut bench), grow, "closing, from mini: {from_mini}");
+        }
     }
     #[test]
     fn an_album_can_be_saved_and_let_go_again() {

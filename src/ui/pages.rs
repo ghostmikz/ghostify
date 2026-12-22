@@ -401,7 +401,7 @@ impl App {
             if self.icon_button(ui, id.with("play"), icon, number, 16.0, fg(), "Play").clicked() {
                 if current { self.play_pause(); } else { started = true; }
             }
-        } else if current { self.icons.paint(ui.painter(), Icon::Wave, number, 16.0, ACCENT); }
+        } else if current { self.playing_bars(ui, number); }
         else { line(ui, number, Align2::CENTER_CENTER, 34.0, &(if key.starts_with("replay:") { row } else { at } + 1).to_string(), medium(13.0), dim()); }
         if !album { self.cover(ui, Rect::from_center_size(pos2(names - 33.0, y), Vec2::splat(42.0)), &track.art.small, 9.0); }
         let end = second - 16.0;
@@ -433,6 +433,19 @@ impl App {
             self.track_menu(ui, key, &some);
         });
         if response.double_clicked() || started { self.play_row(key, tracks, order, row); }
+    }
+    /// The mark on the song that's on: five bars drifting up and down in a slow loop, and dots when it's paused.
+    fn playing_bars(&self, ui: &Ui, center: Pos2) {
+        /// Seconds for one time up and down.
+        const LOOP: f64 = 2.4;
+        let going = ui.ctx().animate_bool_with_time(Id::unique("playing-bars"), self.now.playing, 0.25);
+        let turn = (ui.input(|i| i.time) % LOOP / LOOP) as f32 * std::f32::consts::TAU;
+        for (i, most) in [0.5, 0.75, 0.95, 0.7, 0.5].into_iter().enumerate() {
+            let up = most * (0.62 + 0.38 * (turn + i as f32 * 1.7).sin());
+            let tall = egui::lerp(2.2..=16.0, up * going);
+            ui.painter().rect_filled(Rect::from_center_size(pos2(center.x + (i as f32 - 2.0) * 3.9, center.y), vec2(2.2, tall)), 1.1, ACCENT);
+        }
+        if self.now.playing { ui.ctx().request_repaint_after(Duration::from_millis(33)); }
     }
     fn pick(&mut self, key: &str, order: &[usize], row: usize, ctrl: bool, shift: bool) {
         if self.picked.0 != key { self.picked = (key.to_owned(), Default::default()); }
