@@ -973,18 +973,26 @@ mod pretend_player_tests {
         socket: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
         command: &str,
     ) -> Value {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if let Message::Text(text) = socket.next().await.unwrap().unwrap() {
-                    let value: Value = serde_json::from_str(&text).unwrap();
-                    if value["command"] == command {
-                        return value;
-                    }
+        tokio::time::timeout(Duration::from_secs(5), wait_to_hear(socket, command))
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| panic!("never heard {command}"))
+    }
+    /// `None` means the connection ended first.
+    async fn wait_to_hear(
+        socket: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+        command: &str,
+    ) -> Option<Value> {
+        while let Some(Ok(message)) = socket.next().await {
+            if let Message::Text(text) = message {
+                let value: Value = serde_json::from_str(&text).unwrap();
+                if value["command"] == command {
+                    return Some(value);
                 }
             }
-        })
-        .await
-        .unwrap_or_else(|_| panic!("never heard {command}"))
+        }
+        None
     }
     async fn say(
         socket: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
@@ -1059,9 +1067,9 @@ mod pretend_player_tests {
                 ))
                 .await
                 .is_ok()
-                && tokio::time::timeout(Duration::from_secs(2), heard(&mut ws, "get_state"))
-                    .await
-                    .is_ok()
+                && let Ok(Some(_)) =
+                    tokio::time::timeout(Duration::from_secs(2), wait_to_hear(&mut ws, "get_state"))
+                        .await
             {
                 ready = true;
                 break;

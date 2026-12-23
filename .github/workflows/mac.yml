@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cargo/registry
@@ -22,11 +22,15 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component clippy
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      # The rest also runs after a failed test, to learn as much as possible from each run.
       - name: Test what needs the internet or a sound card
+        if: ${{ !cancelled() }}
         continue-on-error: true
         run: cargo test real_ -- --ignored --nocapture --test-threads=1
       - run: ./make-mac-app.sh
+        if: ${{ !cancelled() }}
       - name: Take pictures of it running
+        if: ${{ !cancelled() }}
         continue-on-error: true
         run: |
           mkdir -p pictures covers
@@ -40,8 +44,16 @@ jobs:
           pgrep -l -i ghostify
           tail -20 ~/Library/Application\ Support/Ghostify/State/ghostify.log || true
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
         with:
           name: Ghostify-mac
           path: |
             target/mac/Ghostify-mac.zip
             pictures
+      - uses: actions/cache/save@v4
+        if: ${{ !cancelled() }}
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: mac-${{ hashFiles('Cargo.lock') }}
