@@ -26,6 +26,12 @@ Run `./check.sh` before every commit. It must pass: formatting, lints and tests.
 - One function does one job. Split it when it grows past about 100 lines.
 - Give repeated or unexplained numbers a named constant.
 
+## Linux and Windows
+
+- Code that talks to the operating system goes in `src/linux/` and `src/windows/`. Both offer the same functions, and the rest of the app calls them through `crate::platform`.
+- Add a function to both folders at once. What both can share goes in `src/platform.rs`.
+- Don't use `#[cfg(windows)]` or `#[cfg(unix)]` anywhere else, except in tests and for compiler settings.
+
 ## Behaviour
 
 - The window never waits for the network or the disk. Send an `Ask` and handle the `News`.

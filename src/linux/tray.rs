@@ -1,36 +1,21 @@
 //! The tray icon, for when the window is closed but music keeps playing.
 use crate::{
-    core::{Ask, News},
+    core::News,
     model::Playback,
-    soloist::Cmd,
+    platform::{Remote, TrayAction, TrayFlags, TrayItem, tray_menu},
+    ui::theme::{icon_bytes, rasterize_svg},
 };
 use ksni::{MenuItem, TrayMethods, menu::StandardItem};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
-use tokio::sync::{Notify, mpsc::UnboundedSender, watch};
+use std::sync::{Arc, atomic::Ordering};
+use tokio::sync::watch;
 
-#[derive(Default)]
-pub struct Flags {
-    /// Whether the desktop actually shows the icon.
-    pub visible: AtomicBool,
-    pub wanted: AtomicBool,
-    pub changed: Notify,
-}
+const GHOST: &[u8] = include_bytes!("../../assets/icons/ghost.svg");
+
 struct TrayIcon {
     now: Playback,
-    ask: UnboundedSender<Ask>,
-    news: std::sync::mpsc::Sender<News>,
-    wake: Box<dyn Fn() + Send + Sync>,
-    flags: Arc<Flags>,
+    remote: Remote,
+    flags: Arc<TrayFlags>,
     pixmap: Vec<ksni::Icon>,
-}
-impl TrayIcon {
-    fn send_news(&self, news: News) {
-        let _ = self.news.send(news);
-        (self.wake)();
-    }
 }
 impl ksni::Tray for TrayIcon {
     fn id(&self) -> String {
@@ -43,7 +28,7 @@ impl ksni::Tray for TrayIcon {
         self.pixmap.clone()
     }
     fn activate(&mut self, _: i32, _: i32) {
-        self.send_news(News::Raise);
+        self.remote.act(TrayAction::Open);
     }
     fn watcher_online(&self) {
         self.flags.visible.store(true, Ordering::Relaxed);
@@ -51,78 +36,46 @@ impl ksni::Tray for TrayIcon {
     fn watcher_offline(&self, _: ksni::OfflineReason) -> bool {
         // Reopen a hidden window, since the user can't reach it any more.
         if self.flags.visible.swap(false, Ordering::Relaxed) {
-            self.send_news(News::TrayLost);
+            self.remote.send_news(News::TrayLost);
         }
         true
     }
     fn menu(&self) -> Vec<MenuItem<Self>> {
-        let item = |label: String, enabled: bool, act: fn(&mut Self)| {
+        let item = |label: &str, action: Option<TrayAction>| {
             MenuItem::from(StandardItem {
                 label: label.replace('_', "__"),
-                enabled,
-                activate: Box::new(act),
+                enabled: action.is_some(),
+                activate: Box::new(move |tray: &mut Self| {
+                    if let Some(action) = action {
+                        tray.remote.act(action);
+                    }
+                }),
                 ..Default::default()
             })
         };
-        let mut menu = Vec::new();
-        if let Some(track) = &self.now.track {
-            menu.push(item(
-                format!("{} - {}", track.name, track.artist_names())
-                    .chars()
-                    .take(60)
-                    .collect(),
-                false,
-                |_| {},
-            ));
-            menu.push(item(
-                if self.now.playing {
-                    "Pause".into()
-                } else {
-                    "Play".into()
-                },
-                true,
-                |t| {
-                    let _ = t.ask.send(Ask::Player(if t.now.playing {
-                        Cmd::Pause
-                    } else {
-                        Cmd::Play
-                    }));
-                },
-            ));
-            menu.push(item("Next".into(), true, |t| {
-                let _ = t.ask.send(Ask::Player(Cmd::Next));
-            }));
-            menu.push(item("Previous".into(), true, |t| {
-                let _ = t.ask.send(Ask::Player(Cmd::Previous));
-            }));
-            menu.push(MenuItem::Separator);
-        }
-        menu.push(item("Open Ghostify".into(), true, |t| {
-            t.send_news(News::Raise)
-        }));
-        menu.push(item("Quit".into(), true, |t| t.send_news(News::Quit)));
-        menu
+        tray_menu(&self.now)
+            .iter()
+            .map(|entry| match entry {
+                TrayItem::Song(name) => item(name, None),
+                TrayItem::Button(label, action) => item(label, Some(*action)),
+                TrayItem::Separator => MenuItem::Separator,
+            })
+            .collect()
     }
 }
 
-pub async fn run(
-    flags: Arc<Flags>,
-    mut now: watch::Receiver<Playback>,
-    ask: UnboundedSender<Ask>,
-    news: std::sync::mpsc::Sender<News>,
-    wake: impl Fn() + Send + Sync + Clone + 'static,
-) {
+pub async fn run(flags: Arc<TrayFlags>, mut now: watch::Receiver<Playback>, remote: Remote) {
     let picture: Vec<_> = [22u32, 44]
         .into_iter()
         .filter_map(|size| {
-            let image = crate::ui::theme::raster(crate::ui::theme::Icon::Ghost, size)?;
             Some(ksni::Icon {
                 width: size as i32,
                 height: size as i32,
-                data: image
-                    .pixels()
+                data: icon_bytes(&rasterize_svg(GHOST, size, size)?)
+                    .as_chunks::<4>()
+                    .0
                     .iter()
-                    .flat_map(|p| [p.a(), p.r(), p.g(), p.b()])
+                    .flat_map(|[r, g, b, a]| [*a, *r, *g, *b])
                     .collect(),
             })
         })
@@ -134,9 +87,7 @@ pub async fn run(
         }
         let icon = TrayIcon {
             now: now.borrow().clone(),
-            ask: ask.clone(),
-            news: news.clone(),
-            wake: Box::new(wake.clone()),
+            remote: remote.clone(),
             flags: flags.clone(),
             pixmap: picture.clone(),
         };
@@ -197,14 +148,19 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs an empty session bus"]
     async fn a_tray_that_turns_up_late_is_used() {
-        let flags = Arc::new(Flags::default());
+        let flags = Arc::new(TrayFlags::default());
         flags.wanted.store(true, Ordering::Relaxed);
         let ((_now, now), (ask, _asks), (news, _heard)) = (
             watch::channel(Playback::default()),
             tokio::sync::mpsc::unbounded_channel(),
             std::sync::mpsc::channel(),
         );
-        tokio::spawn(run(flags.clone(), now, ask, news, || {}));
+        let remote = Remote {
+            ask,
+            news,
+            wake: Arc::new(|| {}),
+        };
+        tokio::spawn(run(flags.clone(), now, remote));
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(!flags.visible.load(Ordering::Relaxed));
         let _bus = zbus::connection::Builder::session()

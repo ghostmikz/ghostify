@@ -1,19 +1,18 @@
+// No console window next to the app on Windows.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod art;
-mod autostart;
-mod backup;
 mod core;
 #[cfg(debug_assertions)]
 mod demo;
 mod history;
 mod lyrics;
 mod model;
-mod mpris;
-mod scheme;
+mod platform;
 mod soloist;
 mod spectrum;
 mod spotify;
 mod store;
-mod tray;
 mod ui;
 
 use eframe::egui;
@@ -50,7 +49,8 @@ fn main() -> anyhow::Result<()> {
             .with_maximized(sizes.maximized)
             .with_min_inner_size(store::Sizes::MIN_MAIN)
             .with_decorations(false)
-            .with_transparent(true),
+            .with_transparent(true)
+            .with_icon(ui::theme::window_icon()),
         ..Default::default()
     };
     #[cfg(debug_assertions)]
@@ -58,7 +58,7 @@ fn main() -> anyhow::Result<()> {
         return demo::run(dirs, options(Default::default()));
     }
     let Some(_lock) = dirs.lock_instance() else {
-        if let Err(error) = mpris::raise_running_instance() {
+        if let Err(error) = platform::raise_running_instance() {
             eprintln!("Ghostify is already running, and didn't answer: {error}");
         }
         return Ok(());
@@ -67,7 +67,7 @@ fn main() -> anyhow::Result<()> {
     // Wayland can't hide a window, so closing to the tray destroys it and this loop waits to open a
     // new one.
     let mut resting: Option<Arc<Mutex<ui::App>>> = None;
-    if settings.tray && std::env::args().any(|a| a == autostart::IN_TRAY) {
+    if settings.tray && std::env::args().any(|a| a == platform::IN_TRAY) {
         let app = ui::App::new(&Default::default(), dirs.clone(), settings.clone(), true)?;
         let app = Arc::new(Mutex::new(app));
         if ui::wait_for_tray(&app) && !ui::wait_in_tray(&app) {

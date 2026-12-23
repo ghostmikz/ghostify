@@ -1,5 +1,6 @@
 //! Home, search, the library, playlists, albums, artists and settings.
 use super::*;
+use crate::platform::TRAY_PLACE;
 
 const ROW_HEIGHT: f32 = 54.0;
 const PAGE_PADDING: f32 = 30.0;
@@ -1878,10 +1879,10 @@ impl App {
         let rect = setting_row(
             ui,
             "Open when you log in",
-            if self.settings.tray {
-                "Starts quietly, as an icon in the top bar."
+            &if self.settings.tray {
+                format!("Starts quietly, as an icon in the {TRAY_PLACE}.")
             } else {
-                "Opens the window when your computer starts."
+                "Opens the window when your computer starts.".into()
             },
         );
         if !self.toggle(
@@ -2063,7 +2064,10 @@ impl App {
         let rect = setting_row(
             ui,
             "Keep playing when closed",
-            "Closing the window leaves the music on, with an icon in the top bar. Ctrl+Q quits.",
+            &format!(
+                "Closing the window leaves the music on, with an icon in the {TRAY_PLACE}. \
+                 Ctrl+Q quits."
+            ),
         );
         if self.toggle(
             ui,

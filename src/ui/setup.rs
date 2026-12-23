@@ -228,7 +228,7 @@ impl App {
     }
 
     fn failed_step(&mut self, ui: &mut Ui, body: Rect, reason: &str) {
-        let has_spotify = crate::backup::spotify_command().is_some();
+        let has_spotify = crate::platform::spotify_app::is_installed();
         let advice = if has_spotify {
             "Ghostify can play through Spotify's own app until it works again."
         } else {

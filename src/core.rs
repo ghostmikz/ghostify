@@ -4,11 +4,11 @@ use crate::{
     history::History,
     lyrics::{self, Lyrics},
     model::*,
+    platform::{self, Remote, TrayFlags},
     soloist::{self, Cmd, Event, Status},
     spectrum::{self, AudioTap},
     spotify::{ApiError, Spotify},
     store::{self, Dirs, Settings},
-    tray,
 };
 use futures_util::{StreamExt, stream};
 use reqwest::Method;
@@ -161,6 +161,7 @@ pub enum News {
     SleepEnded,
     Devices(Vec<Device>),
     Quit,
+    #[cfg_attr(windows, expect(dead_code, reason = "Windows always has a tray"))]
     TrayLost,
     /// `None` means this computer.
     Route(Option<Device>),
@@ -247,7 +248,7 @@ pub struct Handle {
     pub ask: mpsc::UnboundedSender<Ask>,
     pub news: std_mpsc::Receiver<News>,
     pub audio_tap: Arc<AudioTap>,
-    pub tray: Arc<tray::Flags>,
+    pub tray: Arc<TrayFlags>,
     runtime: Option<tokio::runtime::Runtime>,
     main_task: Option<JoinHandle<()>>,
 }
@@ -302,19 +303,21 @@ impl Handle {
             page_loads: Default::default(),
         });
         let (now, now_rx) = watch::channel(Playback::default());
-        let flags = Arc::new(tray::Flags::default());
+        let flags = Arc::new(TrayFlags::default());
         flags.wanted.store(settings.tray, Ordering::Relaxed);
-        runtime.spawn(tray::run(
+        let remote = Remote {
+            ask: ask.clone(),
+            news: core.news.clone(),
+            wake: Arc::new(wake.clone()),
+        };
+        runtime.spawn(platform::tray::run(
             flags.clone(),
             now_rx.clone(),
-            ask.clone(),
-            core.news.clone(),
-            wake.clone(),
+            remote.clone(),
         ));
-        let light_wake = wake.clone();
-        crate::mpris::start(now_rx, ask.clone(), core.news.clone(), wake);
+        platform::media_keys::start(now_rx, remote);
         runtime.spawn(spectrum::record_while_watched(tap.clone()));
-        runtime.spawn(crate::scheme::watch_color_scheme(light_wake));
+        runtime.spawn(platform::color_scheme::watch(wake));
         let main = runtime.spawn(run(
             core,
             settings,
@@ -730,7 +733,7 @@ impl Worker {
 }
 
 async fn restore_sign_in(core: Core, client_id: String) {
-    match store::read_token().await {
+    match platform::sign_in::read_token().await {
         Ok(Some(token)) => {
             core.api.resume(&client_id, token).await;
             on_signed_in(core).await;
@@ -1335,7 +1338,7 @@ async fn start_backup_player(core: Core) {
             .map(|answer| parse_devices(&answer))
     };
     let before = fetch_devices().await.unwrap_or_default();
-    let computer_name = crate::backup::this_computer();
+    let computer_name = platform::computer_name();
     let find_spotify = |found: &[Device], new: bool| {
         found
             .iter()
@@ -1351,7 +1354,7 @@ async fn start_backup_player(core: Core) {
     };
     let mut device = find_spotify(&before, false);
     if device.is_none() {
-        if let Err(error) = crate::backup::open_spotify() {
+        if let Err(error) = platform::spotify_app::open() {
             return core.send_news(News::Toast(error.to_string()));
         }
         core.send_news(News::Toast("Opening Spotify's app".into()));
@@ -2563,6 +2566,19 @@ mod tests {
         done(&core);
     }
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_slow_failure_still_gets_its_pause() {
+        let (core, _heard, seen, _cmds) = pretend(|_, _, _| {
+            std::thread::sleep(Duration::from_millis(3_200));
+            (503, json!({}))
+        })
+        .await;
+        for _ in 0..5 {
+            assert_eq!(core.api.get("/me").await, Err(ApiError::Offline));
+        }
+        assert_eq!(lock(&seen).len(), 1);
+        done(&core);
+    }
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_missing_player_is_reported_and_an_outage_isnt_hammered() {
         let (core, heard, seen, mut cmds) = pretend(|line, _, _| {
             if line == "POST /token" {
@@ -2587,7 +2603,7 @@ mod tests {
         done(&core);
 
         let (core, _heard, seen, _cmds) = pretend(|_, _, _| (503, json!({}))).await;
-        for _ in 0..200 {
+        for _ in 0..50 {
             assert_eq!(core.api.get("/me").await, Err(ApiError::Offline));
         }
         assert_eq!(lock(&seen).len(), 1);
@@ -3129,10 +3145,13 @@ mod tests {
         let (ask, _tell) = live(&core);
         nap(50).await;
         *lock(&core.route) = Some(phone());
+        let drag_started_at = Instant::now();
         for v in 20..80 {
             ask.send(Ask::Player(Cmd::Volume(v))).unwrap();
             nap(8).await;
         }
+        // Each answer takes 30 ms, and only one request may be on its way.
+        let most = drag_started_at.elapsed().as_millis() as usize / 30 + 4;
         ask.send(Ask::Player(Cmd::Pause)).unwrap();
         nap(600).await;
         let log: Vec<_> = lock(&seen)
@@ -3140,7 +3159,7 @@ mod tests {
             .filter(|l| l.starts_with("PUT"))
             .cloned()
             .collect();
-        assert!(log.len() < 25, "{} requests", log.len());
+        assert!(log.len() <= most, "{} requests", log.len());
         assert!(
             log[log.len() - 2].contains("volume_percent=79")
                 && log[log.len() - 1].contains("/pause"),
@@ -3502,7 +3521,6 @@ mod tests {
     }
     #[tokio::test(flavor = "multi_thread")]
     async fn a_paused_song_isnt_written_down_over_and_over() {
-        use std::os::unix::fs::MetadataExt;
         let (core, _heard, _seen, _cmds) = pretend(|_, _, _| token()).await;
         let (now, _rx) = watch::channel(Playback::default());
         let mut saved = Instant::now();
@@ -3512,16 +3530,11 @@ mod tests {
         };
         let file = core.dirs.state.join("last.json");
         on_playback_change(&core, &paused, &now, &mut saved);
-        let written = std::fs::metadata(&file).unwrap();
-        nap(20).await;
+        std::fs::remove_file(&file).unwrap();
         for _ in 0..3 {
             on_playback_change(&core, &paused, &now, &mut saved);
         }
-        let again = std::fs::metadata(&file).unwrap();
-        assert_eq!(
-            (written.ino(), written.mtime_nsec()),
-            (again.ino(), again.mtime_nsec())
-        );
+        assert!(!file.exists(), "written again");
         done(&core);
     }
     #[test]

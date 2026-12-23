@@ -2,6 +2,7 @@
 //! directly to the desktop's audio output and is controlled over a local websocket.
 use crate::{
     model::{Playback, Repeat, Track},
+    platform,
     spotify::Backoff,
     store,
 };
@@ -11,7 +12,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    io::Read,
     path::{Path, PathBuf},
     process::Stdio,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -23,7 +23,6 @@ use tokio::{
 };
 use tokio_tungstenite::tungstenite::{self, Message};
 
-const DOWNLOAD_URL: &str = "https://soloist-builds.spotifycdn.com/soloist_release_x86_64.tar.gz";
 const MAX_ARCHIVE_BYTES: usize = 80 << 20;
 const MAX_FILE_BYTES: u64 = 160 << 20;
 const SECONDS_PER_DAY: u64 = 86_400;
@@ -88,8 +87,7 @@ struct Build {
 }
 
 pub fn device_name() -> String {
-    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
-    let host = host.trim();
+    let host = platform::computer_name();
     if host.is_empty() {
         "Ghostify".into()
     } else {
@@ -246,8 +244,10 @@ impl Player {
             "That doesn't look like a Soloist key."
         );
         let program = self.ensure_program(false).await?;
-        store::private_dir(&self.data_dir())?;
-        let mut child = Command::new(program)
+        platform::private_dir(&self.data_dir())?;
+        let mut command = Command::new(program);
+        platform::hide_console(&mut command);
+        let mut child = command
             .arg("setup-api-key")
             .arg("--data-dir")
             .arg(self.data_dir())
@@ -277,9 +277,9 @@ impl Player {
             return Ok(program.clone());
         }
         let builds = self.root.join("builds");
-        store::private_dir(&builds)?;
+        platform::private_dir(&builds)?;
         let current: Build = store::load_json(&builds.join("current.json"));
-        let path = builds.join(&current.digest).join("soloist");
+        let path = builds.join(&current.digest).join(platform::PLAYER_FILE);
         let at = unix_time().as_secs();
         let usable = !current.digest.is_empty()
             && at < current.built + 90 * SECONDS_PER_DAY
@@ -311,12 +311,12 @@ impl Player {
         })
         .await
         .context("Couldn't download the player from Spotify")?;
-        Ok(builds.join(build.digest).join("soloist"))
+        Ok(builds.join(build.digest).join(platform::PLAYER_FILE))
     }
 
     fn spawn_player(&self, program: &Path) -> Result<Child> {
         let data = self.data_dir();
-        store::private_dir(&data)?;
+        platform::private_dir(&data)?;
         for file in ["ws.addr", "ws.port"] {
             let _ = std::fs::remove_file(data.join(file));
         }
@@ -341,14 +341,7 @@ impl Player {
             .stdout(log.try_clone()?)
             .stderr(log)
             .kill_on_drop(true);
-        // Stop the player when Ghostify dies, however that happens.
-        unsafe {
-            command.pre_exec(|| {
-                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-                Ok(())
-            });
-        }
-        command.spawn().context("The player couldn't start")
+        platform::spawn_player(&mut command).context("The player couldn't start")
     }
 
     async fn run_once(&mut self, program: &Path) -> Result<ExitReason> {
@@ -357,7 +350,7 @@ impl Player {
         let end = self.drive_connection(&mut child).await;
         if matches!(child.try_wait(), Ok(None)) {
             if let Some(pid) = child.id() {
-                unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+                platform::ask_to_stop(pid);
             }
             if tokio::time::timeout(Duration::from_secs(3), child.wait())
                 .await
@@ -692,7 +685,7 @@ fn merge_prefs(old: &str, prefs: &Prefs) -> String {
 
 async fn download(http: &reqwest::Client, builds: &Path, progress: impl Fn(f32)) -> Result<Build> {
     let mut response = http
-        .get(DOWNLOAD_URL)
+        .get(platform::PLAYER_URL)
         .timeout(Duration::from_secs(300))
         .send()
         .await?
@@ -717,18 +710,14 @@ async fn download(http: &reqwest::Client, builds: &Path, progress: impl Fn(f32))
     result
 }
 async fn install(bytes: Vec<u8>, stage: &Path, builds: &Path) -> Result<Build> {
-    store::private_dir(stage)?;
-    let program = stage.join("soloist");
+    platform::private_dir(stage)?;
+    let program = stage.join(platform::PLAYER_FILE);
     let to = program.clone();
-    let digest = tokio::task::spawn_blocking(move || extract(&bytes, &to)).await??;
-    let output = tokio::time::timeout(
-        Duration::from_secs(10),
-        Command::new(&program)
-            .arg("--version")
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await??;
+    let digest = tokio::task::spawn_blocking(move || unpack(&bytes, &to)).await??;
+    let mut command = Command::new(&program);
+    platform::hide_console(&mut command);
+    let version = command.arg("--version").kill_on_drop(true).output();
+    let output = tokio::time::timeout(Duration::from_secs(10), version).await??;
     ensure!(
         output.status.success(),
         "The downloaded player doesn't run on this computer"
@@ -746,7 +735,7 @@ async fn install(bytes: Vec<u8>, stage: &Path, builds: &Path) -> Result<Build> {
         checked: at,
     };
     let home = builds.join(&build.digest);
-    if !home.join("soloist").is_file() {
+    if !home.join(platform::PLAYER_FILE).is_file() {
         let _ = std::fs::remove_dir_all(&home);
         std::fs::rename(stage, &home)?;
     }
@@ -754,27 +743,14 @@ async fn install(bytes: Vec<u8>, stage: &Path, builds: &Path) -> Result<Build> {
     log::info!("Installed Soloist {}", build.version);
     Ok(build)
 }
-/// Extracts only the player binary and ignores everything else.
-fn extract(bytes: &[u8], to: &Path) -> Result<String> {
-    use std::os::unix::fs::PermissionsExt;
-    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes));
-    for entry in archive.entries()?.take(64) {
-        let entry = entry?;
-        if entry.header().entry_type().is_file()
-            && entry.path()?.file_name().is_some_and(|n| n == "soloist")
-        {
-            ensure!(entry.size() <= MAX_FILE_BYTES, "The player is far too big");
-            let mut content = Vec::new();
-            entry.take(MAX_FILE_BYTES).read_to_end(&mut content)?;
-            std::fs::write(to, &content)?;
-            std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o700))?;
-            return Ok(Sha256::digest(&content)
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect());
-        }
-    }
-    bail!("The player is missing from the download")
+fn unpack(archive: &[u8], to: &Path) -> Result<String> {
+    let program = platform::unpack_player(archive, MAX_FILE_BYTES)?;
+    std::fs::write(to, &program)?;
+    platform::make_runnable(to)?;
+    Ok(Sha256::digest(&program)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
 }
 fn read_version(text: &str) -> Result<(String, u64)> {
     let words: Vec<_> = text.split_whitespace().collect();
@@ -796,9 +772,9 @@ fn read_version(text: &str) -> Result<(String, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::{net::TcpListener, sync::mpsc};
+    use tokio::sync::mpsc;
 
-    fn prefs() -> Prefs {
+    pub fn prefs() -> Prefs {
         Prefs {
             name: "Ghostify (test)".into(),
             volume: 33,
@@ -807,6 +783,116 @@ mod tests {
             key_saved: true,
         }
     }
+    #[test]
+    fn preferences_keep_lines_that_are_not_ours() {
+        let new = merge_prefs("autologin=1\naudio.normalize_v2=false\n", &prefs());
+        assert_eq!(
+            new,
+            "autologin=1\naudio.play_bitrate_enumeration=5\n\
+             audio.play_bitrate_non_metered_enumeration=5\naudio.normalize_v2=true\n"
+        );
+        assert_eq!(merge_prefs(&new, &prefs()), new);
+        let data = std::env::temp_dir().join(format!("ghostify-prefs-{}", std::process::id()));
+        std::fs::create_dir_all(data.join("settings/Users/someone")).unwrap();
+        std::fs::write(data.join("settings/Users/someone/prefs"), "kept=1\n").unwrap();
+        write_prefs(&data, &prefs());
+        assert!(
+            std::fs::read_to_string(data.join("settings/Users/someone/prefs"))
+                .unwrap()
+                .starts_with("kept=1\naudio.play_bitrate_enumeration=5\n")
+        );
+        std::fs::remove_dir_all(&data).unwrap();
+        assert!(
+            !merge_prefs(
+                &new,
+                &Prefs {
+                    quality: None,
+                    ..prefs()
+                }
+            )
+            .contains("bitrate")
+        );
+    }
+    #[test]
+    fn version_line_is_understood() {
+        assert_eq!(
+            read_version("soloist 2.0.0 build 1790000000\n").unwrap(),
+            ("2.0.0".into(), 1_790_000_000)
+        );
+        assert!(read_version("something else").is_err());
+    }
+
+    /// Run by hand: cargo test real_ -- --ignored
+    fn is_running(pid: u32) -> bool {
+        if cfg!(unix) {
+            return Path::new(&format!("/proc/{pid}")).exists();
+        }
+        let output = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).contains(&pid.to_string())
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "downloads Soloist from Spotify"]
+    async fn real_player_downloads_starts_and_answers() {
+        let root = std::env::temp_dir().join(format!("ghostify-real-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let (cmd, rx) = mpsc::unbounded_channel();
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let player = Player {
+            root: root.clone(),
+            http: reqwest::Client::new(),
+            prefs: Prefs {
+                key_saved: false,
+                ..prefs()
+            },
+            commands: rx,
+            events: tx,
+            program: None,
+        };
+        let task = tokio::spawn(player.run());
+        cmd.send(Cmd::SetKey("not-a-real-key".into())).unwrap();
+        let mut pid = None;
+        tokio::time::timeout(Duration::from_secs(50), async {
+            while let Some(event) = events.recv().await {
+                if let Event::Pid(p) = event {
+                    pid = p;
+                }
+                if !matches!(event, Event::Status(Status::Downloading(_))) {
+                    eprintln!("{event:?}");
+                }
+                if matches!(event, Event::Status(Status::Pairing(_))) {
+                    return;
+                }
+            }
+        })
+        .await
+        .expect("the player answers over its websocket");
+        #[cfg(unix)]
+        {
+            let line = std::fs::read(format!("/proc/{}/cmdline", pid.unwrap())).unwrap();
+            assert!(!String::from_utf8_lossy(&line).contains("not-a-real-key"));
+        }
+        assert!(is_running(pid.unwrap()));
+        cmd.send(Cmd::Quit).unwrap();
+        tokio::time::timeout(Duration::from_secs(8), task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!is_running(pid.unwrap()), "gone after quitting");
+        let log = std::fs::read_to_string(root.join("soloist.log")).unwrap();
+        assert!(log.contains("shutting down"), "it was killed: {log}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+/// The pretend player is a shell script.
+#[cfg(all(test, unix))]
+mod pretend_player_tests {
+    use super::{tests::prefs, *};
+    use tokio::{net::TcpListener, sync::mpsc};
+
     struct Rig {
         root: PathBuf,
         cmd: mpsc::UnboundedSender<Cmd>,
@@ -1002,94 +1088,5 @@ mod tests {
                 .contains("secret-key-1")
         );
         rig.finish().await;
-    }
-    #[test]
-    fn preferences_keep_lines_that_are_not_ours() {
-        let new = merge_prefs("autologin=1\naudio.normalize_v2=false\n", &prefs());
-        assert_eq!(
-            new,
-            "autologin=1\naudio.play_bitrate_enumeration=5\n\
-             audio.play_bitrate_non_metered_enumeration=5\naudio.normalize_v2=true\n"
-        );
-        assert_eq!(merge_prefs(&new, &prefs()), new);
-        let data = std::env::temp_dir().join(format!("ghostify-prefs-{}", std::process::id()));
-        std::fs::create_dir_all(data.join("settings/Users/someone")).unwrap();
-        std::fs::write(data.join("settings/Users/someone/prefs"), "kept=1\n").unwrap();
-        write_prefs(&data, &prefs());
-        assert!(
-            std::fs::read_to_string(data.join("settings/Users/someone/prefs"))
-                .unwrap()
-                .starts_with("kept=1\naudio.play_bitrate_enumeration=5\n")
-        );
-        std::fs::remove_dir_all(&data).unwrap();
-        assert!(
-            !merge_prefs(
-                &new,
-                &Prefs {
-                    quality: None,
-                    ..prefs()
-                }
-            )
-            .contains("bitrate")
-        );
-    }
-    #[test]
-    fn version_line_is_understood() {
-        assert_eq!(
-            read_version("soloist 2.0.0 build 1790000000\n").unwrap(),
-            ("2.0.0".into(), 1_790_000_000)
-        );
-        assert!(read_version("something else").is_err());
-    }
-
-    /// Run by hand: cargo test real_ -- --ignored
-    #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "downloads Soloist from Spotify"]
-    async fn real_player_downloads_starts_and_answers() {
-        let root = std::env::temp_dir().join(format!("ghostify-real-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
-        let (cmd, rx) = mpsc::unbounded_channel();
-        let (tx, mut events) = mpsc::unbounded_channel();
-        let player = Player {
-            root: root.clone(),
-            http: reqwest::Client::new(),
-            prefs: Prefs {
-                key_saved: false,
-                ..prefs()
-            },
-            commands: rx,
-            events: tx,
-            program: None,
-        };
-        let task = tokio::spawn(player.run());
-        cmd.send(Cmd::SetKey("not-a-real-key".into())).unwrap();
-        let mut pid = None;
-        tokio::time::timeout(Duration::from_secs(50), async {
-            while let Some(event) = events.recv().await {
-                if let Event::Pid(p) = event {
-                    pid = p;
-                }
-                if !matches!(event, Event::Status(Status::Downloading(_))) {
-                    eprintln!("{event:?}");
-                }
-                if matches!(event, Event::Status(Status::Pairing(_))) {
-                    return;
-                }
-            }
-        })
-        .await
-        .expect("the player answers over its websocket");
-        let line = std::fs::read(format!("/proc/{}/cmdline", pid.unwrap())).unwrap();
-        assert!(!String::from_utf8_lossy(&line).contains("not-a-real-key"));
-        cmd.send(Cmd::Quit).unwrap();
-        tokio::time::timeout(Duration::from_secs(8), task)
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(
-            !Path::new(&format!("/proc/{}", pid.unwrap())).exists(),
-            "the player is gone after quitting"
-        );
-        std::fs::remove_dir_all(&root).unwrap();
     }
 }

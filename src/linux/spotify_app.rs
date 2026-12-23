@@ -1,7 +1,10 @@
 //! Plays through Spotify's own app when Soloist doesn't work.
 use std::{path::Path, process::Stdio};
 
-pub fn spotify_command() -> Option<Vec<String>> {
+pub fn is_installed() -> bool {
+    find_command().is_some()
+}
+fn find_command() -> Option<Vec<String>> {
     let home = std::env::var("HOME").unwrap_or_default();
     if let Some(found) = [
         "/usr/bin/spotify",
@@ -25,9 +28,9 @@ pub fn spotify_command() -> Option<Vec<String>> {
             .to_vec()
     })
 }
-pub fn open_spotify() -> std::io::Result<()> {
+pub fn open() -> std::io::Result<()> {
     let command =
-        spotify_command().ok_or_else(|| std::io::Error::other("Spotify's app isn't installed"))?;
+        find_command().ok_or_else(|| std::io::Error::other("Spotify's app isn't installed"))?;
     // A separate process group keeps it running when Ghostify closes.
     use std::os::unix::process::CommandExt;
     let mut child = std::process::Command::new(&command[0])
@@ -39,11 +42,4 @@ pub fn open_spotify() -> std::io::Result<()> {
         .spawn()?;
     std::thread::spawn(move || child.wait());
     Ok(())
-}
-/// The name Spotify's app uses for this computer in device lists.
-pub fn this_computer() -> String {
-    std::fs::read_to_string("/proc/sys/kernel/hostname")
-        .unwrap_or_default()
-        .trim()
-        .to_owned()
 }

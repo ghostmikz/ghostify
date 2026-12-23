@@ -11,10 +11,10 @@ mod wax;
 
 use crate::{
     art::{Cover, Covers},
-    autostart::Autostart,
     core::{Account, Ask, Content, Handle, News, PlacedSong, Sleep},
     lyrics::Lyrics,
     model::*,
+    platform::{self, autostart::Autostart},
     soloist::{Cmd, Event, Status},
     spectrum::Analyzer,
     store::{Dirs, Look, Settings, Sizes, Theme, Visualizer, WaxColor},
@@ -1231,7 +1231,7 @@ impl App {
     }
     fn apply_theme(&mut self, ctx: &egui::Context) {
         let light = match self.settings.theme {
-            Theme::System => crate::scheme::DESKTOP_IS_LIGHT.load(Ordering::Relaxed),
+            Theme::System => platform::DESKTOP_IS_LIGHT.load(Ordering::Relaxed),
             theme => theme == Theme::Light,
         };
         if self.applied_theme == Some(light) {
@@ -1295,10 +1295,11 @@ impl App {
         self.request_lyrics();
     }
     fn corner_radius(&self, ctx: &egui::Context) -> u8 {
-        let flat = ctx.input(|i| {
-            i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)
-        });
-        if flat { 0 } else { 12 }
+        if fills_screen(ctx) {
+            0
+        } else {
+            platform::WINDOW_CORNER_RADIUS
+        }
     }
 
     /// Drag to move, double-click to maximize.
@@ -1359,7 +1360,7 @@ impl App {
     }
     fn handle_resize_edges(&self, ui: &Ui, window: Rect) {
         use egui::ResizeDirection as D;
-        if self.corner_radius(ui.ctx()) == 0 {
+        if fills_screen(ui.ctx()) {
             return;
         }
         let Some(p) = ui.input(|i| i.pointer.latest_pos()) else {
@@ -1841,7 +1842,7 @@ impl App {
             let moving = self.analyzer.update(&core.audio_tap, playing, dt);
             if playing || moving {
                 match pace {
-                    FrameRate::Full => ctx.request_repaint(),
+                    FrameRate::Full => motion::request_next_frame(ctx),
                     FrameRate::Half => ctx.request_repaint_after(Duration::from_millis(33)),
                 }
             }
@@ -1854,6 +1855,7 @@ impl App {
     }
     fn draw_main_window(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        motion::pass_the_turn(&ctx);
         // The mini player is a child of this window, so minimize instead of closing.
         if ctx.input(|i| i.viewport().close_requested())
             && !self.quitting
@@ -1874,6 +1876,9 @@ impl App {
             },
         );
         let window = ui.max_rect();
+        if !has_room(window) {
+            return;
+        }
         let round = self.corner_radius(&ctx);
         let (max, full) = ctx.input(|i| {
             (
@@ -2027,6 +2032,9 @@ impl App {
         self.schedule_repaint(&ctx, FrameRate::Full);
         let _cover = on_cover(true);
         let window = ui.max_rect();
+        if !has_room(window) {
+            return;
+        }
         if self.mini_closing_at.is_none() && self.mini_visibility == 1.0 {
             self.remember_sizes(
                 &ctx,
@@ -2083,6 +2091,16 @@ impl Windows {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
+/// Windows shrinks a minimized window to a stub 27 points high, where nothing fits.
+fn has_room(window: Rect) -> bool {
+    const HIGHEST_STUB: f32 = 40.0;
+    window.height() > HIGHEST_STUB
+}
+fn fills_screen(ctx: &egui::Context) -> bool {
+    ctx.input(|i| {
+        i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)
+    })
+}
 impl eframe::App for Windows {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         let mut app = self.app();
@@ -2100,7 +2118,8 @@ impl eframe::App for Windows {
                 .with_inner_size(start)
                 .with_min_inner_size(Sizes::MIN_MINI)
                 .with_decorations(false)
-                .with_transparent(true);
+                .with_transparent(true)
+                .with_icon(theme::window_icon());
             ui.ctx()
                 .show_viewport_deferred(mini_viewport_id(), builder, move |ui, _| {
                     app.lock()
@@ -2200,6 +2219,9 @@ impl App {
     }
     pub fn mini_open(&self) -> bool {
         self.mini
+    }
+    pub fn demo_spinning_record(&mut self) {
+        self.settings.look = Look::Vinyl;
     }
     pub fn demo_mini(&mut self, ctx: &egui::Context, on: bool) {
         self.set_mini(ctx, on);

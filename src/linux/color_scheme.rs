@@ -1,9 +1,7 @@
 //! Follows the desktop's light or dark setting.
+use crate::platform::show_light;
 use futures_util::StreamExt;
 use mpris_server::zbus::{self, OwnedVariant, Variant};
-use std::sync::atomic::{AtomicBool, Ordering};
-
-pub static DESKTOP_IS_LIGHT: AtomicBool = AtomicBool::new(false);
 
 const NAMESPACE: &str = "org.freedesktop.appearance";
 const KEY: &str = "color-scheme";
@@ -16,7 +14,7 @@ fn parse_is_light(value: &Variant) -> Option<bool> {
         _ => None,
     }
 }
-pub async fn watch_color_scheme(wake: impl Fn()) {
+pub async fn watch(wake: impl Fn()) {
     if let Err(error) = watch_portal(wake).await {
         log::warn!("Can't tell if the desktop is light or dark: {error}");
     }
@@ -33,8 +31,7 @@ async fn watch_portal(wake: impl Fn()) -> zbus::Result<()> {
     let mut changes = portal.receive_signal("SettingChanged").await?;
     let set = |value: &Variant| {
         if let Some(light) = parse_is_light(value) {
-            DESKTOP_IS_LIGHT.store(light, Ordering::Relaxed);
-            wake();
+            show_light(light, &wake);
         }
     };
     let now: OwnedVariant = portal.call("Read", &(NAMESPACE, KEY)).await?;
@@ -54,6 +51,9 @@ async fn watch_portal(wake: impl Fn()) -> zbus::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::DESKTOP_IS_LIGHT;
+    use std::sync::atomic::Ordering;
+
     #[test]
     fn only_a_wish_for_dark_is_dark() {
         assert_eq!(parse_is_light(&Variant::U32(1)), Some(false));
@@ -69,7 +69,7 @@ mod tests {
     async fn real_desktop_says_light_or_dark() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         tokio::spawn(async move {
-            watch_color_scheme(move || {
+            watch(move || {
                 let _ = tx.send(DESKTOP_IS_LIGHT.load(Ordering::Relaxed));
             })
             .await

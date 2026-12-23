@@ -292,17 +292,22 @@ fn check_windows(windows: Windows, ctx: egui::Context) {
     std::thread::spawn(move || {
         let age = || windows.app().frame_age();
         let nap = |ms| std::thread::sleep(Duration::from_millis(ms));
+        windows.app().demo_spinning_record();
         nap(1500);
         ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::Minimized(true));
         ctx.request_repaint_of(egui::ViewportId::ROOT);
         nap(1500);
-        let worst = (0..40)
+        let ages: Vec<f32> = (0..60)
             .map(|_| {
-                nap(50);
+                nap(33);
                 age()
             })
-            .fold(0.0, f32::max);
-        println!("big window hidden: longest gap between mini frames {worst:.2} s");
+            .collect();
+        println!(
+            "big window hidden: mini frames are {:.0} ms old on average, {:.0} ms at worst",
+            ages.iter().sum::<f32>() / ages.len() as f32 * 1000.0,
+            ages.iter().copied().fold(0.0, f32::max) * 1000.0
+        );
         ctx.send_viewport_cmd_to(crate::ui::mini_viewport_id(), ViewportCommand::Close);
         ctx.request_repaint_of(crate::ui::mini_viewport_id());
         nap(2500);

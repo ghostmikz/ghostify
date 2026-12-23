@@ -1,9 +1,8 @@
 //! Opening Ghostify when the user logs in, with the desktop's own list of startup apps.
+use crate::platform::IN_TRAY;
 use std::path::{Path, PathBuf};
 
 const FILE_NAME: &str = "dev.ghostmikz.Ghostify.desktop";
-/// Starts without a window, with just the tray icon.
-pub const IN_TRAY: &str = "--in-tray";
 
 pub struct Autostart {
     file: PathBuf,

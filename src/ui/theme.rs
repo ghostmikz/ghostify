@@ -229,7 +229,6 @@ icons! {
     Settings => "settings",
     More => "more",
     Note => "note",
-    Ghost => "ghost",
     LogoLight => "logo_light",
     LogoDark => "logo_dark",
     Clock => "clock",
@@ -256,6 +255,25 @@ pub fn raster(icon: Icon, pixels: u32) -> Option<egui::ColorImage> {
         [pixels as usize; 2],
         map.data(),
     ))
+}
+/// RGBA bytes that aren't multiplied by their alpha, as window and tray icons need them.
+pub fn icon_bytes(image: &egui::ColorImage) -> Vec<u8> {
+    image
+        .pixels()
+        .iter()
+        .flat_map(|pixel| pixel.to_srgba_unmultiplied())
+        .collect()
+}
+/// The picture of the window in the taskbar.
+pub fn window_icon() -> egui::IconData {
+    const SIZE: u32 = 256;
+    raster(Icon::LogoDark, SIZE)
+        .map(|image| egui::IconData {
+            rgba: icon_bytes(&image),
+            width: SIZE,
+            height: SIZE,
+        })
+        .unwrap_or_default()
 }
 pub fn rasterize_svg(svg: &[u8], width: u32, height: u32) -> Option<egui::ColorImage> {
     use resvg::{tiny_skia, usvg};

@@ -7,7 +7,7 @@
 
 # Ghostify
 
-**A Spotify player for the Linux desktop, written from scratch in Rust.**<br>
+**A Spotify player for Linux and Windows, written from scratch in Rust.**<br>
 The player takes its colours from the album you're listening to.
 
 [Install](#install) &nbsp;·&nbsp; [First start](#first-start) &nbsp;·&nbsp; [Shortcuts](#shortcuts) &nbsp;·&nbsp; [How it works](#how-it-works)
@@ -82,6 +82,16 @@ cd ghostify
 
 Ghostify then appears among your apps. `./install.sh remove` takes it out again.
 
+**Windows** is new here and needs Windows 10 (version 2004) or newer. The program is a single file, `ghostify.exe`, which is built on Linux for now:
+
+```sh
+sudo apt install gcc-mingw-w64-x86-64
+rustup target add x86_64-pc-windows-gnu
+cargo build --release --target x86_64-pc-windows-gnu
+```
+
+It ends up in `target/x86_64-pc-windows-gnu/release/`. Copy it anywhere on the Windows computer and open it. The first time music starts, Windows asks whether `soloist` may use the network: choose Allow, so the Spotify app can find it.
+
 ## First start
 
 1. **Connect your account.** Create an app in the [Spotify dashboard](https://developer.spotify.com/dashboard), set its redirect address to `http://127.0.0.1:8989/login`, and paste its Client ID into Ghostify.
@@ -132,8 +142,8 @@ For Replay, Ghostify also keeps its own count of what you play. That count stays
 | `src/spectrum.rs` | Turns the sound into the visualizer |
 | `src/lyrics.rs` | Finds and times the lyrics |
 | `src/history.rs` | Counts what you play here, for Replay |
-| `src/tray.rs` | The icon in the top bar |
-| `src/backup.rs` | Opens Spotify's own app |
+| `src/linux/`, `src/windows/` | What differs between the two: tray icon, media keys, saved sign-in, sound for the visualizer |
+| `src/platform.rs` | Picks one of those, and holds what they share |
 | `src/ui/` | The window, drawn with [egui](https://github.com/emilk/egui) |
 
 ```sh

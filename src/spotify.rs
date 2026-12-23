@@ -1,5 +1,5 @@
 //! Spotify sign-in and Web API client.
-use crate::store;
+use crate::platform::sign_in;
 use anyhow::{Context, Result, bail};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use reqwest::{Client, Method};
@@ -134,7 +134,7 @@ impl Spotify {
     }
     pub async fn sign_out(&self) {
         *self.session.lock().await = None;
-        if let Err(error) = store::delete_token().await {
+        if let Err(error) = sign_in::delete_token().await {
             log::warn!("Couldn't remove the saved sign-in: {error}");
         }
     }
@@ -177,7 +177,7 @@ impl Spotify {
                     .filter(|t| *t != session.refresh)
                 {
                     session.refresh = next.into();
-                    if let Err(error) = store::save_token(next).await {
+                    if let Err(error) = sign_in::save_token(next).await {
                         log::error!("Couldn't save the renewed sign-in: {error}");
                     }
                 }
@@ -191,7 +191,7 @@ impl Spotify {
             other => {
                 let first = session.backoff.failures() == 0;
                 let wait = session.backoff.next_delay();
-                session.retry_at = Some(now + wait);
+                session.retry_at = Some(Instant::now() + wait);
                 if first {
                     let why = other
                         .map(|(s, _)| s.to_string())
@@ -344,7 +344,7 @@ impl Spotify {
                     .unwrap_or("no reason given")
             );
         };
-        store::save_token(refresh)
+        sign_in::save_token(refresh)
             .await
             .context("Couldn't save the sign-in in your keyring")?;
         self.resume(client_id, refresh.into()).await;
@@ -359,22 +359,13 @@ fn random_token(bytes: usize) -> String {
 pub fn valid_client_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
-/// Doesn't wait, because some desktops keep xdg-open running.
 pub fn open_in_browser(url: &str) {
     // The random-input test clicks every button.
     if cfg!(test) {
         return;
     }
-    match std::process::Command::new("xdg-open")
-        .arg(url)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-    {
-        Ok(mut child) => {
-            std::thread::spawn(move || child.wait());
-        }
-        Err(error) => log::warn!("Couldn't open the browser: {error}"),
+    if let Err(error) = crate::platform::open_in_browser(url) {
+        log::warn!("Couldn't open the browser: {error}");
     }
 }
 

@@ -1,6 +1,9 @@
 //! The record and tonearm from Ghostly for Android. The drawing comes from
 //! ReChord (https://github.com/dabestakoh/ReChord, GPLv3).
-use super::{motion::Slide, *};
+use super::{
+    motion::{Slide, request_next_frame},
+    *,
+};
 use crate::store::Finish;
 use eframe::egui::{
     ColorImage, Pos2, TextureId,
@@ -94,7 +97,7 @@ impl App {
         );
         if self.playback.playing || self.record_speed > 0.01 || far || self.record_swap.is_running()
         {
-            ui.ctx().request_repaint();
+            request_next_frame(ui.ctx());
         }
 
         let grooves = self.cached_texture(ui.ctx(), "grooves", || render_grooves(960));

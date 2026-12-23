@@ -544,7 +544,7 @@ impl App {
                     }
                 }
             }
-            if crate::backup::spotify_command().is_some() {
+            if crate::platform::spotify_app::is_installed() {
                 ui.separator();
                 if ui
                     .button("Use Spotify's own app")
@@ -1733,8 +1733,11 @@ impl App {
         }
         ui.scope(|ui| {
             ui.set_opacity(ui.opacity() * t);
-            ui.painter()
-                .rect_filled(window, 12.0, Color32::from_black_alpha(150));
+            ui.painter().rect_filled(
+                window,
+                self.corner_radius(ui.ctx()),
+                Color32::from_black_alpha(150),
+            );
             self.look_button(ui, "mini-look", window.min + vec2(20.0, 20.0), 15.0);
             self.mini_tools(
                 ui,
