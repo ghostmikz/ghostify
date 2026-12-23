@@ -169,8 +169,6 @@ flowchart LR
 
 The sound comes from Soloist, Spotify's own player. Ghostify downloads it, starts it, keeps it up to date and restarts it if it stops. It plays straight to your speakers, and the visualizer only listens to a copy, so it can't disturb the music.
 
-For Replay, Ghostify also keeps its own count of what you play. That count stays on your computer.
-
 <details>
 <summary><b>For developers</b></summary>
 
@@ -183,7 +181,6 @@ For Replay, Ghostify also keeps its own count of what you play. That count stays
 | `src/core.rs` | Connects those to the window |
 | `src/spectrum.rs` | Turns the sound into the visualizer |
 | `src/lyrics.rs` | Finds and times the lyrics |
-| `src/history.rs` | Counts what you play here, for Replay |
 | `src/linux/`, `src/macos/`, `src/windows/` | What differs between the three: tray icon, media keys, saved sign-in, sound for the visualizer |
 | `src/platform.rs` | Picks one of those, and holds what they share |
 | `src/ui/` | The window, drawn with [egui](https://github.com/emilk/egui) |

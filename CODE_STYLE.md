@@ -13,7 +13,7 @@ Run `./check.sh` before every commit. It must pass: formatting, lints and tests.
 - Functions that do something start with a verb: `load_library`, `parse_devices`. Ones that only return a value may be named after it: `final_track`. Yes-or-no questions start with `is_` or `has_`.
 - Times end in `_at`, durations in milliseconds in `_ms`.
 - One-letter names are only for coordinates (`x`, `y`), animation progress (`t`), loop counters (`i`) and one-line closures.
-- Don't rename fields of types that derive `Serialize`. They are the names in people's saved settings, history and pages.
+- Don't rename fields of types that derive `Serialize`. They are the names in people's saved settings and pages.
 
 ## Comments
 

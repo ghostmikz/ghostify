@@ -1,7 +1,6 @@
 //! Runs everything that waits on the network or the player, off the UI thread. The window sends an
 //! [`Ask`] and hears back through [`News`].
 use crate::{
-    history::History,
     lyrics::{self, Lyrics},
     model::*,
     platform::{self, Remote, TrayFlags},
@@ -195,8 +194,6 @@ pub struct Content {
     pub error: Option<String>,
     /// Where the next search results start, if there are more.
     pub more_from: Option<usize>,
-    /// Total songs played on this computer, for the Replay page.
-    pub plays: usize,
 }
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -234,7 +231,6 @@ struct Shared {
     route: Mutex<Option<Device>>,
     route_changed_at: Mutex<Instant>,
     state_updated_at: Mutex<Instant>,
-    history: Mutex<History>,
     keep_playing: AtomicBool,
     /// Upcoming songs in the local player. `None` until it has reported them.
     player_queue: Mutex<Option<Vec<Track>>>,
@@ -279,7 +275,6 @@ impl Handle {
             events: events_tx,
             program: None,
         };
-        let played = History::load(&dirs.state.join("history.jsonl"));
         let core: Core = Arc::new(Shared {
             last_played: Mutex::new(store::load_json(&dirs.state.join("last.json"))),
             account: Mutex::new(store::load_json(&dirs.cache.join("account.json"))),
@@ -297,7 +292,6 @@ impl Handle {
             route: Default::default(),
             route_changed_at: Mutex::new(Instant::now()),
             state_updated_at: Mutex::new(Instant::now()),
-            history: Mutex::new(played),
             keep_playing: AtomicBool::new(settings.keep_playing),
             player_queue: Default::default(),
             autoplay: Default::default(),
@@ -306,6 +300,7 @@ impl Handle {
             page_loads: Default::default(),
         });
         let (now, now_rx) = watch::channel(Playback::default());
+        delete_play_count(&core);
         let flags = Arc::new(TrayFlags::default());
         flags.wanted.store(settings.tray, Ordering::Relaxed);
         let remote = Remote {
@@ -1034,7 +1029,6 @@ fn on_playback_change(
             fade_out_and_pause(core.clone());
         }
     }
-    lock(&core.history).record(state, &core.dirs.state.join("history.jsonl"));
 }
 fn on_tick(core: &Core) {
     let state = lock(&core.state).clone();
@@ -1792,6 +1786,20 @@ async fn local_device_id(core: &Core) -> Result<String, ApiError> {
     ))
 }
 
+/// Version 0.1.0 kept a list of the songs played on this computer.
+fn delete_play_count(core: &Shared) {
+    for file in [
+        core.dirs.state.join("history.jsonl"),
+        core.page_path("replay:here"),
+    ] {
+        match std::fs::remove_file(&file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                log::warn!("Couldn't delete the old list of songs: {error}");
+            }
+            _ => {}
+        }
+    }
+}
 /// Shows the saved copy at once, then updates it.
 async fn load_page(core: Core, key: String) {
     let load_id = core.begin_load(&key);
@@ -1809,15 +1817,6 @@ async fn load_page(core: Core, key: String) {
         _ if key == "home" => load_home(&core).await,
         _ if key == "library" => load_library(&core).await,
         "short_term" | "medium_term" | "long_term" => load_replay(&core, uri_kind(&key)).await,
-        "here" => {
-            let (tracks, count) = lock(&core.history).most_played();
-            Ok(Some(Content {
-                tracks,
-                plays: count,
-                done: true,
-                ..Default::default()
-            }))
-        }
         _ if key.starts_with("search:") => load_search(&core, &key[7..]).await,
         "playlist" => load_track_list(&core, &key, &saved, load_id).await,
         "album" => load_album(&core, &key).await,
@@ -2398,7 +2397,6 @@ mod tests {
             route: Default::default(),
             route_changed_at: Mutex::new(Instant::now()),
             state_updated_at: Mutex::new(Instant::now()),
-            history: Default::default(),
             keep_playing: AtomicBool::new(true),
             player_queue: Default::default(),
             autoplay: Default::default(),
@@ -2424,6 +2422,25 @@ mod tests {
         std::fs::remove_dir_all(core.dirs.config.parent().unwrap()).unwrap();
     }
 
+    #[tokio::test]
+    async fn the_old_list_of_played_songs_is_deleted_and_nothing_else() {
+        let (core, _heard, _seen, _cmds) = pretend(|_, _, _| token()).await;
+        let old = [
+            core.dirs.state.join("history.jsonl"),
+            core.page_path("replay:here"),
+        ];
+        let kept = [
+            core.dirs.state.join("last.json"),
+            core.page_path("replay:short_term"),
+        ];
+        for file in old.iter().chain(&kept) {
+            std::fs::write(file, "{}").unwrap();
+        }
+        delete_play_count(&core);
+        delete_play_count(&core);
+        assert!(old.iter().all(|f| !f.exists()));
+        assert!(kept.iter().all(|f| f.exists()));
+    }
     #[tokio::test(flavor = "multi_thread")]
     async fn the_library_lists_every_followed_artist() {
         let (core, _heard, _seen, _cmds) = pretend(|line, _, _| {
