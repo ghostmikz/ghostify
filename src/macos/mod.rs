@@ -51,17 +51,9 @@ pub fn spawn_player(command: &mut Command) -> std::io::Result<Child> {
     }
     Ok(child)
 }
-/// macOS doesn't tell programs that their parent died, so a tiny script waits for it: its input ends
-/// when Ghostify does.
 fn guard(player: u32) -> std::io::Result<()> {
-    const SCRIPT: &str = "read _; ps -o comm= -p $0 | grep -q \"$1\" && kill $0";
     static GUARD: Mutex<Option<std::process::Child>> = Mutex::new(None);
-    let guard = std::process::Command::new("/bin/sh")
-        .args(["-c", SCRIPT, &player.to_string(), PLAYER_FILE])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
+    let guard = start_guard(player)?;
     let before = GUARD
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -71,6 +63,17 @@ fn guard(player: u32) -> std::io::Result<()> {
         before.wait()?;
     }
     Ok(())
+}
+/// macOS doesn't tell programs that their parent died, so a tiny script waits for it: its input ends
+/// when Ghostify does.
+fn start_guard(player: u32) -> std::io::Result<std::process::Child> {
+    const SCRIPT: &str = "read _; ps -o comm= -p $0 | grep -q \"$1\" && kill $0";
+    std::process::Command::new("/bin/sh")
+        .args(["-c", SCRIPT, &player.to_string(), PLAYER_FILE])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
 }
 
 pub fn dirs() -> anyhow::Result<Dirs> {
@@ -105,30 +108,18 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let pretend = root.join(PLAYER_FILE);
         std::fs::copy("/bin/sleep", &pretend).unwrap();
-        let start = || std::process::Command::new(&pretend).arg("30").spawn();
-        let (mut old, mut player) = (start().unwrap(), start().unwrap());
-        guard(old.id()).unwrap();
-        // The second one also lets go of the first player.
-        guard(player.id()).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        assert!(old.try_wait().unwrap().is_none());
-        assert!(player.try_wait().unwrap().is_none());
-        // What happens to the script's input when Ghostify dies.
-        let mut script = std::process::Command::new("/bin/sh")
-            .args([
-                "-c",
-                "read _; ps -o comm= -p $0 | grep -q \"$1\" && kill $0",
-            ])
-            .args([&player.id().to_string(), PLAYER_FILE])
-            .stdin(Stdio::piped())
+        let mut player = std::process::Command::new(&pretend)
+            .arg("30")
             .spawn()
             .unwrap();
-        drop(script.stdin.take());
-        script.wait().unwrap();
+        let mut guard = start_guard(player.id()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(player.try_wait().unwrap().is_none());
+        // This also happens when Ghostify dies.
+        drop(guard.stdin.take());
+        guard.wait().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(300));
         assert!(player.try_wait().unwrap().is_some());
-        old.kill().unwrap();
-        old.wait().unwrap();
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

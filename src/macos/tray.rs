@@ -2,8 +2,10 @@
 use super::main_thread;
 use crate::{
     model::Playback,
-    platform::{Remote, TrayFlags},
-    tray_menu::{self, build_menu, describe},
+    platform::{
+        Remote, TrayFlags,
+        tray_menu::{self, build_menu, describe},
+    },
     ui::theme::{icon_bytes, rasterize_svg},
 };
 use anyhow::Context;

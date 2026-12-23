@@ -822,7 +822,6 @@ mod tests {
         assert!(read_version("something else").is_err());
     }
 
-    /// Run by hand: cargo test real_ -- --ignored
     #[cfg(unix)]
     fn is_running(pid: u32) -> bool {
         unsafe { libc::kill(pid as i32, 0) == 0 }

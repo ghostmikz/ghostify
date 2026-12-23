@@ -13,8 +13,6 @@ mod soloist;
 mod spectrum;
 mod spotify;
 mod store;
-#[cfg(not(target_os = "linux"))]
-mod tray_menu;
 mod ui;
 
 use eframe::egui;

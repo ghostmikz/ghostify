@@ -21,6 +21,9 @@ mod system;
 #[cfg(windows)]
 #[path = "windows/mod.rs"]
 mod system;
+#[cfg(not(target_os = "linux"))]
+#[path = "tray_menu.rs"]
+mod tray_menu;
 #[cfg(unix)]
 #[path = "unix.rs"]
 mod unix;

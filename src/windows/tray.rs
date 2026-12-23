@@ -1,8 +1,10 @@
 //! The icon in the corner of the taskbar, for when the window is closed but music keeps playing.
 use crate::{
     model::Playback,
-    platform::{Remote, TrayAction, TrayFlags},
-    tray_menu::{self, build_menu, describe},
+    platform::{
+        Remote, TrayAction, TrayFlags,
+        tray_menu::{self, build_menu, describe},
+    },
     ui::theme::{Icon, icon_bytes, raster},
 };
 use std::sync::{
@@ -23,6 +25,7 @@ use windows::Win32::{
 const ICON_SIZE: u32 = 32;
 /// Tells the icon's thread to look at its orders.
 const NEW_ORDER: u32 = WM_APP + 1;
+
 enum Order {
     Show(Box<Playback>),
     Remove,

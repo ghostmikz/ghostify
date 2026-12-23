@@ -7,9 +7,11 @@ use objc2::{
 };
 use objc2_foundation::{
     MainThreadMarker, NSAppleEventDescriptor, NSAppleEventManager, NSDistributedNotificationCenter,
-    ns_string,
+    NSString,
 };
 
+/// What a second Ghostify calls out before it quits.
+const RAISE: &str = "dev.ghostmikz.Ghostify.raise";
 const CORE_EVENTS: u32 = u32::from_be_bytes(*b"aevt");
 const OPEN_AGAIN: u32 = u32::from_be_bytes(*b"rapp");
 
@@ -17,7 +19,7 @@ pub fn raise_running_instance() -> anyhow::Result<()> {
     unsafe {
         NSDistributedNotificationCenter::defaultCenter()
             .postNotificationName_object_userInfo_deliverImmediately(
-                ns_string!("dev.ghostmikz.Ghostify.raise"),
+                &NSString::from_str(RAISE),
                 None,
                 None,
                 true,
@@ -61,13 +63,13 @@ pub fn listen(remote: Remote) {
             ];
             NSDistributedNotificationCenter::defaultCenter()
                 .addObserverForName_object_queue_usingBlock(
-                    Some(ns_string!("dev.ghostmikz.Ghostify.raise")),
+                    Some(&NSString::from_str(RAISE)),
                     None,
                     None,
                     &raise,
                 );
         }
-        // Both listen for as long as the app runs, and neither list keeps its listener alive.
+        // The event manager doesn't keep its listener alive, and this one listens until the app quits.
         std::mem::forget(dock);
     });
 }

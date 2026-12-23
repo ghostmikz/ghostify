@@ -173,9 +173,7 @@ unsafe fn describe(
         );
         if let Some(picture) = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(cover)) {
             let size = picture.size();
-            let draw = RcBlock::new(move |_: CGSize| {
-                NonNull::new(Retained::as_ptr(&picture).cast_mut()).expect("a picture")
-            });
+            let draw = RcBlock::new(move |_: CGSize| NonNull::from(&*picture));
             let artwork = MPMediaItemArtwork::initWithBoundsSize_requestHandler(
                 MPMediaItemArtwork::alloc(),
                 size,
