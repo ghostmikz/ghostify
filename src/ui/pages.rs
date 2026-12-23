@@ -3,6 +3,16 @@ use super::*;
 
 const ROW_HEIGHT: f32 = 54.0;
 const PAGE_PADDING: f32 = 30.0;
+const HEADER_COVER_SIZE: f32 = 208.0;
+pub const HEADER_RADIUS: f32 = 16.0;
+pub const TILE_RADIUS: f32 = 14.0;
+
+fn header_cover_rect(page_corner: Pos2) -> Rect {
+    Rect::from_min_size(
+        page_corner + vec2(PAGE_PADDING, 14.0),
+        Vec2::splat(HEADER_COVER_SIZE),
+    )
+}
 
 impl App {
     pub fn show_page(&mut self, ui: &mut Ui, area: Rect) {
@@ -73,6 +83,10 @@ impl App {
                     }
                     allocate_space(ui, 28.0);
                 });
+        });
+        ui.scope(|ui| {
+            ui.set_clip_rect(clip);
+            self.paint_cover_flight(ui, &key, header_cover_rect(clip.min));
         });
         self.top_bar(ui, area);
     }
@@ -392,11 +406,11 @@ impl App {
 
     fn header(&mut self, ui: &mut Ui, key: &str, page: &Content) {
         let row_rect = allocate_space(ui, 248.0);
-        let art = Rect::from_min_size(row_rect.min + vec2(PAGE_PADDING, 14.0), Vec2::splat(208.0));
+        let art = header_cover_rect(row_rect.min);
         let radius = if uri_kind(key) == "artist" {
-            104.0
+            HEADER_COVER_SIZE / 2.0
         } else {
-            16.0
+            HEADER_RADIUS
         };
         if key == "liked" {
             ui.painter().rect_filled(art, radius, ACCENT);
@@ -407,16 +421,9 @@ impl App {
                 76.0,
                 Color32::WHITE,
             );
-        } else {
-            ui.painter().add(
-                egui::Shadow {
-                    offset: [0, 10],
-                    blur: 34,
-                    spread: 0,
-                    color: Color32::from_black_alpha(120),
-                }
-                .as_shape(art, radius as u8),
-            );
+        } else if !self.guide_cover_flight(key, art, &page.card.art.large) {
+            ui.painter()
+                .add(motion::cover_shadow(1.0).as_shape(art, radius));
             self.cover(ui, art, &page.card.art.large, radius);
         }
         let x = art.right() + 30.0;
@@ -838,7 +845,11 @@ impl App {
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &card.name));
         let art = Rect::from_min_size(rect.min, Vec2::splat(rect.width()));
         let artist = uri_kind(&card.uri) == "artist";
-        let radius = if artist { art.width() / 2.0 } else { 14.0 };
+        let radius = if artist {
+            art.width() / 2.0
+        } else {
+            TILE_RADIUS
+        };
         self.cover(ui, art, &card.art.medium, radius);
         let hover =
             ui.ctx()
@@ -925,6 +936,7 @@ impl App {
         {
             self.play_all(&card.uri, false);
         } else if response.clicked() {
+            self.start_cover_flight(card, art);
             self.open_page(&card.uri);
         }
     }

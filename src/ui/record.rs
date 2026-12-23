@@ -1,6 +1,6 @@
 //! The record and tonearm from Ghostly for Android. The drawing comes from
 //! ReChord (https://github.com/dabestakoh/ReChord, GPLv3).
-use super::*;
+use super::{motion::Slide, *};
 use crate::store::Finish;
 use eframe::egui::{
     ColorImage, Pos2, TextureId,
@@ -9,6 +9,8 @@ use eframe::egui::{
 
 /// How far the arm extends past the record, relative to its radius.
 pub const ARM_OVERHANG: f32 = 0.3;
+/// The arm's position in the song when it waits beside the record.
+pub const ARM_AT_REST: f32 = -0.35;
 const LABEL_RATIO: f32 = 0.513;
 const ARM_LENGTH: f32 = 1.24;
 const DEGREES_PER_SECOND: f32 = 28.0;
@@ -38,7 +40,7 @@ impl RecordLayout {
     }
     /// The arm's angle when `part` of the song has played.
     fn arm_angle(&self, part: f32) -> f32 {
-        let groove = self.radius * egui::lerp(0.952..=0.565, part.clamp(-0.35, 1.0));
+        let groove = self.radius * egui::lerp(0.952..=0.565, part.clamp(ARM_AT_REST, 1.0));
         let (reach, to) = (self.radius * ARM_LENGTH, self.center - self.pivot);
         let cosine = (reach * reach + to.length_sq() - groove * groove)
             / (2.0 * reach * to.length()).max(1.0);
@@ -55,14 +57,11 @@ impl RecordLayout {
 impl App {
     pub fn record(&mut self, ui: &mut Ui, id: &str, area: Rect, track: &Track) {
         let place = RecordLayout::new(area);
-        let RecordLayout {
-            center,
-            radius,
-            pivot,
-        } = place;
+        let RecordLayout { radius, pivot, .. } = place;
         if radius < 8.0 {
             return;
         }
+        self.update_record_swap(ui, id, track);
         // Both windows may draw the record, so advance time only once.
         let dt = self.record_updated_at.elapsed().as_secs_f32().min(0.05);
         self.record_updated_at = Instant::now();
@@ -71,8 +70,11 @@ impl App {
         self.record_angle = (self.record_angle
             + dt * DEGREES_PER_SECOND.to_radians() * self.record_speed)
             % std::f32::consts::TAU;
+        let is_arm_away = self.record_swap.is_arm_away();
         let along = self.seeking.unwrap_or_else(|| {
-            if track.duration_ms == 0 {
+            if is_arm_away {
+                ARM_AT_REST
+            } else if track.duration_ms == 0 {
                 0.0
             } else {
                 self.position() as f32 / track.duration_ms as f32
@@ -83,14 +85,15 @@ impl App {
             * if self.seeking.is_some() {
                 1.0
             } else {
-                (dt * 5.0).min(1.0)
+                (dt * if is_arm_away { 10.0 } else { 5.0 }).min(1.0)
             };
         let raised = ui.ctx().animate_bool_with_time(
             Id::unique((id, "raised")),
-            !self.playback.playing || far,
+            !self.playback.playing || far || is_arm_away,
             0.25,
         );
-        if self.playback.playing || self.record_speed > 0.01 || far {
+        if self.playback.playing || self.record_speed > 0.01 || far || self.record_swap.is_running()
+        {
             ui.ctx().request_repaint();
         }
 
@@ -103,17 +106,7 @@ impl App {
             theme::rasterize_svg(include_bytes!("../../assets/images/arm.svg"), 1680, 390)
                 .unwrap_or_default()
         });
-        let body = Rect::from_center_size(center, Vec2::splat(radius * 2.0));
-        ui.painter().add(
-            egui::Shadow {
-                offset: [0, (radius * 0.06) as i8],
-                blur: (radius * 0.22) as u8,
-                spread: 0,
-                color: Color32::from_black_alpha(150),
-            }
-            .as_shape(body, (radius as u32).min(255) as u8),
-        );
-        self.paint_disc(ui, place, track, grooves);
+        self.paint_records(ui, place, track, grooves);
 
         let press = ui
             .interact(
@@ -191,60 +184,99 @@ impl App {
 }
 
 impl App {
-    fn paint_disc(&mut self, ui: &Ui, place: RecordLayout, track: &Track, grooves: TextureId) {
-        let RecordLayout { center, radius, .. } = place;
-        let finish = self.settings.finish;
+    /// Slides the old record out when a new album starts while the record is on screen.
+    fn update_record_swap(&mut self, ui: &Ui, id: &str, track: &Track) {
+        let drawn = Id::unique((id, "record drawn"));
+        let pass = ui.ctx().cumulative_pass_nr();
+        let last_pass = ui.ctx().data_mut(|d| {
+            let last_pass = d.get_temp::<u64>(drawn);
+            d.insert_temp(drawn, pass);
+            last_pass
+        });
+        let is_visible = last_pass.is_some_and(|last| pass.saturating_sub(last) <= 2);
+        let wax = &self.wax;
+        self.record_swap
+            .update(&track.album.uri, is_visible, || wax.current());
+    }
+    fn paint_records(&mut self, ui: &Ui, place: RecordLayout, track: &Track, grooves: TextureId) {
         let cover = self.covers.get(&track.art.large);
-        if finish == Finish::Picture
-            && let Some(cover) = &cover
-        {
-            for (texture, angle, tint) in [
-                (cover.texture.id(), self.record_angle, fg()),
-                (grooves, 0.0, white(0.58)),
-            ] {
-                ui.painter()
-                    .add(disc_mesh(center, radius, texture, angle, tint));
-            }
-            return;
-        }
         let wax = self.wax.texture(
             ui.ctx(),
-            finish,
+            self.settings.finish,
             self.settings.wax_color,
             cover.as_ref().map(|c| c.tint),
             &track.album.uri,
         );
-        if wax.is_none() {
-            ui.painter().circle_filled(center, radius, wax::BLACK_WAX);
+        if let Some((old, slide)) = self.record_swap.outgoing() {
+            let wax = old.wax.as_ref().map(|w| w.id());
+            self.paint_disc(ui, place, slide, old.cover.as_ref(), wax, grooves);
         }
-        let turn = if finish.is_turning() {
-            self.record_angle
-        } else {
-            0.0
-        };
+        let slide = self.record_swap.incoming();
+        self.paint_disc(ui, place, slide, cover.as_ref(), wax, grooves);
+        self.record_swap.remember_cover(cover);
+    }
+    fn paint_disc(
+        &self,
+        ui: &Ui,
+        place: RecordLayout,
+        slide: Slide,
+        cover: Option<&Arc<Cover>>,
+        wax: Option<TextureId>,
+        grooves: TextureId,
+    ) {
+        let radius = place.radius;
+        let center = place.center + vec2(slide.offset * radius, 0.0);
+        let turned = self.record_angle + slide.turn;
+        let mut painter = ui.painter().clone();
+        painter.multiply_opacity(slide.opacity);
+        painter.add(
+            egui::Shadow {
+                offset: [0, (radius * 0.06) as i8],
+                blur: (radius * 0.22) as u8,
+                spread: 0,
+                color: Color32::from_black_alpha(150),
+            }
+            .as_shape(
+                Rect::from_center_size(center, Vec2::splat(radius * 2.0)),
+                (radius as u32).min(255) as u8,
+            ),
+        );
+        let finish = self.settings.finish;
+        if finish == Finish::Picture
+            && let Some(cover) = cover
+        {
+            for (texture, angle, tint) in [
+                (cover.texture.id(), turned, fg()),
+                (grooves, 0.0, white(0.58)),
+            ] {
+                painter.add(disc_mesh(center, radius, texture, angle, tint));
+            }
+            return;
+        }
+        if wax.is_none() {
+            painter.circle_filled(center, radius, wax::BLACK_WAX);
+        }
+        let turn = if finish.is_turning() { turned } else { 0.0 };
         for (texture, angle) in wax.map(|w| (w, turn)).into_iter().chain([(grooves, 0.0)]) {
-            ui.painter()
-                .add(disc_mesh(center, radius, texture, angle, fg()));
+            painter.add(disc_mesh(center, radius, texture, angle, fg()));
         }
 
         let label = radius * LABEL_RATIO;
         match cover {
             Some(cover) => {
                 let texture = cover.texture.id();
-                ui.painter()
-                    .add(disc_mesh(center, label, texture, self.record_angle, fg()));
+                painter.add(disc_mesh(center, label, texture, turned, fg()));
             }
             None => {
-                ui.painter().circle_filled(center, label, card_fill());
+                painter.circle_filled(center, label, card_fill());
             }
         }
-        ui.painter().circle_stroke(
+        painter.circle_stroke(
             center,
             label - 0.8,
             Stroke::new(1.6, Color32::from_black_alpha(71)),
         );
-        ui.painter()
-            .circle_stroke(center, label * 0.94, Stroke::new(1.0, white(0.14)));
+        painter.circle_stroke(center, label * 0.94, Stroke::new(1.0, white(0.14)));
     }
 
     /// All finishes as little records. Returns the height used.
@@ -310,7 +342,7 @@ pub fn swatches_height(width: f32) -> f32 {
 }
 
 /// Rotates around `hold`, a point inside the image.
-fn rotated_mesh(
+pub fn rotated_mesh(
     at: Pos2,
     angle: f32,
     size: Vec2,
@@ -457,6 +489,6 @@ mod tests {
             (again.radius - place.radius).abs() < 0.01
                 && again.center.distance(place.center) < 0.01
         );
-        assert!(place.needle_position(-0.35).distance(place.center) > place.radius);
+        assert!(place.needle_position(ARM_AT_REST).distance(place.center) > place.radius);
     }
 }

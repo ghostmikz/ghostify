@@ -85,15 +85,6 @@ pub fn paint_texture(
 }
 
 impl App {
-    pub fn logo(&mut self, ui: &Ui, center: Pos2, size: f32) {
-        let icon = if is_light() {
-            Icon::LogoLight
-        } else {
-            Icon::LogoDark
-        };
-        self.icons
-            .paint(ui.painter(), icon, center, size, Color32::WHITE);
-    }
     pub fn icon_button(
         &mut self,
         ui: &mut Ui,

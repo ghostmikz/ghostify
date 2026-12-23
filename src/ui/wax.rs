@@ -88,6 +88,10 @@ impl Wax {
         }
         self.shown.as_ref().map(|(_, texture)| texture.id())
     }
+    /// The finish on screen now, even if a new one is still being drawn.
+    pub fn current(&self) -> Option<TextureHandle> {
+        self.shown.as_ref().map(|(_, texture)| texture.clone())
+    }
     fn prepare(&mut self, ctx: &egui::Context, key: Key) {
         if let Some((drawn, picture)) = &self.drawing
             && let Ok(picture) = picture.try_recv()

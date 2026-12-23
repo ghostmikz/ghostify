@@ -1,5 +1,6 @@
 //! The main window and the mini player window.
 mod kit;
+mod motion;
 mod pages;
 mod player;
 mod record;
@@ -166,6 +167,10 @@ pub struct App {
     record_speed: f32,
     arm_position: f32,
     record_updated_at: Instant,
+    record_swap: motion::RecordSwap,
+    like_burst: Option<motion::LikeBurst>,
+    cover_flight: Option<motion::CoverFlight>,
+    ghost: motion::SleepyGhost,
     needle_held: bool,
     /// Whether the full player collapses into the mini player instead of the bar.
     folding_to_mini: bool,
@@ -290,8 +295,12 @@ impl App {
             wax: Default::default(),
             record_angle: 0.0,
             record_speed: 0.0,
-            arm_position: -0.35,
+            arm_position: record::ARM_AT_REST,
             record_updated_at: Instant::now(),
+            record_swap: Default::default(),
+            like_burst: None,
+            cover_flight: None,
+            ghost: Default::default(),
             needle_held: false,
             folding_to_mini: false,
             mini_opening: false,
@@ -640,6 +649,10 @@ impl App {
     fn toggle_like(&mut self, uri: &str) {
         let on = !self.liked.get(uri).copied().unwrap_or(false);
         self.set_liked(vec![uri.to_owned()], on);
+        self.like_burst = on.then(|| motion::LikeBurst {
+            uri: uri.to_owned(),
+            started_at: Instant::now(),
+        });
     }
     fn set_liked(&mut self, uris: Vec<String>, on: bool) {
         self.liked.extend(uris.iter().map(|u| (u.clone(), on)));
@@ -1693,6 +1706,7 @@ impl App {
             }
         }
         if playing {
+            self.ghost.last_played_at = Instant::now();
             ctx.request_repaint_after(Duration::from_millis(250));
         }
         self.update_backdrop(ctx);
@@ -2167,6 +2181,21 @@ impl App {
                 self.status = Status::Failed("The player keeps stopping.".into());
             }
             "barhover" => self.demo_hover = true,
+            s if ["swap", "burst", "albumfly", "sleepy"]
+                .iter()
+                .any(|name| s.starts_with(name)) =>
+            {
+                if s.starts_with("swap") {
+                    self.player_open = true;
+                    self.settings.look = Look::Vinyl;
+                    self.side_panel = if s.contains("words") {
+                        Side::Lyrics
+                    } else {
+                        Side::None
+                    };
+                }
+                self.demo_motion(s, Instant::now() + crate::demo::SHOT_DELAY);
+            }
             s if s.starts_with("morph") => {
                 // Freeze the animation halfway.
                 self.settings.look = if s.contains("vinyl") {
@@ -2414,6 +2443,45 @@ mod tests {
         assert_eq!(shown(&mut bench).len(), 13);
         bench.app.sort = None;
         assert_eq!(shown(&mut bench)[0], "Song 1");
+    }
+
+    #[test]
+    fn liking_a_song_bursts_and_unliking_does_not() {
+        let mut bench = Bench::new();
+        let uri = "spotify:track:1";
+        bench.app.toggle_like(uri);
+        let burst = bench.app.like_burst.as_ref().unwrap();
+        assert!(burst.progress(uri).is_some());
+        assert!(burst.progress("spotify:track:2").is_none());
+        bench.app.toggle_like(uri);
+        assert!(bench.app.like_burst.is_none());
+    }
+
+    #[test]
+    fn a_flying_cover_is_dropped_when_its_page_fails_or_closes() {
+        let mut bench = Bench::new();
+        let page = "spotify:playlist:0";
+        let fly = |bench: &mut Bench| {
+            bench.app.cover_flight = Some(motion::CoverFlight {
+                page: page.into(),
+                url: String::new(),
+                from: Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0)),
+                started_at: Instant::now(),
+                target: None,
+            });
+            bench.step(vec![]);
+        };
+        fly(&mut bench);
+        let target = bench.app.cover_flight.as_ref().unwrap().target.unwrap();
+        assert_eq!(target.width(), 208.0);
+        bench.app.pages.get_mut(page).unwrap().error = Some("Offline".into());
+        bench.step(vec![]);
+        assert!(bench.app.cover_flight.is_none());
+        bench.app.pages.get_mut(page).unwrap().error = None;
+        fly(&mut bench);
+        bench.app.open_page("settings");
+        bench.step(vec![]);
+        assert!(bench.app.cover_flight.is_none());
     }
 
     #[test]

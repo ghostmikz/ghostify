@@ -188,7 +188,7 @@ macro_rules! icons {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub enum Icon { $($name),* }
         impl Icon {
-            fn svg(self) -> &'static [u8] {
+            pub fn svg(self) -> &'static [u8] {
                 match self {
                     $(Self::$name => {
                         include_bytes!(concat!("../../assets/icons/", $file, ".svg"))

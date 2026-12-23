@@ -106,6 +106,8 @@ struct Demo {
     done: Arc<AtomicUsize>,
     scenes: Vec<String>,
 }
+/// How long a scene runs before its picture is taken.
+pub const SHOT_DELAY: Duration = Duration::from_millis(1500);
 const SCENES: [&str; 26] = [
     "home",
     "playlist",
@@ -222,7 +224,7 @@ impl Demo {
                         vec![],
                     ),
                 )],
-                "album" => vec![(
+                name if name.starts_with("album") => vec![(
                     cards[0].uri.clone(),
                     page(cards[0].clone(), &tracks[..12], vec![]),
                 )],
@@ -329,7 +331,7 @@ impl eframe::App for Demo {
         }
         self.windows.app().demo_levels();
         self.windows.ui(ui, frame);
-        if self.since.elapsed() > Duration::from_millis(1500)
+        if self.since.elapsed() > SHOT_DELAY
             && !self.asked
             && !matches!(self.scenes[0].as_str(), "hidden" | "minisizes")
         {

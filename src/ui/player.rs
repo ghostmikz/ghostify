@@ -430,13 +430,18 @@ impl App {
     }
     fn like_button(&mut self, ui: &mut Ui, id: &str, at: Pos2, size: f32, uri: &str) {
         let liked = self.liked.get(uri).copied().unwrap_or(false);
+        let burst = self.like_burst.as_ref().and_then(|b| b.progress(uri));
+        if let Some(t) = burst {
+            motion::paint_sparks(ui.painter(), at, size, t);
+            ui.ctx().request_repaint();
+        }
         if self
             .icon_button(
                 ui,
                 id,
                 if liked { Icon::StarFilled } else { Icon::Star },
                 at,
-                size,
+                size * burst.map_or(1.0, motion::star_scale),
                 white(if liked { 1.0 } else { 0.66 }),
                 if liked {
                     "Remove from Liked Songs"
@@ -1058,7 +1063,7 @@ impl App {
                 .position(|v| *v == self.settings.look)
                 .unwrap_or(0);
             self.settings.look = Look::ALL[(at + 1) % Look::ALL.len()];
-            self.arm_position = -0.35;
+            self.arm_position = record::ARM_AT_REST;
             self.save_settings();
         }
     }
