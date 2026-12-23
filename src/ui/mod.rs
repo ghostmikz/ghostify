@@ -41,8 +41,8 @@ const PLAYER_BAR_HEIGHT: f32 = 96.0;
 /// The tray icon tries again every ten seconds, so this gives it a few chances.
 const TRAY_WAIT: Duration = Duration::from_secs(35);
 const QUEUE_PANEL_WIDTH: f32 = 310.0;
-/// The big window is stuck after missing more draws than this, in about a second. One can be a hiccup.
-const HICCUP_PASSES: u32 = 2;
+/// A big window that misses more draws in a row than this, in about a second, isn't on the screen.
+const MISSED_DRAWS_ALLOWED: u32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Side {
@@ -1310,7 +1310,7 @@ impl App {
     }
     /// The mini player only goes away when the big window draws, which it can't while minimized.
     fn hide_closed_mini(&self, ctx: &egui::Context) {
-        if self.passes_without_drawing > HICCUP_PASSES && !self.reopening {
+        if self.passes_without_drawing > MISSED_DRAWS_ALLOWED && !self.reopening {
             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
         }
         ctx.request_repaint_after(Duration::from_millis(100));
@@ -1337,7 +1337,7 @@ impl App {
         if self.big_frames_wanted == 0 || self.can_unminimize || self.reopening {
             return;
         }
-        if self.passes_without_drawing > HICCUP_PASSES {
+        if self.passes_without_drawing > MISSED_DRAWS_ALLOWED {
             self.reopening = true;
             ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
         }
@@ -1905,30 +1905,7 @@ impl App {
     fn draw_main_window(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         motion::pass_the_turn(&ctx);
-        self.passes_without_drawing = 0;
-        if self.big_frames_wanted > 0 {
-            self.big_frames_wanted -= 1;
-            ctx.request_repaint();
-        }
-        if self
-            .big_closed_at
-            .is_some_and(|at| at.elapsed() > Duration::from_secs(1))
-            && ctx.input(|i| i.viewport().focused == Some(true))
-        {
-            // The user brought it back.
-            self.big_closed_at = None;
-        }
-        // The mini player is a child of this window, so minimize instead of closing.
-        if ctx.input(|i| i.viewport().close_requested())
-            && !self.quitting
-            && !self.reopening
-            && self.mini
-            && self.stays_in_tray()
-        {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
-            self.big_closed_at = Some(Instant::now());
-        }
+        self.track_big_window(&ctx);
         self.handle_keys(&ctx);
         self.apply_theme(&ctx);
         self.schedule_repaint(
@@ -1970,102 +1947,7 @@ impl App {
             self.window_buttons(ui, window);
             self.sign_in(ui, window);
         } else {
-            let above = Rect::from_min_max(window.min, window.max - vec2(0.0, PLAYER_BAR_HEIGHT));
-            let panel = ctx.animate_bool_with_time_and_easing(
-                Id::unique("panel"),
-                self.queue_open,
-                0.18,
-                ease_out,
-            ) * QUEUE_PANEL_WIDTH;
-            let view = Rect::from_min_max(above.min, above.max - vec2(panel, 0.0));
-            let t = ctx.animate_bool_with_time_and_easing(
-                Id::unique("open"),
-                self.player_open,
-                0.42,
-                ease_in_out,
-            );
-            let t = self.demo_morph.unwrap_or(t);
-            if t < 1.0 {
-                self.title_bar(ui, window, true, TOP_BAR_HEIGHT);
-                self.sidebar(
-                    ui,
-                    Rect::from_min_size(window.min, vec2(SIDEBAR_WIDTH, above.height())),
-                );
-                let content =
-                    Rect::from_min_max(pos2(window.left() + SIDEBAR_WIDTH, window.top()), view.max);
-                self.show_page(ui, content);
-                self.player_setup(ui, content);
-            }
-            if t < 1.0 {
-                self.player_bar(
-                    ui,
-                    Rect::from_min_max(pos2(window.left(), above.bottom()), window.max),
-                );
-            }
-            if panel > 0.0 {
-                self.queue_panel(
-                    ui,
-                    Rect::from_min_max(
-                        pos2(above.right() - panel, above.top()),
-                        pos2(
-                            window.right(),
-                            egui::lerp(above.bottom()..=window.bottom(), t),
-                        ),
-                    ),
-                );
-            }
-            if t < 1.0 || panel > 0.0 {
-                self.window_buttons(ui, window);
-            }
-            if self.mini_opening && t < 0.1 {
-                self.open_mini(&ctx);
-            }
-            if t == 0.0 && !self.player_open && !self.mini_opening || t == 1.0 && self.player_open {
-                self.folding_to_mini = false;
-            }
-            if t > 0.0 {
-                let view = Rect::from_min_max(window.min, window.max - vec2(panel, 0.0));
-                let from = if self.folding_to_mini {
-                    Rect::from_center_size(
-                        view.center(),
-                        Vec2::from(self.settings.sizes.sanitized().mini).min(view.size()),
-                    )
-                } else {
-                    player::bar_rect(Rect::from_min_max(
-                        pos2(window.left(), above.bottom()),
-                        window.max,
-                    ))
-                };
-                // Let clicks through while the player closes.
-                egui::Area::new(Id::unique("player"))
-                    .order(egui::Order::Middle)
-                    .interactable(self.player_open)
-                    .fixed_pos(view.min)
-                    .constrain(false)
-                    .movable(false)
-                    .show(&ctx, |ui| {
-                        let _cover = on_cover(true);
-                        ui.set_clip_rect(view);
-                        ui.allocate_rect(
-                            view,
-                            if self.player_open {
-                                Sense::click_and_drag()
-                            } else {
-                                Sense::hover()
-                            },
-                        );
-                        if self.player_open {
-                            self.title_bar(ui, view, true, TOP_BAR_HEIGHT);
-                        } else {
-                            ui.disable();
-                        }
-                        self.now_playing(ui, view, from, t);
-                        ui.set_clip_rect(view);
-                        if self.player_open && panel == 0.0 {
-                            self.window_buttons(ui, window);
-                        }
-                    });
-            }
+            self.draw_signed_in(ui, window);
         }
         self.update_drag(&ctx);
         self.show_dialog(&ctx);
@@ -2083,6 +1965,136 @@ impl App {
         }
         self.toasts(ui, window);
         self.handle_resize_edges(ui, window);
+    }
+    /// Notices whether the big window is on the screen, and when the user closes it.
+    fn track_big_window(&mut self, ctx: &egui::Context) {
+        self.passes_without_drawing = 0;
+        if self.big_frames_wanted > 0 {
+            self.big_frames_wanted -= 1;
+            ctx.request_repaint();
+        }
+        if self
+            .big_closed_at
+            .is_some_and(|at| at.elapsed() > Duration::from_secs(1))
+            && ctx.input(|i| i.viewport().focused == Some(true))
+        {
+            // The user brought it back.
+            self.big_closed_at = None;
+        }
+        // The mini player is a child of this window, so minimize instead of closing.
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.quitting
+            && !self.reopening
+            && self.mini
+            && self.stays_in_tray()
+        {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+            self.big_closed_at = Some(Instant::now());
+        }
+    }
+    fn draw_signed_in(&mut self, ui: &mut Ui, window: Rect) {
+        let ctx = ui.ctx().clone();
+        let above = Rect::from_min_max(window.min, window.max - vec2(0.0, PLAYER_BAR_HEIGHT));
+        let panel = ctx.animate_bool_with_time_and_easing(
+            Id::unique("panel"),
+            self.queue_open,
+            0.18,
+            ease_out,
+        ) * QUEUE_PANEL_WIDTH;
+        let view = Rect::from_min_max(above.min, above.max - vec2(panel, 0.0));
+        let t = ctx.animate_bool_with_time_and_easing(
+            Id::unique("open"),
+            self.player_open,
+            0.42,
+            ease_in_out,
+        );
+        let t = self.demo_morph.unwrap_or(t);
+        if t < 1.0 {
+            self.title_bar(ui, window, true, TOP_BAR_HEIGHT);
+            self.sidebar(
+                ui,
+                Rect::from_min_size(window.min, vec2(SIDEBAR_WIDTH, above.height())),
+            );
+            let content =
+                Rect::from_min_max(pos2(window.left() + SIDEBAR_WIDTH, window.top()), view.max);
+            self.show_page(ui, content);
+            self.player_setup(ui, content);
+        }
+        if t < 1.0 {
+            self.player_bar(
+                ui,
+                Rect::from_min_max(pos2(window.left(), above.bottom()), window.max),
+            );
+        }
+        if panel > 0.0 {
+            self.queue_panel(
+                ui,
+                Rect::from_min_max(
+                    pos2(above.right() - panel, above.top()),
+                    pos2(
+                        window.right(),
+                        egui::lerp(above.bottom()..=window.bottom(), t),
+                    ),
+                ),
+            );
+        }
+        if t < 1.0 || panel > 0.0 {
+            self.window_buttons(ui, window);
+        }
+        if self.mini_opening && t < 0.1 {
+            self.open_mini(&ctx);
+        }
+        if t == 0.0 && !self.player_open && !self.mini_opening || t == 1.0 && self.player_open {
+            self.folding_to_mini = false;
+        }
+        if t > 0.0 {
+            self.draw_open_player(ui, window, panel, t);
+        }
+    }
+    /// `t` goes from 0, the player bar, to 1, the full player.
+    fn draw_open_player(&mut self, ui: &mut Ui, window: Rect, panel: f32, t: f32) {
+        let view = Rect::from_min_max(window.min, window.max - vec2(panel, 0.0));
+        let from = if self.folding_to_mini {
+            Rect::from_center_size(
+                view.center(),
+                Vec2::from(self.settings.sizes.sanitized().mini).min(view.size()),
+            )
+        } else {
+            player::bar_rect(Rect::from_min_max(
+                pos2(window.left(), window.bottom() - PLAYER_BAR_HEIGHT),
+                window.max,
+            ))
+        };
+        // Let clicks through while the player closes.
+        egui::Area::new(Id::unique("player"))
+            .order(egui::Order::Middle)
+            .interactable(self.player_open)
+            .fixed_pos(view.min)
+            .constrain(false)
+            .movable(false)
+            .show(&ui.ctx().clone(), |ui| {
+                let _cover = on_cover(true);
+                ui.set_clip_rect(view);
+                ui.allocate_rect(
+                    view,
+                    if self.player_open {
+                        Sense::click_and_drag()
+                    } else {
+                        Sense::hover()
+                    },
+                );
+                if self.player_open {
+                    self.title_bar(ui, view, true, TOP_BAR_HEIGHT);
+                } else {
+                    ui.disable();
+                }
+                self.now_playing(ui, view, from, t);
+                ui.set_clip_rect(view);
+                if self.player_open && panel == 0.0 {
+                    self.window_buttons(ui, window);
+                }
+            });
     }
     fn draw_mini_window(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
@@ -2553,6 +2565,13 @@ mod tests {
     use super::*;
 
     /// A headless window driven by simulated input.
+    fn dirs_in(root: &std::path::Path) -> Dirs {
+        Dirs {
+            config: root.join("config"),
+            state: root.join("state"),
+            cache: root.join("cache"),
+        }
+    }
     struct Bench {
         ctx: egui::Context,
         app: App,
@@ -2564,12 +2583,7 @@ mod tests {
             let root =
                 std::env::temp_dir().join(format!("ghostify-ui-{:016x}", rand::random::<u64>()));
             let ctx = egui::Context::default();
-            let dirs = Dirs {
-                config: root.join("config"),
-                state: root.join("state"),
-                cache: root.join("cache"),
-            };
-            let mut app = App::new(&ctx, dirs, Settings::default(), false).unwrap();
+            let mut app = App::new(&ctx, dirs_in(&root), Settings::default(), false).unwrap();
             app.account = Some(Account {
                 id: "me".into(),
                 name: "me".into(),
@@ -3082,6 +3096,32 @@ mod tests {
         }
     }
     #[test]
+    fn a_big_window_the_user_brought_back_outlives_the_mini_player() {
+        for brought_back in [false, true] {
+            let mut bench = Bench::new();
+            bench.app.mini = true;
+            bench.app.big_closed_at = Some(Instant::now() - Duration::from_secs(2));
+            let mut input = egui::RawInput::default();
+            input.viewports.entry(ViewportId::ROOT).or_default().focused = Some(brought_back);
+            let app = &mut bench.app;
+            let mut out = bench.ctx.clone().run_ui(input, |ui| {
+                app.track_big_window(ui.ctx());
+            });
+            out.textures_delta.clear();
+            assert_eq!(bench.app.big_closed_at.is_none(), brought_back);
+        }
+    }
+    #[test]
+    fn draws_missed_before_the_window_was_wanted_dont_count() {
+        let mut bench = Bench::new();
+        let ctx = bench.ctx.clone();
+        bench.app.can_unminimize = false;
+        bench.app.passes_without_drawing = 100;
+        bench.app.show_big_window(&ctx);
+        bench.app.replace_stuck_window(&ctx);
+        assert!(!bench.app.reopening);
+    }
+    #[test]
     fn a_window_the_system_can_bring_back_is_kept() {
         let mut bench = Bench::new();
         let ctx = bench.ctx.clone();
@@ -3112,12 +3152,7 @@ mod tests {
             }
             assert_eq!(bench.app.reopening, !draws);
             if !draws {
-                let root = bench.root.clone();
-                let dirs = Dirs {
-                    config: root.join("config"),
-                    state: root.join("state"),
-                    cache: root.join("cache"),
-                };
+                let dirs = dirs_in(&bench.root);
                 let spare = App::new(&ctx, dirs, Settings::default(), false).unwrap();
                 let app = Arc::new(Mutex::new(std::mem::replace(&mut bench.app, spare)));
                 assert!(wait_in_tray(&app), "it opens again");
