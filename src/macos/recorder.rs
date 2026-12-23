@@ -17,6 +17,9 @@ use std::{
 };
 
 const FRAME_BYTES: u32 = 8;
+const CHECK_EVERY: Duration = Duration::from_millis(700);
+/// macOS sometimes lets us listen but sends nothing. Asking again helps.
+const SILENT_CHECKS_ALLOWED: u32 = 4;
 
 type CreateTap = unsafe extern "C-unwind" fn(*const AnyObject, *mut AudioObjectID) -> i32;
 type DestroyTap = unsafe extern "C-unwind" fn(AudioObjectID) -> i32;
@@ -34,13 +37,17 @@ pub async fn record(tap: &Arc<AudioTap>, pid: u32) -> Result<()> {
 
 fn capture(tap: &Arc<AudioTap>, pid: u32) -> Result<()> {
     let player = PlayerSound::open(tap, pid)?;
-    let mut heard = 0;
+    let (mut heard, mut silent_checks) = (0, 0);
     while tap.wants(pid) {
-        std::thread::sleep(Duration::from_millis(700));
+        std::thread::sleep(CHECK_EVERY);
         let now = player.listener.deliveries.load(Ordering::Relaxed);
         if now == heard {
             // No data arrives while paused.
             tap.clear();
+            silent_checks += 1;
+            ensure!(silent_checks <= SILENT_CHECKS_ALLOWED, "No sound arrives");
+        } else {
+            silent_checks = 0;
         }
         heard = now;
     }
@@ -261,7 +268,6 @@ mod tests {
     }
     /// Goes through the recording step by step, to tell a missing permission from a bug.
     fn explain_recording(song: &mut Child) {
-        std::thread::sleep(Duration::from_secs(2));
         let ended = song.try_wait().unwrap();
         println!("1. afplay is playing: {}", ended.is_none());
         println!("2. its number: {:?}", find_process(song.id()));
@@ -305,12 +311,7 @@ mod tests {
             .arg(&file)
             .spawn()
             .unwrap();
-        let mut song = tokio::task::spawn_blocking(move || {
-            explain_recording(&mut song);
-            song
-        })
-        .await
-        .unwrap();
+        tokio::time::sleep(Duration::from_secs(2)).await;
         let tap = Arc::new(AudioTap::default());
         tap.pid.store(song.id(), Ordering::Relaxed);
         let task = tokio::spawn(record_while_watched(tap.clone()));
@@ -324,10 +325,18 @@ mod tests {
             heard = analyzer.shown.iter().any(|v| *v > 0.3);
         }
         println!(
-            "8. the visualizer moved: {heard}, after {:?}",
+            "The visualizer moved: {heard}, after {:?}",
             started.elapsed()
         );
         task.abort();
+        let mut song = tokio::task::spawn_blocking(move || {
+            if !heard {
+                explain_recording(&mut song);
+            }
+            song
+        })
+        .await
+        .unwrap();
         let _ = song.kill();
         let _ = song.wait();
         std::fs::remove_file(&file).unwrap();
