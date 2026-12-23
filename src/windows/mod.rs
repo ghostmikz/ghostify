@@ -53,6 +53,12 @@ pub const TRAY_PLACE: &str = "corner of the taskbar";
 pub const WINDOW_CORNER_RADIUS: u8 = 0;
 /// Windows only draws the window behind when the one in front has nothing to draw.
 pub const FRONT_WINDOW_DRAWS_FIRST: bool = true;
+/// Whether the window can be resized by its edges without our help.
+pub const WINDOW_RESIZES_ITSELF: bool = false;
+/// The key held for shortcuts.
+pub const COMMAND_KEY: &str = "Ctrl";
+/// Whether a window has to be made before there can be a tray icon.
+pub const TRAY_NEEDS_A_WINDOW_FIRST: bool = false;
 
 /// Takes only the player out of Spotify's download and ignores everything else.
 pub fn unpack_player(archive: &[u8], max_bytes: u64) -> Result<Vec<u8>> {
@@ -162,6 +168,10 @@ pub fn dirs() -> Result<Dirs> {
         state: local.join("State"),
         cache: local.join("Cache"),
     })
+}
+/// Waits while there is no window.
+pub fn rest(time: Duration) {
+    std::thread::sleep(time);
 }
 pub fn computer_name() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_default()

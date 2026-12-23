@@ -1,5 +1,5 @@
-//! Everything that differs between Linux and Windows. Both folders offer the same functions, so the
-//! rest of the app doesn't need to know where it runs.
+//! Everything that differs between Linux, macOS and Windows. The three folders offer the same
+//! functions, so the rest of the app doesn't need to know where it runs.
 use crate::{
     core::{Ask, News},
     model::Playback,
@@ -15,9 +15,15 @@ use tokio::sync::{Notify, mpsc::UnboundedSender};
 #[cfg(target_os = "linux")]
 #[path = "linux/mod.rs"]
 mod system;
+#[cfg(target_os = "macos")]
+#[path = "macos/mod.rs"]
+mod system;
 #[cfg(windows)]
 #[path = "windows/mod.rs"]
 mod system;
+#[cfg(unix)]
+#[path = "unix.rs"]
+mod unix;
 pub use system::*;
 
 /// Starts Ghostify without a window, with just the tray icon.

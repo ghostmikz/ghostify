@@ -823,10 +823,12 @@ mod tests {
     }
 
     /// Run by hand: cargo test real_ -- --ignored
+    #[cfg(unix)]
     fn is_running(pid: u32) -> bool {
-        if cfg!(unix) {
-            return Path::new(&format!("/proc/{pid}")).exists();
-        }
+        unsafe { libc::kill(pid as i32, 0) == 0 }
+    }
+    #[cfg(windows)]
+    fn is_running(pid: u32) -> bool {
         let output = std::process::Command::new("tasklist")
             .args(["/FI", &format!("PID eq {pid}"), "/NH"])
             .output()
@@ -869,7 +871,7 @@ mod tests {
         })
         .await
         .expect("the player answers over its websocket");
-        #[cfg(unix)]
+        #[cfg(target_os = "linux")]
         {
             let line = std::fs::read(format!("/proc/{}/cmdline", pid.unwrap())).unwrap();
             assert!(!String::from_utf8_lossy(&line).contains("not-a-real-key"));

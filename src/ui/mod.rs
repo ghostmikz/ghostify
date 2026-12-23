@@ -1360,7 +1360,7 @@ impl App {
     }
     fn handle_resize_edges(&self, ui: &Ui, window: Rect) {
         use egui::ResizeDirection as D;
-        if fills_screen(ui.ctx()) {
+        if platform::WINDOW_RESIZES_ITSELF || fills_screen(ui.ctx()) {
             return;
         }
         let Some(p) = ui.input(|i| i.pointer.latest_pos()) else {
@@ -2177,7 +2177,7 @@ pub fn wait_for_tray(app: &Mutex<App>) -> bool {
             return true;
         }
         drop(app);
-        std::thread::sleep(Duration::from_millis(200));
+        platform::rest(Duration::from_millis(200));
     }
     false
 }
@@ -2199,7 +2199,7 @@ pub fn wait_in_tray(app: &Arc<Mutex<App>>) -> bool {
         }
     }
     loop {
-        std::thread::sleep(Duration::from_millis(200));
+        platform::rest(Duration::from_millis(200));
         let mut app = lock();
         // The old window's context is gone.
         app.receive_news(&egui::Context::default());

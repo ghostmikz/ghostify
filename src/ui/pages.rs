@@ -1,6 +1,6 @@
 //! Home, search, the library, playlists, albums, artists and settings.
 use super::*;
-use crate::platform::TRAY_PLACE;
+use crate::platform::{COMMAND_KEY, TRAY_PLACE};
 
 const ROW_HEIGHT: f32 = 54.0;
 const PAGE_PADDING: f32 = 30.0;
@@ -2066,7 +2066,7 @@ impl App {
             "Keep playing when closed",
             &format!(
                 "Closing the window leaves the music on, with an icon in the {TRAY_PLACE}. \
-                 Ctrl+Q quits."
+                 {COMMAND_KEY}+Q quits."
             ),
         );
         if self.toggle(

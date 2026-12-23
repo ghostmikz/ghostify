@@ -1,19 +1,16 @@
 //! The icon in the corner of the taskbar, for when the window is closed but music keeps playing.
 use crate::{
     model::Playback,
-    platform::{Remote, TrayAction, TrayFlags, TrayItem, tray_menu},
+    platform::{Remote, TrayAction, TrayFlags},
+    tray_menu::{self, build_menu, describe},
     ui::theme::{Icon, icon_bytes, raster},
 };
 use std::sync::{
     Arc,
-    atomic::Ordering,
     mpsc::{Receiver, Sender, channel},
 };
 use tokio::sync::watch;
-use tray_icon::{
-    MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
-    menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
-};
+use tray_icon::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use windows::Win32::{
     Foundation::{LPARAM, WPARAM},
     System::Threading::GetCurrentThreadId,
@@ -26,15 +23,6 @@ use windows::Win32::{
 const ICON_SIZE: u32 = 32;
 /// Tells the icon's thread to look at its orders.
 const NEW_ORDER: u32 = WM_APP + 1;
-const BUTTONS: [(&str, TrayAction); 6] = [
-    ("play", TrayAction::Play),
-    ("pause", TrayAction::Pause),
-    ("next", TrayAction::Next),
-    ("previous", TrayAction::Previous),
-    ("open", TrayAction::Open),
-    ("quit", TrayAction::Quit),
-];
-
 enum Order {
     Show(Box<Playback>),
     Remove,
@@ -44,8 +32,8 @@ struct IconThread {
     id: u32,
     orders: Sender<Order>,
 }
-impl IconThread {
-    async fn start(now: Playback) -> anyhow::Result<Self> {
+impl tray_menu::Icon for IconThread {
+    async fn create(now: Playback) -> anyhow::Result<Self> {
         let (orders, waiting) = channel();
         let (tell, started) = tokio::sync::oneshot::channel();
         std::thread::Builder::new()
@@ -56,6 +44,16 @@ impl IconThread {
             orders,
         })
     }
+    fn show(&self, now: Playback) {
+        self.send(Order::Show(Box::new(now)));
+    }
+}
+impl Drop for IconThread {
+    fn drop(&mut self) {
+        self.send(Order::Remove);
+    }
+}
+impl IconThread {
     fn send(&self, order: Order) {
         let _ = self.orders.send(order);
         let _ = unsafe { PostThreadMessageW(self.id, NEW_ORDER, WPARAM(0), LPARAM(0)) };
@@ -114,36 +112,7 @@ fn build_icon(now: &Playback) -> anyhow::Result<tray_icon::TrayIcon> {
         .with_menu_on_left_click(false)
         .build()?)
 }
-fn build_menu(now: &Playback) -> anyhow::Result<Menu> {
-    let menu = Menu::new();
-    for entry in tray_menu(now) {
-        match entry {
-            TrayItem::Song(name) => {
-                menu.append(&MenuItem::new(name.replace('&', "&&"), false, None))?
-            }
-            TrayItem::Button(label, action) => {
-                let id = BUTTONS
-                    .iter()
-                    .find(|(_, a)| *a == action)
-                    .map_or("", |(id, _)| *id);
-                menu.append(&MenuItem::with_id(id, label, true, None))?
-            }
-            TrayItem::Separator => menu.append(&PredefinedMenuItem::separator())?,
-        }
-    }
-    Ok(menu)
-}
-fn describe(now: &Playback) -> String {
-    now.track.as_ref().map_or("Ghostify".into(), |track| {
-        // Windows shows at most 127 letters.
-        format!("{} - {}", track.name, track.artist_names())
-            .chars()
-            .take(100)
-            .collect()
-    })
-}
-
-pub async fn run(flags: Arc<TrayFlags>, mut now: watch::Receiver<Playback>, remote: Remote) {
+pub async fn run(flags: Arc<TrayFlags>, now: watch::Receiver<Playback>, remote: Remote) {
     let clicked = remote.clone();
     TrayIconEvent::set_event_handler(Some(move |event| {
         if let TrayIconEvent::Click {
@@ -155,43 +124,5 @@ pub async fn run(flags: Arc<TrayFlags>, mut now: watch::Receiver<Playback>, remo
             clicked.act(TrayAction::Open);
         }
     }));
-    MenuEvent::set_event_handler(Some(Arc::new(move |event| {
-        if let Some((_, action)) = BUTTONS.iter().find(|(id, _)| event.id == *id) {
-            remote.act(*action);
-        }
-    })));
-    loop {
-        while !flags.wanted.load(Ordering::Relaxed) {
-            flags.changed.notified().await;
-        }
-        let mut shown = now.borrow_and_update().clone();
-        let icon = match IconThread::start(shown.clone()).await {
-            Ok(icon) => icon,
-            Err(error) => {
-                log::warn!("No tray icon yet: {error}");
-                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
-                continue;
-            }
-        };
-        flags.visible.store(true, Ordering::Relaxed);
-        while flags.wanted.load(Ordering::Relaxed) {
-            tokio::select! {
-                _ = flags.changed.notified() => {}
-                changed = now.changed() => {
-                    if changed.is_err() {
-                        icon.send(Order::Remove);
-                        return;
-                    }
-                    let state = now.borrow_and_update().clone();
-                    // The position changes all the time, and replacing the menu would close it.
-                    if (&state.track, state.playing) != (&shown.track, shown.playing) {
-                        shown = state;
-                        icon.send(Order::Show(Box::new(shown.clone())));
-                    }
-                }
-            }
-        }
-        flags.visible.store(false, Ordering::Relaxed);
-        icon.send(Order::Remove);
-    }
+    tray_menu::keep_icon::<IconThread>(flags, now, remote).await;
 }

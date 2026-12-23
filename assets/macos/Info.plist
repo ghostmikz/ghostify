@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>Ghostify</string>
+    <key>CFBundleDisplayName</key><string>Ghostify</string>
+    <key>CFBundleIdentifier</key><string>dev.ghostmikz.Ghostify</string>
+    <key>CFBundleExecutable</key><string>Ghostify</string>
+    <key>CFBundleIconFile</key><string>Ghostify</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>VERSION</string>
+    <key>CFBundleVersion</key><string>VERSION</string>
+    <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+    <key>NSAudioCaptureUsageDescription</key><string>The visualizer moves to the music. It only listens to the player, and nothing is saved.</string>
+    <key>NSLocalNetworkUsageDescription</key><string>Lets the Spotify app on your phone find Ghostify.</string>
+    <key>NSBonjourServices</key><array><string>_spotify-connect._tcp</string></array>
+</dict>
+</plist>

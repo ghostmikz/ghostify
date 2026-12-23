@@ -1,6 +1,6 @@
 //! The player bar, full player, mini player, lyrics, queue and visualizer.
 use super::*;
-use crate::spectrum::BANDS;
+use crate::{platform::COMMAND_KEY, spectrum::BANDS};
 use eframe::egui::{
     Pos2,
     epaint::{Mesh, PathStroke, RectShape},
@@ -386,7 +386,7 @@ impl App {
                 pos2(right, y),
                 17.0,
                 on(self.mini),
-                "Mini player (Ctrl+M)",
+                &format!("Mini player ({COMMAND_KEY}+M)"),
             )
             .clicked()
         {
@@ -403,7 +403,7 @@ impl App {
                 pos2(right, y),
                 17.0,
                 on(self.queue_open),
-                "Queue (Ctrl+U)",
+                &format!("Queue ({COMMAND_KEY}+U)"),
             )
             .clicked()
         {
@@ -418,7 +418,7 @@ impl App {
                 pos2(right, y),
                 17.0,
                 soft,
-                "Lyrics (Ctrl+L)",
+                &format!("Lyrics ({COMMAND_KEY}+L)"),
             )
             .clicked()
         {
@@ -914,7 +914,7 @@ impl App {
                 pos2(x, y),
                 17.0,
                 soft,
-                "Mini player (Ctrl+M)",
+                &format!("Mini player ({COMMAND_KEY}+M)"),
             )
             .clicked()
         {
@@ -929,7 +929,7 @@ impl App {
             Icon::Queue,
             pos2(x, y),
             self.queue_open,
-            "Queue (Ctrl+U)",
+            &format!("Queue ({COMMAND_KEY}+U)"),
             |a| a.queue_open ^= true,
         );
         x -= 34.0;
@@ -939,7 +939,7 @@ impl App {
             Icon::Lyrics,
             pos2(x, y),
             self.side_panel == Side::Lyrics,
-            "Lyrics (Ctrl+L)",
+            &format!("Lyrics ({COMMAND_KEY}+L)"),
             Self::toggle_lyrics,
         );
     }

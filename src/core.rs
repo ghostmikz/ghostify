@@ -161,7 +161,10 @@ pub enum News {
     SleepEnded,
     Devices(Vec<Device>),
     Quit,
-    #[cfg_attr(windows, expect(dead_code, reason = "Windows always has a tray"))]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(dead_code, reason = "Windows and macOS always have a tray")
+    )]
     TrayLost,
     /// `None` means this computer.
     Route(Option<Device>),

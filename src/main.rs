@@ -13,6 +13,8 @@ mod soloist;
 mod spectrum;
 mod spotify;
 mod store;
+#[cfg(not(target_os = "linux"))]
+mod tray_menu;
 mod ui;
 
 use eframe::egui;
@@ -68,6 +70,11 @@ fn main() -> anyhow::Result<()> {
     // new one.
     let mut resting: Option<Arc<Mutex<ui::App>>> = None;
     if settings.tray && std::env::args().any(|a| a == platform::IN_TRAY) {
+        if platform::TRAY_NEEDS_A_WINDOW_FIRST {
+            // It is never seen, because it fails before it opens.
+            let never_open = Box::new(|_: &eframe::CreationContext| Err("not now".into()));
+            let _ = eframe::run_native("Ghostify", options(settings.sizes), never_open);
+        }
         let app = ui::App::new(&Default::default(), dirs.clone(), settings.clone(), true)?;
         let app = Arc::new(Mutex::new(app));
         if ui::wait_for_tray(&app) && !ui::wait_in_tray(&app) {
