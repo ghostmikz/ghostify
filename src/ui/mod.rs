@@ -11,7 +11,7 @@ mod wax;
 
 use crate::{
     art::{Cover, Covers},
-    core::{Account, Ask, Content, Handle, News, Sleep},
+    core::{Account, Ask, Content, Handle, News, PlacedSong, Sleep},
     lyrics::Lyrics,
     model::*,
     soloist::{Cmd, Event, Status},
@@ -90,6 +90,22 @@ pub enum Sort {
     Time,
 }
 
+struct Toast {
+    text: String,
+    shown_at: Instant,
+    undo: Option<Removal>,
+}
+/// Songs that can still be put back in their list.
+struct Removal {
+    key: String,
+    songs: Vec<PlacedSong>,
+}
+impl Toast {
+    fn seconds(&self) -> f32 {
+        if self.undo.is_some() { 8.0 } else { 3.4 }
+    }
+}
+
 struct RowOrder {
     key: String,
     filter: String,
@@ -136,6 +152,7 @@ pub struct App {
     query: String,
     query_changed_at: Option<Instant>,
     focus_search: bool,
+    recents_open: bool,
     filter: String,
 
     player_open: bool,
@@ -197,7 +214,7 @@ pub struct App {
     backdrop: Option<Arc<Cover>>,
     backdrop_before: Option<Arc<Cover>>,
     backdrop_changed_at: Instant,
-    toasts: Vec<(String, Instant)>,
+    toasts: Vec<Toast>,
     last_frame: Instant,
     demo_mode: bool,
 }
@@ -271,6 +288,7 @@ impl App {
             query: String::new(),
             query_changed_at: None,
             focus_search: false,
+            recents_open: false,
             filter: String::new(),
             player_open: false,
             side_panel: Side::Lyrics,
@@ -392,12 +410,35 @@ impl App {
         self.send(Ask::Settings(self.settings.clone()));
     }
     pub fn toast(&mut self, text: impl Into<String>) {
-        let text = text.into();
-        self.toasts.retain(|(t, _)| *t != text);
-        self.toasts.push((text, Instant::now()));
+        self.show_toast(text.into(), None);
+    }
+    fn show_toast(&mut self, text: String, undo: Option<Removal>) {
+        self.toasts.retain(|t| t.text != text || t.undo.is_some());
+        self.toasts.push(Toast {
+            text,
+            shown_at: Instant::now(),
+            undo,
+        });
         if self.toasts.len() > 3 {
             self.toasts.remove(0);
         }
+    }
+    fn offer_undo(&mut self, key: String, songs: Vec<PlacedSong>) {
+        let text = match songs.len() {
+            1 => "Song removed".to_owned(),
+            count => format!("{count} songs removed"),
+        };
+        self.show_toast(text, Some(Removal { key, songs }));
+    }
+    fn undo_removal(&mut self, toast: usize) {
+        let Some(Removal { key, songs }) = self.toasts.remove(toast).undo else {
+            return;
+        };
+        if key == "liked" {
+            self.liked
+                .extend(songs.iter().map(|(_, song)| (song.uri.clone(), true)));
+        }
+        self.send(Ask::RestoreSongs { key, songs });
     }
 
     fn page(&self) -> &str {
@@ -897,6 +938,7 @@ impl App {
                     self.pages.remove(&playlist);
                 }
             }
+            News::SongsRemoved(key, songs) => self.offer_undo(key, songs),
             News::MoreTracks(key, tracks, done) => {
                 self.row_order = None;
                 if let Some(page) = self.pages.get_mut(&key) {
@@ -1069,6 +1111,12 @@ impl App {
         }
         if typing {
             return;
+        }
+        if ctrl
+            && pressed_once(Key::Z)
+            && let Some(toast) = self.toasts.iter().rposition(|t| t.undo.is_some())
+        {
+            self.undo_removal(toast);
         }
         if pressed_once(Key::Space) {
             self.play_pause();
@@ -1640,28 +1688,31 @@ impl App {
     }
 
     fn toasts(&mut self, ui: &Ui, window: Rect) {
+        const FADE_SECONDS: f32 = 0.3;
         self.toasts
-            .retain(|(_, at)| at.elapsed() < Duration::from_millis(3400));
-        let painter = ui.ctx().layer_painter(egui::LayerId::new(
-            egui::Order::Tooltip,
-            Id::unique("toasts"),
-        ));
+            .retain(|t| t.shown_at.elapsed().as_secs_f32() < t.seconds());
+        let ctx = ui.ctx();
+        let layer = egui::LayerId::new(egui::Order::Tooltip, Id::unique("toasts"));
+        let painter = ctx.layer_painter(layer);
         let mut y = window.bottom() - PLAYER_BAR_HEIGHT - 18.0;
-        for (text, at) in self.toasts.iter().rev() {
-            let age = at.elapsed().as_secs_f32();
-            let t = ease_out(age / 0.2) * (1.0 - ease_out((age - 3.1) / 0.3));
+        let mut undone = None;
+        for (i, toast) in self.toasts.iter().enumerate().rev() {
+            let age = toast.shown_at.elapsed().as_secs_f32();
+            let fades_at = toast.seconds() - FADE_SECONDS;
+            let t = ease_out(age / 0.2) * (1.0 - ease_out((age - fades_at) / FADE_SECONDS));
             let galley = painter.layout(
-                text.clone(),
+                toast.text.clone(),
                 medium(13.5),
                 overlay(t),
-                window.width() - 80.0,
+                window.width() - 140.0,
             );
+            let undo_width = if toast.undo.is_some() { 58.0 } else { 0.0 };
             let rect = Rect::from_center_size(
                 pos2(
                     window.center().x,
                     y - galley.size().y / 2.0 + (1.0 - t) * 8.0,
                 ),
-                galley.size() + vec2(28.0, 18.0),
+                galley.size() + vec2(28.0 + undo_width, 18.0),
             );
             painter.rect(
                 rect,
@@ -1671,12 +1722,52 @@ impl App {
                 StrokeKind::Inside,
             );
             painter.galley(rect.min + vec2(14.0, 9.0), galley, fg());
+            if toast.undo.is_some() {
+                let button =
+                    Rect::from_min_max(pos2(rect.right() - undo_width - 4.0, rect.top()), rect.max);
+                if undo_button(ctx, &painter, button, i, t) {
+                    undone = Some(i);
+                }
+            }
             y -= rect.height() + 8.0;
+            let is_fading = age < 0.2 || age >= fades_at;
+            ctx.request_repaint_after(if is_fading {
+                Duration::ZERO
+            } else {
+                Duration::from_secs_f32(fades_at - age)
+            });
         }
-        if !self.toasts.is_empty() {
-            ui.ctx().request_repaint_after(Duration::from_millis(16));
+        if let Some(toast) = undone {
+            self.undo_removal(toast);
         }
     }
+}
+fn undo_button(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    rect: Rect,
+    toast: usize,
+    opacity: f32,
+) -> bool {
+    let response = egui::Area::new(Id::unique(("undo", toast)))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(rect.min)
+        .constrain(false)
+        .show(ctx, |ui| {
+            ui.allocate_response(rect.size(), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand)
+        })
+        .inner;
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Undo"));
+    let color = if response.hovered() { fg() } else { ACCENT };
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        "Undo",
+        semibold(13.5),
+        fade(color, opacity),
+    );
+    response.clicked()
 }
 
 impl App {
@@ -2181,6 +2272,21 @@ impl App {
                 self.status = Status::Failed("The player keeps stopping.".into());
             }
             "barhover" => self.demo_hover = true,
+            "recents" => {
+                self.open_page("home");
+                self.demo_hover = true;
+                self.settings.recent_searches =
+                    ["rain cafe", "proleter", "Хайрын дуу", "blueberry hill"]
+                        .map(str::to_owned)
+                        .to_vec();
+            }
+            "undo" => {
+                self.open_page("spotify:playlist:0");
+                self.offer_undo(
+                    "spotify:playlist:0".into(),
+                    (0..3).zip(tracks.iter().cloned()).collect(),
+                );
+            }
             s if ["swap", "burst", "albumfly", "sleepy"]
                 .iter()
                 .any(|name| s.starts_with(name)) =>
@@ -2359,6 +2465,18 @@ mod tests {
                 self.step(vec![]);
             }
         }
+        fn press(&mut self, key: Key, modifiers: egui::Modifiers) {
+            self.step(vec![
+                egui::Event::ModifiersChanged(modifiers),
+                egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                },
+            ]);
+        }
         fn button(&mut self, pos: Pos2, pressed: bool) {
             self.step(vec![egui::Event::PointerButton {
                 pos,
@@ -2443,6 +2561,127 @@ mod tests {
         assert_eq!(shown(&mut bench).len(), 13);
         bench.app.sort = None;
         assert_eq!(shown(&mut bench)[0], "Song 1");
+    }
+
+    #[test]
+    fn a_removed_song_can_be_put_back_with_the_button_or_ctrl_z() {
+        for use_keyboard in [false, true] {
+            let mut bench = Bench::new();
+            let ctx = bench.ctx.clone();
+            let playlist = "spotify:playlist:0";
+            bench.asked();
+            bench.app.removed_tracks = Some((
+                playlist.into(),
+                vec!["spotify:track:3".into(), "spotify:track:7".into()],
+            ));
+            bench.step(vec![]);
+            assert_eq!(bench.songs(), ["0", "1", "2", "4", "5", "6"]);
+            let asked = bench.asked();
+            let [Ask::RemoveFromPlaylist { songs, .. }] = &asked[..] else {
+                panic!("{asked:?}");
+            };
+            let places: Vec<usize> = songs.iter().map(|(place, _)| *place).collect();
+            assert_eq!(places, [3, 7]);
+            assert!(bench.app.toasts.is_empty(), "offered before it was removed");
+            bench
+                .app
+                .handle_news(&ctx, News::SongsRemoved(playlist.into(), songs.clone()));
+            bench.step(vec![]);
+            std::thread::sleep(Duration::from_millis(250));
+            bench.step(vec![]);
+            if use_keyboard {
+                bench.press(Key::Z, egui::Modifiers::COMMAND);
+            } else {
+                let area = ctx
+                    .memory(|m| m.area_rect(Id::unique(("undo", 0usize))))
+                    .unwrap();
+                bench.step(vec![egui::Event::PointerMoved(area.center())]);
+                bench.button(area.center(), true);
+                bench.button(area.center(), false);
+            }
+            let asked = bench.asked();
+            assert!(
+                matches!(&asked[..], [Ask::RestoreSongs { key, songs }]
+                    if key == playlist && songs.len() == 2 && songs[1].0 == 7),
+                "{use_keyboard} {asked:?}"
+            );
+            assert!(bench.app.toasts.is_empty());
+        }
+    }
+
+    #[test]
+    fn unliking_from_the_liked_page_offers_an_undo_that_likes_again() {
+        let mut bench = Bench::new();
+        let page = bench.app.pages["spotify:playlist:0"].clone();
+        bench.app.open_page("liked");
+        bench.app.pages.insert("liked".into(), page);
+        bench.app.removed_tracks = Some(("liked".into(), vec!["spotify:track:3".into()]));
+        bench.step(vec![]);
+        assert_eq!(bench.app.liked.get("spotify:track:3"), Some(&false));
+        assert_eq!(bench.app.toasts.len(), 1);
+        bench.asked();
+        bench.app.undo_removal(0);
+        assert_eq!(bench.app.liked.get("spotify:track:3"), Some(&true));
+        assert!(matches!(&bench.asked()[..], [Ask::RestoreSongs { key, .. }] if key == "liked"));
+    }
+
+    #[test]
+    fn a_pasted_link_opens_its_page() {
+        const ID: &str = "4uLU6hMCjMI75M1A2tKUQC";
+        let mut bench = Bench::new();
+        let mut paste = |text: String| {
+            bench.app.query.clear();
+            bench.app.focus_search = true;
+            bench.step(vec![]);
+            bench.step(vec![]);
+            bench.step(vec![egui::Event::Paste(text)]);
+            (bench.app.page().to_owned(), bench.app.query.clone())
+        };
+        let album = format!("spotify:album:{ID}");
+        let link = format!("https://open.spotify.com/album/{ID}?si=5");
+        assert_eq!(paste(link), (album.clone(), String::new()));
+        let song = format!("https://open.spotify.com/track/{ID}?si=5");
+        assert_eq!(paste(song.clone()), ("search".into(), song));
+        assert_eq!(paste("rain".into()), ("search".into(), "rain".into()));
+    }
+
+    #[test]
+    fn only_finished_searches_are_remembered_and_can_be_repeated() {
+        let mut bench = Bench::new();
+        bench.app.focus_search = true;
+        bench.step(vec![]);
+        bench.step(vec![]);
+        bench.step(vec![egui::Event::Text("rai".into())]);
+        assert!(bench.app.settings.recent_searches.is_empty());
+        bench.step(vec![egui::Event::Text("n".into())]);
+        bench.press(Key::Enter, Default::default());
+        assert_eq!(bench.app.settings.recent_searches, ["rain"]);
+        for words in [
+            "snow",
+            "RAIN",
+            "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC",
+        ] {
+            bench.app.query = words.into();
+            bench.app.remember_search();
+        }
+        assert_eq!(bench.app.settings.recent_searches, ["RAIN", "snow"]);
+        bench.app.query.clear();
+        bench.app.open_page("spotify:playlist:0");
+        bench.app.focus_search = true;
+        for _ in 0..3 {
+            bench.step(vec![]);
+        }
+        assert!(bench.app.recents_open);
+        // The second row, below the search box and the menu's title.
+        let snow = pos2(400.0, 26.0 + 18.0 + 6.0 + 6.0 + 26.0 + 34.0 + 25.0);
+        bench.step(vec![egui::Event::PointerMoved(snow)]);
+        bench.button(snow, true);
+        bench.step(vec![]);
+        bench.button(snow, false);
+        assert_eq!(bench.app.query, "snow");
+        assert_eq!(bench.app.page(), "search");
+        assert_eq!(bench.app.settings.recent_searches, ["snow", "RAIN"]);
+        assert!(!bench.app.recents_open);
     }
 
     #[test]
@@ -2872,9 +3111,13 @@ mod tests {
             repeat: false,
             modifiers: Default::default(),
         }]);
-        assert!(!bench.asked().iter().any(
-            |a| matches!(a, Ask::RemoveFromPlaylist { uris, .. } if uris[..] != ["spotify:track:2"])
-        ));
+        assert!(
+            !bench
+                .asked()
+                .iter()
+                .any(|a| matches!(a, Ask::RemoveFromPlaylist { songs, .. }
+                if songs.len() != 1 || songs[0].1.uri != "spotify:track:2"))
+        );
     }
     #[test]
     fn play_on_a_page_answers_at_once_and_only_names_a_song_it_knows() {
@@ -2968,6 +3211,7 @@ mod tests {
             Key::L,
             Key::M,
             Key::U,
+            Key::Z,
             Key::ArrowUp,
             Key::ArrowDown,
             Key::ArrowLeft,
@@ -3003,7 +3247,7 @@ mod tests {
             .copied()
             .unwrap();
             events.push(egui::Event::ModifiersChanged(modifiers));
-            match rng.random_range(0..12) {
+            match rng.random_range(0..13) {
                 0..=6 => {
                     pos = pos2(rng.random_range(0.0..size.x), rng.random_range(0.0..size.y));
                     events.push(egui::Event::PointerMoved(pos));
@@ -3047,6 +3291,9 @@ mod tests {
                     }
                 }
                 10 => events.push(egui::Event::Text("ab c".into())),
+                11 => events.push(egui::Event::Paste(
+                    "https://open.spotify.com/album/4uLU6hMCjMI75M1A2tKUQC".into(),
+                )),
                 _ => events.push(egui::Event::PointerGone),
             }
             let ctx = bench.ctx.clone();
@@ -3129,6 +3376,10 @@ mod tests {
                     name: "Phone".into(),
                     ..Default::default()
                 }))),
+                39 => Some(News::SongsRemoved(
+                    bench.app.page().to_owned(),
+                    some.into_iter().enumerate().collect(),
+                )),
                 10 => Some(News::Devices(vec![Device {
                     name: "Phone".into(),
                     ..Default::default()

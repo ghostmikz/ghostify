@@ -99,7 +99,9 @@ Ghostify then appears among your apps. `./install.sh remove` takes it out again.
 | Full screen | <kbd>F11</kbd> | Back, forward | <kbd>Alt</kbd> <kbd>←</kbd> <kbd>→</kbd> |
 | Close the big player | <kbd>Esc</kbd> | Quit | <kbd>Ctrl</kbd> <kbd>Q</kbd> |
 
-In a list, <kbd>Ctrl</kbd> or <kbd>Shift</kbd> click picks several songs, <kbd>Ctrl</kbd> <kbd>A</kbd> picks them all, and <kbd>Delete</kbd> takes them off your playlist.
+In a list, <kbd>Ctrl</kbd> or <kbd>Shift</kbd> click picks several songs, <kbd>Ctrl</kbd> <kbd>A</kbd> picks them all, and <kbd>Delete</kbd> takes them off your playlist. <kbd>Ctrl</kbd> <kbd>Z</kbd> puts them back.
+
+Paste a Spotify link into the search box to open it.
 
 ## How it works
 

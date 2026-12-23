@@ -59,7 +59,12 @@ pub enum Ask {
     },
     RemoveFromPlaylist {
         playlist: String,
-        uris: Vec<String>,
+        songs: Vec<PlacedSong>,
+    },
+    /// Undoes a removal. `key` is a playlist or "liked".
+    RestoreSongs {
+        key: String,
+        songs: Vec<PlacedSong>,
     },
     NewPlaylist {
         name: String,
@@ -83,6 +88,9 @@ pub enum Ask {
 }
 /// `Ok(None)` means the song has no lyrics.
 pub type LyricsResult = Result<Option<Lyrics>, String>;
+
+/// A song and its position in its list.
+pub type PlacedSong = (usize, Track);
 
 pub type Move = (usize, usize, usize);
 /// Plans the moves that gather the songs at `picked` in front of position `to`. Each move is
@@ -145,6 +153,7 @@ pub enum News {
     Player(Event),
     Playlists(Vec<Card>),
     PlaylistChanged(String),
+    SongsRemoved(String, Vec<PlacedSong>),
     Queue(Vec<Track>),
     /// The sleep timer finished or was cancelled.
     SleepEnded,
@@ -395,7 +404,7 @@ struct Worker {
     resume_when_ready: bool,
     last_played_saved_at: Instant,
     sign_in_task: Option<JoinHandle<()>>,
-    like_task: Option<JoinHandle<()>>,
+    library_task: Option<JoinHandle<()>>,
 }
 
 async fn run(
@@ -433,7 +442,7 @@ async fn run(
         resume_when_ready: false,
         last_played_saved_at: Instant::now(),
         sign_in_task: None,
-        like_task: None,
+        library_task: None,
     };
     loop {
         tokio::select! {
@@ -599,8 +608,8 @@ impl Worker {
             }
             Ask::Like(uris, on) => {
                 // One request after the other, so the last press wins.
-                let previous = self.like_task.take();
-                self.like_task = Some(tokio::spawn(async move {
+                let previous = self.library_task.take();
+                self.library_task = Some(tokio::spawn(async move {
                     if let Some(previous) = previous {
                         let _ = previous.await;
                     }
@@ -613,8 +622,17 @@ impl Worker {
             Ask::AddToPlaylist { playlist, uris } => {
                 tokio::spawn(add_to_playlist(core, playlist, uris));
             }
-            Ask::RemoveFromPlaylist { playlist, uris } => {
-                tokio::spawn(remove_from_playlist(core, playlist, uris));
+            Ask::RemoveFromPlaylist { playlist, songs } => {
+                tokio::spawn(remove_from_playlist(core, playlist, songs));
+            }
+            Ask::RestoreSongs { key, songs } => {
+                let previous = self.library_task.take();
+                self.library_task = Some(tokio::spawn(async move {
+                    if let Some(previous) = previous {
+                        let _ = previous.await;
+                    }
+                    restore_songs(core, key, songs).await;
+                }));
             }
             Ask::MoveInPlaylist {
                 playlist,
@@ -763,16 +781,16 @@ async fn add_to_playlist(core: Core, playlist: Card, uris: Vec<String>) {
     load_playlists(core).await;
 }
 
-async fn remove_from_playlist(core: Core, playlist: String, uris: Vec<String>) {
+async fn remove_from_playlist(core: Core, playlist: String, songs: Vec<PlacedSong>) {
+    let mut uris: Vec<String> = songs.iter().map(|(_, song)| song.uri.clone()).collect();
+    uris.sort();
+    uris.dedup();
     let result = edit_playlist(&core, Method::DELETE, &playlist, &uris).await;
     let succeeded = result.is_ok();
     match result {
         Ok(()) => {
             remove_from_saved_page(&core, &playlist, &uris);
-            core.send_news(News::Toast(match uris.len() {
-                1 => "Song removed".into(),
-                count => format!("{count} songs removed"),
-            }));
+            core.send_news(News::SongsRemoved(playlist.clone(), songs));
         }
         Err(error) => core.report_error(error),
     }
@@ -780,6 +798,75 @@ async fn remove_from_playlist(core: Core, playlist: String, uris: Vec<String>) {
     if succeeded {
         load_playlists(core).await;
     }
+}
+
+async fn restore_songs(core: Core, key: String, songs: Vec<PlacedSong>) {
+    let file = core.page_path(&key);
+    let mut page: Content = store::load_json(&file);
+    let length = if page.done {
+        page.tracks.len().max(page.card.count as usize)
+    } else {
+        usize::MAX
+    };
+    // Liked Songs are always sorted by date, so there they come back at the top.
+    let songs: Vec<PlacedSong> = if key == "liked" {
+        let songs = songs.into_iter().enumerate();
+        songs.map(|(i, (_, song))| (i, song)).collect()
+    } else {
+        songs
+    };
+    if let Err(error) = add_songs_back(&core, &key, &songs, length).await {
+        core.report_error(error);
+        return load_page(core, key).await;
+    }
+    if page.done {
+        page.card.count += songs.len() as u32;
+        for (position, song) in songs {
+            page.tracks.insert(position.min(page.tracks.len()), song);
+        }
+        store::save_json(&file, &page);
+    }
+    core.send_news(News::Toast("Put back".into()));
+    load_page(core.clone(), key.clone()).await;
+    if key != "liked" {
+        load_playlists(core).await;
+    }
+}
+async fn add_songs_back(
+    core: &Core,
+    key: &str,
+    songs: &[PlacedSong],
+    length: usize,
+) -> Result<(), ApiError> {
+    for (position, uris) in group_neighbours(songs, length) {
+        let (method, path, body) = if key == "liked" {
+            let path = format!("/me/library?uris={}", uris.join(","));
+            (Method::PUT, path, None)
+        } else {
+            let path = format!("/playlists/{}/items", uri_id(key));
+            let body = json!({"uris": uris, "position": position});
+            (Method::POST, path, Some(body))
+        };
+        core.api.call(method, &path, body).await?;
+    }
+    Ok(())
+}
+/// Songs that were next to each other can go back in one request. `length` is how many songs the
+/// list has now, because Spotify refuses positions past the end.
+fn group_neighbours(songs: &[PlacedSong], length: usize) -> Vec<(usize, Vec<String>)> {
+    let mut groups: Vec<(usize, Vec<String>)> = vec![];
+    for (i, (position, song)) in songs.iter().enumerate() {
+        let position = (*position).min(length.saturating_add(i));
+        match groups.last_mut() {
+            Some((start, uris))
+                if *start + uris.len() == position && uris.len() < LIBRARY_BATCH_SIZE =>
+            {
+                uris.push(song.uri.clone());
+            }
+            _ => groups.push((position, vec![song.uri.clone()])),
+        }
+    }
+    groups
 }
 
 async fn create_playlist(core: Core, name: String, uris: Vec<String>) {
@@ -1310,12 +1397,14 @@ async fn transfer_playback(core: Core, target: Option<Device>) {
         Err(error) => core.report_error(error),
     }
 }
+/// The most songs Spotify takes in one library request.
+const LIBRARY_BATCH_SIZE: usize = 40;
+
 async fn set_liked(core: Core, uris: Vec<String>, on: bool) {
-    const BATCH_SIZE: usize = 40;
     let includes_tracks = uris
         .iter()
         .any(|u| matches!(uri_kind(u), "track" | "episode"));
-    for (i, batch) in uris.chunks(BATCH_SIZE).enumerate() {
+    for (i, batch) in uris.chunks(LIBRARY_BATCH_SIZE).enumerate() {
         let method = if on { Method::PUT } else { Method::DELETE };
         if let Err(error) = core
             .api
@@ -1326,7 +1415,7 @@ async fn set_liked(core: Core, uris: Vec<String>, on: bool) {
             )
             .await
         {
-            for uri in &uris[i * BATCH_SIZE..] {
+            for uri in &uris[i * LIBRARY_BATCH_SIZE..] {
                 core.send_news(News::Liked(uri.clone(), !on));
             }
             if includes_tracks && !on {
@@ -1914,7 +2003,21 @@ async fn load_library(core: &Core) -> Result<Option<Content>, ApiError> {
         ..Default::default()
     }))
 }
+/// A pasted song link shows that song and its album.
+async fn load_song(core: &Core, uri: &str) -> Result<Option<Content>, ApiError> {
+    let song = core.api.get(&format!("/tracks/{}", uri_id(uri))).await?;
+    let album = Card::from_api(&song["album"]);
+    Ok(Some(Content {
+        tracks: Track::from_api(&song, None).into_iter().collect(),
+        shelves: non_empty_shelves(vec![("Album", album.into_iter().collect())]),
+        done: true,
+        ..Default::default()
+    }))
+}
 async fn load_search(core: &Core, words: &str) -> Result<Option<Content>, ApiError> {
+    if let Some(uri) = parse_link(words).filter(|uri| uri_kind(uri) == "track") {
+        return load_song(core, &uri).await;
+    }
     let path = |offset| {
         format!(
             "/search?q={}&type=track,album,artist,playlist&limit=10&offset={offset}",
@@ -2774,7 +2877,7 @@ mod tests {
         let (ask, _tell) = live(&core);
         ask.send(Ask::RemoveFromPlaylist {
             playlist: "spotify:playlist:p".into(),
-            uris: vec!["spotify:track:b".into()],
+            songs: vec![(1, named("spotify:track:b"))],
         })
         .unwrap();
         ask.send(Ask::Like(vec!["spotify:track:b".into()], false))
@@ -2806,6 +2909,94 @@ mod tests {
                 "{key}: {pages:?}"
             );
         }
+        done(&core);
+    }
+    #[test]
+    fn songs_that_were_neighbours_go_back_together() {
+        let song = |position: usize| (position, named(&format!("spotify:track:{position}")));
+        let starts = |songs: &[PlacedSong], length| -> Vec<(usize, usize)> {
+            let groups = group_neighbours(songs, length);
+            groups.iter().map(|(at, uris)| (*at, uris.len())).collect()
+        };
+        assert_eq!(starts(&[song(1), song(2), song(5)], 9), [(1, 2), (5, 1)]);
+        // The list got shorter in the meantime.
+        assert_eq!(starts(&[song(8), song(9)], 3), [(3, 2)]);
+        let many: Vec<_> = (0..90).map(song).collect();
+        assert_eq!(starts(&many, 9), [(0, 40), (40, 40), (80, 10)]);
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn removed_songs_go_back_to_their_old_places() {
+        let (core, heard, _seen, _cmds) = pretend(|line, body, _| match line {
+            "POST /token" => token(),
+            "POST /playlists/p/items" => {
+                let sent = body.to_string();
+                assert!(
+                    sent.contains("\"position\":0") && sent.contains("track:a")
+                        || sent.contains("\"position\":2") && sent.contains("track:c"),
+                    "{sent}"
+                );
+                (200, json!({"snapshot_id":"v3"}))
+            }
+            "GET /playlists/p" => (
+                200,
+                json!({"uri":"spotify:playlist:p","name":"Mine","snapshot_id":"v3"}),
+            ),
+            l if l.starts_with("GET /playlists/p/items") => songs_of(&["a", "b", "c"]),
+            l if l.starts_with("PUT /me/library") => (200, json!({})),
+            l if l.starts_with("GET /me/tracks") => songs_of(&["a", "c", "b"]),
+            _ => (200, json!({})),
+        })
+        .await;
+        for key in ["spotify:playlist:p", "liked"] {
+            kept(&core, key, &["b"]);
+        }
+        let (ask, _tell) = live(&core);
+        for (key, expected) in [
+            ("spotify:playlist:p", ["a", "b", "c"]),
+            ("liked", ["a", "c", "b"]),
+        ] {
+            let songs = [(0, "a"), (2, "c")]
+                .map(|(position, name)| (position, named(&format!("spotify:track:{name}"))));
+            ask.send(Ask::RestoreSongs {
+                key: key.into(),
+                songs: songs.to_vec(),
+            })
+            .unwrap();
+            nap(300).await;
+            let pages: Vec<_> = heard
+                .try_iter()
+                .filter_map(|news| match news {
+                    News::Page(at, page) if at == key => {
+                        Some(page.tracks.into_iter().map(|t| t.uri).collect::<Vec<_>>())
+                    }
+                    _ => None,
+                })
+                .collect();
+            let expected = expected.map(|name| format!("spotify:track:{name}"));
+            assert!(
+                !pages.is_empty() && pages.iter().all(|page| *page == expected),
+                "{key}: {pages:?}"
+            );
+        }
+        done(&core);
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pasted_song_link_shows_the_song_and_its_album() {
+        const ID: &str = "4uLU6hMCjMI75M1A2tKUQC";
+        let (core, _heard, _seen, _cmds) = pretend(|line, _, _| match line {
+            "POST /token" => token(),
+            "GET /tracks/4uLU6hMCjMI75M1A2tKUQC" => (
+                200,
+                json!({"uri":"spotify:track:x","name":"Song",
+                    "album":{"uri":"spotify:album:y","name":"Album"}}),
+            ),
+            _ => (500, json!({})),
+        })
+        .await;
+        let link = format!("https://open.spotify.com/track/{ID}?si=1");
+        let page = load_search(&core, &link).await.unwrap().unwrap();
+        assert_eq!(uris(&page.tracks), ["spotify:track:x"]);
+        assert_eq!(page.shelves[0].1[0].name, "Album");
         done(&core);
     }
     #[tokio::test(flavor = "multi_thread")]

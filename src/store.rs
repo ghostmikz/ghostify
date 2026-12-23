@@ -319,6 +319,8 @@ pub struct Settings {
     pub tray: bool,
     pub theme: Theme,
     pub sizes: Sizes,
+    /// Newest first.
+    pub recent_searches: Vec<String>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -338,6 +340,7 @@ impl Default for Settings {
             tray: true,
             theme: Theme::System,
             sizes: Sizes::default(),
+            recent_searches: vec![],
         }
     }
 }

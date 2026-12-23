@@ -68,6 +68,29 @@ pub fn uri_kind(uri: &str) -> &str {
 pub fn uri_id(uri: &str) -> &str {
     uri.rsplit(':').next().unwrap_or_default()
 }
+/// Turns a pasted Spotify link or URI into the key of its page, or a song's URI.
+pub fn parse_link(text: &str) -> Option<String> {
+    let text = text.trim();
+    let parts: Vec<&str> = if let Some(uri) = text.strip_prefix("spotify:") {
+        uri.split(':').collect()
+    } else {
+        let address = text
+            .trim_start_matches("https://")
+            .trim_start_matches("http://");
+        let path = address.strip_prefix("open.spotify.com/")?;
+        path.split(['?', '#']).next()?.split('/').collect()
+    };
+    if parts.starts_with(&["collection", "tracks"]) {
+        return Some("liked".into());
+    }
+    // Links can carry a language or an old user name before the part that matters.
+    let (kind, id) = parts
+        .windows(2)
+        .map(|pair| (pair[0], pair[1]))
+        .find(|(kind, _)| matches!(*kind, "track" | "album" | "artist" | "playlist"))?;
+    let is_id = id.len() == 22 && id.bytes().all(|b| b.is_ascii_alphanumeric());
+    is_id.then(|| format!("spotify:{kind}:{id}"))
+}
 fn string_or_empty(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_owned()
 }
@@ -360,5 +383,51 @@ mod tests {
             (art.small.as_str(), art.medium.as_str(), art.large.as_str()),
             ("m", "m", "l")
         );
+    }
+
+    #[test]
+    fn spotify_links_are_recognised_in_every_form() {
+        const ID: &str = "4uLU6hMCjMI75M1A2tKUQC";
+        for (text, kind) in [
+            (
+                format!("https://open.spotify.com/track/{ID}?si=abc123"),
+                "track",
+            ),
+            (
+                format!("  https://open.spotify.com/intl-de/album/{ID}\n"),
+                "album",
+            ),
+            (format!("open.spotify.com/artist/{ID}"), "artist"),
+            (
+                format!("https://open.spotify.com/embed/playlist/{ID}#x"),
+                "playlist",
+            ),
+            (
+                format!("https://open.spotify.com/user/me/playlist/{ID}"),
+                "playlist",
+            ),
+            (format!("spotify:track:{ID}"), "track"),
+        ] {
+            assert_eq!(
+                parse_link(&text),
+                Some(format!("spotify:{kind}:{ID}")),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            parse_link("https://open.spotify.com/collection/tracks").as_deref(),
+            Some("liked")
+        );
+        for text in [
+            "",
+            "rain",
+            "album rain",
+            "https://open.spotify.com/",
+            "https://open.spotify.com/album/short",
+            "https://open.spotify.com/episode/4uLU6hMCjMI75M1A2tKUQC",
+            "https://example.com/track/4uLU6hMCjMI75M1A2tKUQC",
+        ] {
+            assert_eq!(parse_link(text), None, "{text}");
+        }
     }
 }
