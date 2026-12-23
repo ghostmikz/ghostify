@@ -1,6 +1,7 @@
 //! The record and tonearm from Ghostly for Android. The drawing comes from
 //! ReChord (https://github.com/dabestakoh/ReChord, GPLv3).
 use super::*;
+use crate::store::Finish;
 use eframe::egui::{
     ColorImage, Pos2, TextureId,
     epaint::{Mesh, Vertex},
@@ -11,6 +12,7 @@ pub const ARM_OVERHANG: f32 = 0.3;
 const LABEL_RATIO: f32 = 0.513;
 const ARM_LENGTH: f32 = 1.24;
 const DEGREES_PER_SECOND: f32 = 28.0;
+const SWATCH_STEP: f32 = 54.0;
 
 #[derive(Clone, Copy)]
 pub struct RecordLayout {
@@ -92,7 +94,7 @@ impl App {
             ui.ctx().request_repaint();
         }
 
-        let disc = self.cached_texture(ui.ctx(), "disc", || render_disc(960));
+        let grooves = self.cached_texture(ui.ctx(), "grooves", || render_grooves(960));
         let mount = self.cached_texture(ui.ctx(), "mount", || {
             theme::rasterize_svg(include_bytes!("../../assets/images/mount.svg"), 400, 600)
                 .unwrap_or_default()
@@ -111,31 +113,7 @@ impl App {
             }
             .as_shape(body, (radius as u32).min(255) as u8),
         );
-        ui.painter()
-            .add(label_mesh(center, radius, disc, 0.0, 0.5, fg()));
-        let label = radius * LABEL_RATIO;
-        match self.covers.get(&track.art.large) {
-            Some(cover) => {
-                ui.painter().add(label_mesh(
-                    center,
-                    label,
-                    cover.texture.id(),
-                    self.record_angle,
-                    0.5,
-                    fg(),
-                ));
-            }
-            None => {
-                ui.painter().circle_filled(center, label, card_fill());
-            }
-        }
-        ui.painter().circle_stroke(
-            center,
-            label - 0.8,
-            Stroke::new(1.6, Color32::from_black_alpha(71)),
-        );
-        ui.painter()
-            .circle_stroke(center, label * 0.94, Stroke::new(1.0, white(0.14)));
+        self.paint_disc(ui, place, track, grooves);
 
         let press = ui
             .interact(
@@ -212,6 +190,125 @@ impl App {
     }
 }
 
+impl App {
+    fn paint_disc(&mut self, ui: &Ui, place: RecordLayout, track: &Track, grooves: TextureId) {
+        let RecordLayout { center, radius, .. } = place;
+        let finish = self.settings.finish;
+        let cover = self.covers.get(&track.art.large);
+        if finish == Finish::Picture
+            && let Some(cover) = &cover
+        {
+            for (texture, angle, tint) in [
+                (cover.texture.id(), self.record_angle, fg()),
+                (grooves, 0.0, white(0.58)),
+            ] {
+                ui.painter()
+                    .add(disc_mesh(center, radius, texture, angle, tint));
+            }
+            return;
+        }
+        let wax = self.wax.texture(
+            ui.ctx(),
+            finish,
+            self.settings.wax_color,
+            cover.as_ref().map(|c| c.tint),
+            &track.album.uri,
+        );
+        if wax.is_none() {
+            ui.painter().circle_filled(center, radius, wax::BLACK_WAX);
+        }
+        let turn = if finish.is_turning() {
+            self.record_angle
+        } else {
+            0.0
+        };
+        for (texture, angle) in wax.map(|w| (w, turn)).into_iter().chain([(grooves, 0.0)]) {
+            ui.painter()
+                .add(disc_mesh(center, radius, texture, angle, fg()));
+        }
+
+        let label = radius * LABEL_RATIO;
+        match cover {
+            Some(cover) => {
+                let texture = cover.texture.id();
+                ui.painter()
+                    .add(disc_mesh(center, label, texture, self.record_angle, fg()));
+            }
+            None => {
+                ui.painter().circle_filled(center, label, card_fill());
+            }
+        }
+        ui.painter().circle_stroke(
+            center,
+            label - 0.8,
+            Stroke::new(1.6, Color32::from_black_alpha(71)),
+        );
+        ui.painter()
+            .circle_stroke(center, label * 0.94, Stroke::new(1.0, white(0.14)));
+    }
+
+    /// All finishes as little records. Returns the height used.
+    pub fn finish_swatches(&mut self, ui: &mut Ui, area: Rect) -> f32 {
+        let columns = swatch_columns(area.width());
+        let color = self.settings.wax_color;
+        let grooves = self.cached_texture(ui.ctx(), "grooves", || render_grooves(960));
+        for (i, finish) in Finish::ALL.into_iter().enumerate() {
+            let cell = vec2((i % columns) as f32, (i / columns) as f32) * SWATCH_STEP;
+            let rect = Rect::from_min_size(area.min + cell, Vec2::splat(SWATCH_STEP));
+            let response = ui
+                .interact(rect, ui.scope_id().with(("finish", i)), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(finish.name());
+            let picked = finish == self.settings.finish;
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::RadioButton, true, picked, finish.name())
+            });
+            let (center, radius) = (rect.center(), SWATCH_STEP / 2.0 - 6.0);
+            let texture = self.cached_texture(ui.ctx(), ("swatch", finish, color), || {
+                wax::swatch(finish, color)
+            });
+            let cover = self
+                .playback
+                .track
+                .as_ref()
+                .filter(|_| finish == Finish::Picture)
+                .map(|t| t.art.large.clone())
+                .and_then(|url| self.covers.get(&url));
+            let texture = cover.as_ref().map_or(texture, |c| c.texture.id());
+            for texture in [texture, grooves] {
+                ui.painter()
+                    .add(disc_mesh(center, radius, texture, 0.0, Color32::WHITE));
+            }
+            if cover.is_none() {
+                ui.painter()
+                    .circle_filled(center, radius * 0.42, Color32::from_rgb(96, 84, 74));
+            }
+            if picked || response.hovered() {
+                ui.painter().circle_stroke(
+                    center,
+                    radius + 3.0,
+                    Stroke::new(2.0, overlay(if picked { 0.9 } else { 0.3 })),
+                );
+            }
+            if response.clicked() {
+                self.settings.finish = finish;
+                self.save_settings();
+            }
+        }
+        swatches_height(area.width())
+    }
+}
+fn swatch_columns(width: f32) -> usize {
+    // Rows of 16, 8 or 4 have no gap at the end.
+    [16, 8]
+        .into_iter()
+        .find(|n| *n as f32 * SWATCH_STEP <= width)
+        .unwrap_or(4)
+}
+pub fn swatches_height(width: f32) -> f32 {
+    Finish::ALL.len().div_ceil(swatch_columns(width)) as f32 * SWATCH_STEP
+}
+
 /// Rotates around `hold`, a point inside the image.
 fn rotated_mesh(
     at: Pos2,
@@ -239,19 +336,13 @@ fn rotated_mesh(
     mesh.add_triangle(1, 2, 3);
     mesh
 }
-fn label_mesh(
-    center: Pos2,
-    radius: f32,
-    texture: TextureId,
-    angle: f32,
-    part: f32,
-    tint: Color32,
-) -> Mesh {
+/// Cuts a circle out of a square texture.
+fn disc_mesh(center: Pos2, radius: f32, texture: TextureId, angle: f32, tint: Color32) -> Mesh {
     const N: u32 = 128;
     let mut mesh = Mesh::with_texture(texture);
     let mut put = |r: f32, a: f32, color: Color32| {
         let ((sin, cos), (su, cu)) = (a.sin_cos(), (a - angle).sin_cos());
-        let reach = part * (r / radius).min(1.0);
+        let reach = 0.5 * (r / radius).min(1.0);
         mesh.vertices.push(Vertex {
             pos: center + vec2(cos, sin) * r,
             uv: pos2(0.5 + cu * reach, 0.5 + su * reach),
@@ -282,8 +373,9 @@ fn interpolate_stops(stops: &[(f32, f32)], at: f32) -> f32 {
     let ((a, x), (b, y)) = (stops[i - 1], stops[i]);
     x + (y - x) * ((at - a) / (b - a).max(1e-6)).clamp(0.0, 1.0)
 }
-/// Values below zero are shadow, above are highlight.
-fn render_disc(pixels: usize) -> ColorImage {
+/// The shine and shadows of the grooves, transparent so any wax can go below. Values below zero are
+/// shadow, above are highlight.
+fn render_grooves(pixels: usize) -> ColorImage {
     let half = pixels as f32 / 2.0;
     let sheen = [
         (0.0, 0.0),
@@ -316,12 +408,12 @@ fn render_disc(pixels: usize) -> ColorImage {
                 x.hypot(y) / half,
                 (y.atan2(x) / std::f32::consts::TAU).rem_euclid(1.0),
             );
-            let mut color = [23.0f32, 24.0, 26.0];
+            let (mut white, mut opacity) = (0.0f32, 0.0f32);
             let mut lay = |shade: f32| {
-                let to = if shade < 0.0 { 0.0 } else { 255.0 };
-                for channel in &mut color {
-                    *channel += (to - *channel) * shade.abs().min(1.0);
-                }
+                let strength = shade.abs().min(1.0);
+                let ink = if shade < 0.0 { 0.0 } else { strength };
+                white = ink + white * (1.0 - strength);
+                opacity = strength + opacity * (1.0 - strength);
             };
             let light = interpolate_stops(&sheen, turn);
             let wax = within(distance, 0.755, 0.415);
@@ -339,7 +431,8 @@ fn render_disc(pixels: usize) -> ColorImage {
             lay(-0.42 * within(distance, 0.534, 0.042));
             lay(-0.72 * within(distance, 0.992, 0.015));
             lay(interpolate_stops(&rim, turn) * within(distance, 0.985, 0.014));
-            Color32::from_rgb(color[0] as u8, color[1] as u8, color[2] as u8)
+            let [white, opacity] = [white, opacity].map(|v| (v * 255.0).round() as u8);
+            Color32::from_rgba_premultiplied(white, white, white, opacity)
         })
         .collect();
     ColorImage::new([pixels; 2], picture)

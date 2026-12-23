@@ -1724,6 +1724,9 @@ impl App {
         ) {
             self.settings.look = Look::ALL[i];
         }
+        if self.settings.look == Look::Vinyl {
+            self.record_settings(ui);
+        }
         let rect = setting_row(
             ui,
             "Lyrics timing",
@@ -1858,6 +1861,34 @@ impl App {
         if self.settings != before {
             self.save_settings();
         }
+    }
+    fn record_settings(&mut self, ui: &mut Ui) {
+        let rect = setting_row(
+            ui,
+            "Record colour",
+            "Black, or made from the album's cover.",
+        );
+        self.wax_color_choice(ui, control_rect(rect, 280.0));
+
+        let inner = ui.available_width() - PAGE_PADDING * 2.0 - 40.0;
+        let rect = allocate_space(ui, record::swatches_height(inner) + 68.0);
+        let card = Rect::from_min_max(
+            rect.min + vec2(PAGE_PADDING, 0.0),
+            rect.max - vec2(PAGE_PADDING, 6.0),
+        );
+        ui.painter().rect_filled(card, 16.0, row_fill());
+        let title = format!("Finish: {}", self.settings.finish.name());
+        text_line(
+            ui,
+            card.min + vec2(20.0, 24.0),
+            Align2::LEFT_CENTER,
+            inner,
+            &title,
+            medium(13.5),
+            fg(),
+        );
+        let area = Rect::from_min_size(card.min + vec2(20.0, 44.0), vec2(inner, 0.0));
+        self.finish_swatches(ui, area);
     }
 }
 

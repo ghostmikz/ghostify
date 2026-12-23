@@ -157,6 +157,91 @@ impl Look {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WaxColor {
+    #[default]
+    Black,
+    Cover,
+}
+impl WaxColor {
+    pub const ALL: [Self; 2] = [Self::Black, Self::Cover];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Black => "Black",
+            Self::Cover => "From the cover",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Finish {
+    #[default]
+    Plain,
+    Translucent,
+    Smoked,
+    Marbled,
+    Swirl,
+    Galaxy,
+    Splatter,
+    Split,
+    ColorInColor,
+    Shimmer,
+    Metallic,
+    Glitter,
+    Picture,
+    Pinwheel,
+    ThreeColors,
+    Gold,
+}
+impl Finish {
+    pub const ALL: [Self; 16] = [
+        Self::Plain,
+        Self::Translucent,
+        Self::Smoked,
+        Self::Marbled,
+        Self::Swirl,
+        Self::Galaxy,
+        Self::Splatter,
+        Self::Split,
+        Self::ColorInColor,
+        Self::Shimmer,
+        Self::Metallic,
+        Self::Glitter,
+        Self::Picture,
+        Self::Pinwheel,
+        Self::ThreeColors,
+        Self::Gold,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Plain => "Plain",
+            Self::Translucent => "Translucent",
+            Self::Smoked => "Smoked",
+            Self::Marbled => "Marbled",
+            Self::Swirl => "Swirl",
+            Self::Galaxy => "Galaxy",
+            Self::Splatter => "Splatter",
+            Self::Split => "Split",
+            Self::ColorInColor => "Colour in colour",
+            Self::Shimmer => "Shimmer",
+            Self::Metallic => "Metallic",
+            Self::Glitter => "Glitter",
+            Self::Picture => "Picture disc",
+            Self::Pinwheel => "Pinwheel",
+            Self::ThreeColors => "Three colours",
+            Self::Gold => "Gold record",
+        }
+    }
+    /// Gold is always gold, and a picture disc is covered by the picture.
+    pub fn is_tintable(self) -> bool {
+        !matches!(self, Self::Gold | Self::Picture)
+    }
+    /// Metal catches the light from one side, so its shine stays still while the record turns.
+    pub fn is_turning(self) -> bool {
+        !matches!(self, Self::Metallic | Self::Gold)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum Theme {
     #[default]
@@ -228,6 +313,8 @@ pub struct Settings {
     pub lyrics_offset_ms: i64,
     pub player_key_saved: bool,
     pub look: Look,
+    pub wax_color: WaxColor,
+    pub finish: Finish,
     /// Keep playing in the tray when the window is closed.
     pub tray: bool,
     pub theme: Theme,
@@ -246,6 +333,8 @@ impl Default for Settings {
             lyrics_offset_ms: 0,
             player_key_saved: false,
             look: Look::Cover,
+            wax_color: WaxColor::Black,
+            finish: Finish::Plain,
             tray: true,
             theme: Theme::System,
             sizes: Sizes::default(),

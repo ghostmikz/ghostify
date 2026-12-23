@@ -33,6 +33,8 @@ Lyrics follow the song, and clicking a line jumps to it. The record turns while 
 
 Show the album as a **cover**, a **record** or a **poster**. Behind it, pick a visualizer: **bars**, **wave** or **glow**, as sharp or as soft as you like.
 
+The record comes in 16 finishes, from plain black to marbled, galaxy and gold, and can take its colour from the cover. Right-click the look button to change it.
+
 ## The mini player
 
 <img src="docs/readme/mini.webp" width="100%" alt="The mini player as a card, a small square cover and a thin strip">

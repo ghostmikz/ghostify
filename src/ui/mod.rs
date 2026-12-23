@@ -6,6 +6,7 @@ mod record;
 mod setup;
 mod soft;
 pub mod theme;
+mod wax;
 
 use crate::{
     art::{Cover, Covers},
@@ -14,7 +15,7 @@ use crate::{
     model::*,
     soloist::{Cmd, Event, Status},
     spectrum::Analyzer,
-    store::{Dirs, Look, Settings, Sizes, Theme, Visualizer},
+    store::{Dirs, Look, Settings, Sizes, Theme, Visualizer, WaxColor},
 };
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, Id, Key, Pos2, Rect, Sense, Stroke,
@@ -160,6 +161,7 @@ pub struct App {
     route: Option<Device>,
     sleep: Option<Sleep>,
     dialog: Option<(Dialog, String)>,
+    wax: wax::Wax,
     record_angle: f32,
     record_speed: f32,
     arm_position: f32,
@@ -285,6 +287,7 @@ impl App {
             route: None,
             sleep: None,
             dialog: None,
+            wax: Default::default(),
             record_angle: 0.0,
             record_speed: 0.0,
             arm_position: -0.35,
@@ -338,6 +341,7 @@ impl App {
         self.icons = Icons::default();
         self.backdrop = None;
         self.backdrop_before = None;
+        self.wax = Default::default();
         self.fullscreen = false;
         self.raised = false;
         self.request_lyrics();
@@ -2115,6 +2119,25 @@ impl App {
                     Side::None
                 };
             }
+            // wax-gold, waxcover-swirl
+            s if s.starts_with("wax") => {
+                self.player_open = true;
+                self.side_panel = Side::None;
+                self.settings.look = Look::Vinyl;
+                self.settings.wax_color = if s.starts_with("waxcover") {
+                    WaxColor::Cover
+                } else {
+                    WaxColor::Black
+                };
+                self.settings.finish = crate::store::Finish::ALL
+                    .into_iter()
+                    .find(|f| s.ends_with(&format!("{f:?}").to_lowercase()))
+                    .unwrap_or_default();
+            }
+            "records" => {
+                self.settings.look = Look::Vinyl;
+                self.open_page("settings");
+            }
             "select" => {
                 self.open_page("spotify:playlist:0");
                 self.selection = ("spotify:playlist:0".into(), [1, 2, 4].into());
@@ -2565,6 +2588,40 @@ mod tests {
             assert!(!bench.app.player_open && !bench.app.folding_to_mini);
             assert_eq!(press(&mut bench), grow, "closing, from mini: {from_mini}");
         }
+    }
+    #[test]
+    fn every_record_can_be_picked_from_the_look_buttons_menu() {
+        let mut bench = Bench::new();
+        bench.app.settings.look = Look::Vinyl;
+        bench.app.playback.track = Some(Track::default());
+        bench.app.player_open = true;
+        for _ in 0..30 {
+            bench.step(vec![]);
+        }
+        let look_button = pos2(74.0, 28.0);
+        bench.step(vec![egui::Event::PointerMoved(look_button)]);
+        for pressed in [true, false] {
+            bench.step(vec![egui::Event::PointerButton {
+                pos: look_button,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: Default::default(),
+            }]);
+        }
+        bench.settle();
+        let mut picked = vec![];
+        for (x, y) in (0..8).flat_map(|x| [(x, 0), (x, 1)]) {
+            let at = pos2(110.0 + x as f32 * 54.0, 110.0 + y as f32 * 54.0);
+            bench.step(vec![egui::Event::PointerMoved(at)]);
+            bench.button(at, true);
+            bench.button(at, false);
+            if !picked.contains(&bench.app.settings.finish) {
+                picked.push(bench.app.settings.finish);
+            }
+        }
+        assert_eq!(picked.len(), 16, "{picked:?}");
+        assert!(bench.app.player_open);
+        assert_eq!(bench.app.settings.look, Look::Vinyl);
     }
     #[test]
     fn an_album_can_be_saved_and_let_go_again() {
