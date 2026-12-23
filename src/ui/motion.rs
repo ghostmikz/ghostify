@@ -4,7 +4,7 @@ use super::{
     pages::{HEADER_RADIUS, TILE_RADIUS},
     *,
 };
-use eframe::egui::{Painter, TextureHandle, epaint::RectShape};
+use eframe::egui::{Painter, TextureHandle};
 use std::f32::consts::TAU;
 
 /// The part of an animation between `start` and `end`, stretched to 0..1.
@@ -224,10 +224,6 @@ pub fn cover_shadow(strength: f32) -> egui::Shadow {
 
 /// How long nothing may play before the ghost falls asleep.
 const SLEEPS_AFTER: Duration = Duration::from_secs(60);
-const FLOAT_SECONDS: f32 = 3.6;
-/// The logo's own size. The distances below use the same units.
-const LOGO_UNITS: f32 = 108.0;
-const FLOAT_HEIGHT: f32 = 5.5;
 const EYE_STEPS: f32 = 16.0;
 const OPEN_EYES: [&str; 2] = [
     " M45.5,56.5 a3.1,4.6 0 1,0 6.2,0 a3.1,4.6 0 1,0 -6.2,0 Z",
@@ -240,9 +236,6 @@ pub struct SleepyGhost {
     updated_at: Instant,
     /// 0 is open and 1 is closed.
     eyelids: f32,
-    /// How strongly it floats, from 0 to 1.
-    drift: f32,
-    float_angle: f32,
 }
 impl Default for SleepyGhost {
     fn default() -> Self {
@@ -250,8 +243,6 @@ impl Default for SleepyGhost {
             last_played_at: Instant::now(),
             updated_at: Instant::now(),
             eyelids: 0.0,
-            drift: 0.0,
-            float_angle: 0.0,
         }
     }
 }
@@ -261,38 +252,22 @@ impl SleepyGhost {
         let quiet = self.last_played_at.elapsed();
         (quiet >= SLEEPS_AFTER).then(|| (quiet - SLEEPS_AFTER).as_secs_f32())
     }
-    /// Floating stops when nobody is looking, to save battery.
-    fn update(&mut self, is_watched: bool) {
+    fn update(&mut self) {
         let dt = self.updated_at.elapsed().as_secs_f32().min(0.1);
         self.updated_at = Instant::now();
-        let sleeping_for = self.sleeping_for();
-        self.eyelids = match sleeping_for {
+        self.eyelids = match self.sleeping_for() {
             Some(seconds) => eyelids_after(seconds),
             None => (self.eyelids - dt / 0.22).max(0.0),
         };
-        let is_floating = is_watched && sleeping_for.is_some_and(|s| s > 1.6);
-        self.drift = if is_floating {
-            (self.drift + dt / 2.0).min(1.0)
-        } else {
-            (self.drift - dt / 0.5).max(0.0)
-        };
-        self.float_angle = if self.drift > 0.0 {
-            (self.float_angle + dt / FLOAT_SECONDS * TAU) % TAU
-        } else {
-            0.0
-        };
     }
+    /// `None` when fast asleep, so a quiet app uses no battery.
     fn next_repaint(&self) -> Option<Duration> {
         let is_awake = self.sleeping_for().is_none();
-        if is_awake && self.eyelids == 0.0 && self.drift == 0.0 {
+        if is_awake && self.eyelids == 0.0 {
             // Come back when it's time to fall asleep.
             return Some(SLEEPS_AFTER.saturating_sub(self.last_played_at.elapsed()));
         }
-        if is_awake || self.eyelids < 1.0 {
-            return Some(Duration::ZERO);
-        }
-        // Floating is slow enough to look smooth at 20 frames per second.
-        (self.drift > 0.0).then_some(Duration::from_millis(50))
+        (is_awake || self.eyelids < 1.0).then_some(Duration::ZERO)
     }
 }
 /// One slow, drowsy blink, and then the eyes gently close.
@@ -305,13 +280,9 @@ fn eyelids_after(seconds: f32) -> f32 {
     let closed = ease_in_out(stretch(seconds, 1.5, 2.5)) * 0.85;
     blink - reopened + closed
 }
-/// The ghost without its tile. The open eyes are holes, so closing ones replace them.
-fn sleepy_svg(logo: &str, eyelids: f32, eye_color: &str) -> String {
-    let tile_start = logo.find("<rect").unwrap_or(0);
-    let tile_end = logo[tile_start..]
-        .find("/>")
-        .map_or(0, |i| tile_start + i + 2);
-    let mut svg = format!("{}{}", &logo[..tile_start], &logo[tile_end..]);
+/// The open eyes are holes, so closing ones replace them.
+fn sleepy_svg(logo: &str, eyelids: f32, tile_color: &str) -> String {
+    let mut svg = logo.to_owned();
     for eye in OPEN_EYES {
         svg = svg.replace(eye, "");
     }
@@ -326,8 +297,8 @@ fn sleepy_svg(logo: &str, eyelids: f32, eye_color: &str) -> String {
             let (left, right) = (x - half_width, x + half_width);
             format!(
                 "<path d=\"M{left},56.5 C{left},{} {right},{} {right},56.5 \
-                 C{right},{} {left},{} {left},56.5 Z\" fill=\"{eye_color}\" \
-                 stroke=\"{eye_color}\" stroke-width=\"{thickness}\" \
+                 C{right},{} {left},{} {left},56.5 Z\" fill=\"{tile_color}\" \
+                 stroke=\"{tile_color}\" stroke-width=\"{thickness}\" \
                  stroke-linejoin=\"round\"/>",
                 56.5 + upper,
                 56.5 + upper,
@@ -340,45 +311,29 @@ fn sleepy_svg(logo: &str, eyelids: f32, eye_color: &str) -> String {
 }
 impl App {
     pub fn logo(&mut self, ui: &Ui, center: Pos2, size: f32) {
-        let is_watched = ui.input(|i| i.focused) || self.demo_mode;
-        self.ghost.update(is_watched);
+        self.ghost.update();
         if let Some(wait) = self.ghost.next_repaint() {
             ui.ctx().request_repaint_after(wait);
         }
-        let (icon, tile, eye_color) = if is_light() {
-            (Icon::LogoLight, Color32::BLACK, "#000")
+        let (icon, tile_color) = if is_light() {
+            (Icon::LogoLight, "#000")
         } else {
-            (Icon::LogoDark, Color32::WHITE, "#fff")
+            (Icon::LogoDark, "#fff")
         };
         let step = (self.ghost.eyelids * EYE_STEPS).round();
-        if step == 0.0 && self.ghost.drift == 0.0 {
+        if step == 0.0 {
             self.icons
                 .paint(ui.painter(), icon, center, size, Color32::WHITE);
             return;
         }
-        // Twice the size keeps it sharp while it floats between pixels.
-        let pixels = (size * ui.ctx().pixels_per_point() * 2.0).round() as u32;
+        let (rect, pixels) = theme::snap_to_pixels(ui.painter(), center, size);
         let name = ("sleepy ghost", icon, pixels, step as u32);
         let ghost = self.cached_texture(ui.ctx(), name, || {
             let logo = String::from_utf8_lossy(icon.svg());
-            let svg = sleepy_svg(&logo, step / EYE_STEPS, eye_color);
+            let svg = sleepy_svg(&logo, step / EYE_STEPS, tile_color);
             theme::rasterize_svg(svg.as_bytes(), pixels, pixels).unwrap_or_default()
         });
-        let unit = size / LOGO_UNITS;
-        let sway = self.ghost.float_angle.sin() * self.ghost.drift;
-        ui.painter().add(RectShape::filled(
-            Rect::from_center_size(center, Vec2::splat(size)),
-            25.0 * unit,
-            tile,
-        ));
-        ui.painter().add(record::rotated_mesh(
-            center - vec2(0.0, sway * FLOAT_HEIGHT * unit),
-            sway * 0.05,
-            Vec2::splat(size),
-            Vec2::splat(size / 2.0),
-            ghost,
-            Color32::WHITE,
-        ));
+        paint_texture(ui, rect, 0.0, ghost, Color32::WHITE);
     }
 }
 
@@ -485,37 +440,24 @@ mod tests {
         let mut ghost = SleepyGhost::default();
         let wait = |ghost: &mut SleepyGhost| {
             ghost.updated_at = Instant::now() - Duration::from_millis(100);
-            ghost.update(true);
+            ghost.update();
         };
         wait(&mut ghost);
-        assert_eq!((ghost.eyelids, ghost.drift), (0.0, 0.0));
+        assert_eq!(ghost.eyelids, 0.0);
         assert!(ghost.next_repaint().unwrap() > Duration::from_secs(55));
         ghost.last_played_at = Instant::now() - Duration::from_secs(70);
         for _ in 0..30 {
             wait(&mut ghost);
         }
-        assert_eq!((ghost.eyelids, ghost.drift), (1.0, 1.0));
+        assert_eq!(ghost.eyelids, 1.0);
+        assert_eq!(ghost.next_repaint(), None);
         ghost.last_played_at = Instant::now();
         wait(&mut ghost);
         assert!(ghost.eyelids > 0.0 && ghost.eyelids < 1.0);
         for _ in 0..10 {
             wait(&mut ghost);
         }
-        assert_eq!((ghost.eyelids, ghost.drift), (0.0, 0.0));
-    }
-
-    #[test]
-    fn a_sleeping_ghost_stops_redrawing_when_nobody_is_looking() {
-        let mut ghost = SleepyGhost {
-            last_played_at: Instant::now() - Duration::from_secs(70),
-            drift: 1.0,
-            ..Default::default()
-        };
-        for _ in 0..20 {
-            ghost.updated_at = Instant::now() - Duration::from_millis(100);
-            ghost.update(false);
-        }
-        assert_eq!(ghost.next_repaint(), None);
+        assert_eq!(ghost.eyelids, 0.0);
     }
 
     #[test]
@@ -524,7 +466,8 @@ mod tests {
             let logo = String::from_utf8_lossy(icon.svg());
             assert!(OPEN_EYES.iter().all(|eye| logo.contains(eye)));
             let svg = sleepy_svg(&logo, 1.0, "#fff");
-            assert!(!svg.contains("<rect") && svg.matches("<path").count() == 7);
+            assert!(!OPEN_EYES.iter().any(|eye| svg.contains(eye)));
+            assert_eq!(svg.matches("<path").count(), 7);
             assert!(theme::rasterize_svg(svg.as_bytes(), 64, 64).is_some());
         }
     }

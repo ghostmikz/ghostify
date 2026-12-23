@@ -272,6 +272,15 @@ pub fn rasterize_svg(svg: &[u8], width: u32, height: u32) -> Option<egui::ColorI
         map.data(),
     ))
 }
+/// A square on whole pixels, and its width in pixels. Pictures drawn there stay sharp.
+pub fn snap_to_pixels(painter: &egui::Painter, center: egui::Pos2, size: f32) -> (egui::Rect, u32) {
+    let ppp = painter.pixels_per_point();
+    let pixels = ((size * ppp).round() as u32).clamp(4, 1024);
+    let size = egui::Vec2::splat(pixels as f32 / ppp);
+    let min = center - size / 2.0;
+    let min = egui::pos2((min.x * ppp).round() / ppp, (min.y * ppp).round() / ppp);
+    (egui::Rect::from_min_size(min, size), pixels)
+}
 #[derive(Default)]
 pub struct Icons(HashMap<(Icon, u32), TextureHandle>);
 impl Icons {
@@ -284,8 +293,7 @@ impl Icons {
         size: f32,
         color: Color32,
     ) {
-        let ppp = painter.pixels_per_point();
-        let pixels = ((size * ppp).round() as u32).clamp(4, 1024);
+        let (rect, pixels) = snap_to_pixels(painter, center, size);
         let texture = self.0.entry((icon, pixels)).or_insert_with(|| {
             painter.ctx().load_texture(
                 "icon",
@@ -293,12 +301,9 @@ impl Icons {
                 TextureOptions::LINEAR,
             )
         });
-        let size = egui::Vec2::splat(pixels as f32 / ppp);
-        let min = center - size / 2.0;
-        let min = egui::pos2((min.x * ppp).round() / ppp, (min.y * ppp).round() / ppp);
         painter.image(
             texture.id(),
-            egui::Rect::from_min_size(min, size),
+            rect,
             egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
             color,
         );

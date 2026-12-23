@@ -342,7 +342,7 @@ pub fn swatches_height(width: f32) -> f32 {
 }
 
 /// Rotates around `hold`, a point inside the image.
-pub fn rotated_mesh(
+fn rotated_mesh(
     at: Pos2,
     angle: f32,
     size: Vec2,
