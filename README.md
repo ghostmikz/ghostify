@@ -147,4 +147,4 @@ cargo test real_ -- --ignored
 
 Ghostify is free software under the [GPL, version 3 or later](LICENSE). It isn't made or endorsed by Spotify.
 
-The record and its arm come from [Ghostly for Android](https://github.com/ghostmikz/ghostly), which adapted them from [ReChord](https://github.com/dabestakoh/ReChord) (GPLv3). The typeface is [Inter](https://rsms.me/inter/), under the SIL Open Font License. The music in the pictures is Creative Commons: see [who made it](docs/readme/CREDITS.md).
+The record and its arm come from [Ghostly for Android](https://github.com/ghostmikz/ghostly), which adapted them from [ReChord](https://github.com/dabestakoh/ReChord) (GPLv3). The typeface is [Inter](https://rsms.me/inter/), under the [SIL Open Font License](assets/fonts/LICENSE.txt). The music in the pictures is Creative Commons: see [who made it](docs/readme/CREDITS.md).
