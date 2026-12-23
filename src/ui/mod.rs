@@ -41,6 +41,8 @@ const PLAYER_BAR_HEIGHT: f32 = 96.0;
 /// The tray icon tries again every ten seconds, so this gives it a few chances.
 const TRAY_WAIT: Duration = Duration::from_secs(35);
 const QUEUE_PANEL_WIDTH: f32 = 310.0;
+/// The big window is stuck after missing more draws than this, in about a second. One can be a hiccup.
+const HICCUP_PASSES: u32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Side {
@@ -124,6 +126,15 @@ pub struct App {
     covers_dir: std::path::PathBuf,
     quitting: bool,
     raised: bool,
+    /// When the user closed the big window and only the mini player stayed.
+    big_closed_at: Option<Instant>,
+    /// How many more frames the big window has to draw to prove that it's on the screen.
+    big_frames_wanted: u8,
+    /// Passes since the big window last drew. Wayland doesn't let a minimized window draw.
+    passes_without_drawing: u32,
+    can_unminimize: bool,
+    /// The big window is closing only to be opened again.
+    reopening: bool,
     settings: Settings,
     covers: Covers,
     icons: Icons,
@@ -261,6 +272,11 @@ impl App {
             window_ctx: screen,
             quitting: false,
             raised: false,
+            big_closed_at: None,
+            big_frames_wanted: 0,
+            passes_without_drawing: 0,
+            can_unminimize: platform::can_unminimize(),
+            reopening: false,
             covers: Covers::new(dirs.cache.join("covers"), ctx.clone()),
             covers_dir: dirs.cache.join("covers"),
             more_results: HashMap::new(),
@@ -382,6 +398,9 @@ impl App {
         self.wax = Default::default();
         self.fullscreen = false;
         self.raised = false;
+        self.big_closed_at = None;
+        self.big_frames_wanted = 0;
+        self.passes_without_drawing = 0;
         self.request_lyrics();
     }
     fn stays_in_tray(&self) -> bool {
@@ -1039,8 +1058,7 @@ impl App {
             }
             News::Raise => {
                 self.raised = true;
-                ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Minimized(false));
-                ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus);
+                self.show_big_window(ctx);
             }
             News::Player(event) => match event {
                 Event::Status(status) => {
@@ -1283,16 +1301,47 @@ impl App {
         self.mini = false;
         self.mini_closing_at = None;
         self.mini_alive.store(false, Ordering::Relaxed);
+        if self.big_closed_at.take().is_some() {
+            // Now both windows are closed.
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
+        }
         ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
+        ctx.request_repaint_of(ViewportId::ROOT);
+    }
+    /// The mini player only goes away when the big window draws, which it can't while minimized.
+    fn hide_closed_mini(&self, ctx: &egui::Context) {
+        if self.passes_without_drawing > HICCUP_PASSES && !self.reopening {
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+        }
+        ctx.request_repaint_after(Duration::from_millis(100));
         ctx.request_repaint_of(ViewportId::ROOT);
     }
     fn expand_from_mini(&mut self, ctx: &egui::Context) {
         self.set_mini(ctx, false);
         self.folding_to_mini = true;
         self.player_open = true;
+        self.show_big_window(ctx);
+        self.request_lyrics();
+    }
+    fn show_big_window(&mut self, ctx: &egui::Context) {
+        self.big_closed_at = None;
+        self.big_frames_wanted = 3;
+        self.passes_without_drawing = 0;
         ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus);
-        self.request_lyrics();
+        ctx.request_repaint_of(ViewportId::ROOT);
+    }
+    /// Wayland ignores requests to bring a minimized window back, so open a new one instead.
+    fn replace_stuck_window(&mut self, ctx: &egui::Context) {
+        self.passes_without_drawing += 1;
+        if self.big_frames_wanted == 0 || self.can_unminimize || self.reopening {
+            return;
+        }
+        if self.passes_without_drawing > HICCUP_PASSES {
+            self.reopening = true;
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
+        }
+        ctx.request_repaint_after_for(Duration::from_millis(50), ViewportId::ROOT);
     }
     fn corner_radius(&self, ctx: &egui::Context) -> u8 {
         if fills_screen(ctx) {
@@ -1856,14 +1905,29 @@ impl App {
     fn draw_main_window(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         motion::pass_the_turn(&ctx);
+        self.passes_without_drawing = 0;
+        if self.big_frames_wanted > 0 {
+            self.big_frames_wanted -= 1;
+            ctx.request_repaint();
+        }
+        if self
+            .big_closed_at
+            .is_some_and(|at| at.elapsed() > Duration::from_secs(1))
+            && ctx.input(|i| i.viewport().focused == Some(true))
+        {
+            // The user brought it back.
+            self.big_closed_at = None;
+        }
         // The mini player is a child of this window, so minimize instead of closing.
         if ctx.input(|i| i.viewport().close_requested())
             && !self.quitting
+            && !self.reopening
             && self.mini
             && self.stays_in_tray()
         {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+            self.big_closed_at = Some(Instant::now());
         }
         self.handle_keys(&ctx);
         self.apply_theme(&ctx);
@@ -2030,6 +2094,9 @@ impl App {
         self.handle_keys(&ctx);
         self.apply_theme(&ctx);
         self.schedule_repaint(&ctx, FrameRate::Full);
+        if !self.mini {
+            return self.hide_closed_mini(&ctx);
+        }
         let _cover = on_cover(true);
         let window = ui.max_rect();
         if !has_room(window) {
@@ -2106,6 +2173,7 @@ impl eframe::App for Windows {
         let mut app = self.app();
         app.receive_news(ctx);
         app.covers.update(ctx);
+        app.replace_stuck_window(ctx);
     }
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         self.app().draw_main_window(ui);
@@ -2163,7 +2231,6 @@ fn scroll_near_edge(ui: &mut Ui, clip: Rect, hand: Pos2) {
         ui.ctx().request_repaint();
     }
 }
-/// Returns true to open the window again.
 /// At login the desktop may show its tray later than it starts apps. Returns whether it came.
 pub fn wait_for_tray(app: &Mutex<App>) -> bool {
     let started_at = Instant::now();
@@ -2181,12 +2248,22 @@ pub fn wait_for_tray(app: &Mutex<App>) -> bool {
     }
     false
 }
+/// Returns true to open the window again.
 pub fn wait_in_tray(app: &Arc<Mutex<App>>) -> bool {
     let lock = || app.lock().unwrap_or_else(|e| e.into_inner());
     {
         let mut app = lock();
+        if std::mem::take(&mut app.reopening) && !app.quitting {
+            if app.mini_closing_at.take().is_some() {
+                app.mini = false;
+                app.mini_alive.store(false, Ordering::Relaxed);
+            }
+            app.mini_initial_size = app.settings.sizes.sanitized().mini;
+            return true;
+        }
         app.raised = false;
         app.mini = false;
+        app.mini_closing_at = None;
         app.mini_alive.store(false, Ordering::Relaxed);
         if app.resized_at.take().is_some() {
             app.save_settings();
@@ -2967,6 +3044,88 @@ mod tests {
                 .iter()
                 .all(|tall| (tall - 2.2).abs() < 0.01)
         );
+    }
+    /// Draws the mini player for a while and returns what it asked of the big window.
+    fn draw_only_mini(bench: &mut Bench, seconds: f32) -> Vec<ViewportCommand> {
+        let started_at = Instant::now();
+        let mut asked = vec![];
+        while started_at.elapsed().as_secs_f32() < seconds {
+            std::thread::sleep(Duration::from_millis(10));
+            bench.time += 0.01;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(340.0, 452.0))),
+                time: Some(bench.time),
+                ..Default::default()
+            };
+            let app = &mut bench.app;
+            let ctx = bench.ctx.clone();
+            let mut out = ctx.run_ui(input, |ui| app.draw_mini_window(ui));
+            out.textures_delta.clear();
+            // Without real windows, everything goes to the big one.
+            asked.extend(out.viewport_output.into_values().flat_map(|v| v.commands));
+        }
+        asked
+    }
+    #[test]
+    fn the_mini_player_closes_when_the_big_window_is_already_closed() {
+        for big_closed in [false, true] {
+            let mut bench = Bench::new();
+            let ctx = bench.ctx.clone();
+            bench.app.open_mini(&ctx);
+            bench.app.big_closed_at = big_closed.then(Instant::now);
+            draw_only_mini(&mut bench, 0.4);
+            bench.app.set_mini(&ctx, false);
+            let asked = draw_only_mini(&mut bench, 0.6);
+            assert!(!bench.app.mini && bench.app.mini_visibility == 0.0);
+            let closes = asked.contains(&ViewportCommand::Close);
+            assert_eq!(closes, big_closed, "a minimized window stays");
+        }
+    }
+    #[test]
+    fn a_window_the_system_can_bring_back_is_kept() {
+        let mut bench = Bench::new();
+        let ctx = bench.ctx.clone();
+        bench.app.can_unminimize = true;
+        bench.app.show_big_window(&ctx);
+        for _ in 0..50 {
+            bench.app.replace_stuck_window(&ctx);
+        }
+        assert!(!bench.app.reopening);
+    }
+    #[test]
+    fn a_window_that_cant_come_back_is_replaced() {
+        for (draws, from_mini) in [(true, false), (false, false), (false, true)] {
+            let mut bench = Bench::new();
+            let ctx = bench.ctx.clone();
+            bench.app.can_unminimize = false;
+            bench.app.open_mini(&ctx);
+            if from_mini {
+                bench.app.expand_from_mini(&ctx);
+            } else {
+                bench.app.show_big_window(&ctx);
+            }
+            for _ in 0..10 {
+                bench.app.replace_stuck_window(&ctx);
+                if draws {
+                    bench.step(vec![]);
+                }
+            }
+            assert_eq!(bench.app.reopening, !draws);
+            if !draws {
+                let root = bench.root.clone();
+                let dirs = Dirs {
+                    config: root.join("config"),
+                    state: root.join("state"),
+                    cache: root.join("cache"),
+                };
+                let spare = App::new(&ctx, dirs, Settings::default(), false).unwrap();
+                let app = Arc::new(Mutex::new(std::mem::replace(&mut bench.app, spare)));
+                assert!(wait_in_tray(&app), "it opens again");
+                let app = app.lock().unwrap();
+                assert_eq!(app.mini, !from_mini);
+                assert_eq!(app.player_open, from_mini);
+            }
+        }
     }
     #[test]
     fn the_big_player_opened_from_the_mini_one_closes_like_any_other() {

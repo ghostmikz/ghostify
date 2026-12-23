@@ -163,6 +163,10 @@ pub fn dirs() -> Result<Dirs> {
         cache: local.join("Cache"),
     })
 }
+/// Whether a minimized window can be brought back.
+pub fn can_unminimize() -> bool {
+    true
+}
 pub fn computer_name() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_default()
 }
