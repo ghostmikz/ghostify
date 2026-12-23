@@ -216,34 +216,111 @@ unsafe extern "C-unwind" fn hear(
 mod tests {
     use super::*;
     use crate::spectrum::{Analyzer, record_while_watched};
+    use std::{f32::consts::TAU, path::Path, process::Child, ptr::null_mut, sync::Mutex};
+
+    const SECONDS: u32 = 14;
+    static LAYOUT: Mutex<Option<String>> = Mutex::new(None);
+
+    /// A plain, loud tone as a WAV file.
+    fn write_tone(path: &Path) {
+        const RATE: u32 = 48_000;
+        let size = RATE * SECONDS * 4;
+        let mut file = b"RIFF".to_vec();
+        file.extend((36 + size).to_le_bytes());
+        file.extend(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
+        file.extend(RATE.to_le_bytes());
+        file.extend((RATE * 4).to_le_bytes());
+        file.extend(b"\x04\0\x10\0data");
+        file.extend(size.to_le_bytes());
+        for i in 0..RATE * SECONDS {
+            let height = (i as f32 * 440.0 / RATE as f32 * TAU).sin() * 0.6;
+            let sample = ((height * f32::from(i16::MAX)) as i16).to_le_bytes();
+            file.extend([sample, sample].concat());
+        }
+        std::fs::write(path, file).unwrap();
+    }
+    /// Notes how the sound arrives, also when `hear` wouldn't accept it.
+    unsafe extern "C-unwind" fn note_layout(
+        _: AudioObjectID,
+        _: NonNull<AudioTimeStamp>,
+        sound: NonNull<AudioBufferList>,
+        _: NonNull<AudioTimeStamp>,
+        _: NonNull<AudioBufferList>,
+        _: NonNull<AudioTimeStamp>,
+        _: *mut c_void,
+    ) -> i32 {
+        let sound = unsafe { sound.as_ref() };
+        let first = &sound.mBuffers[0];
+        *LAYOUT.lock().unwrap() = Some(format!(
+            "{} buffers, the first with {} channels and {} bytes",
+            sound.mNumberBuffers, first.mNumberChannels, first.mDataByteSize
+        ));
+        0
+    }
+    /// Goes through the recording step by step, to tell a missing permission from a bug.
+    fn explain_recording(song: &mut Child) {
+        std::thread::sleep(Duration::from_secs(2));
+        let ended = song.try_wait().unwrap();
+        println!("1. afplay is playing: {}", ended.is_none());
+        println!("2. its number: {:?}", find_process(song.id()));
+        let tap = Arc::new(AudioTap::default());
+        let sound = match PlayerSound::open(&tap, song.id()) {
+            Ok(sound) => sound,
+            Err(error) => return println!("3. macOS refused: {error}"),
+        };
+        println!("3. macOS let us listen");
+        let mut reader = None;
+        let status = unsafe {
+            AudioDeviceCreateIOProcID(
+                sound.device,
+                Some(note_layout),
+                null_mut(),
+                NonNull::from(&mut reader),
+            )
+        };
+        let started = unsafe { AudioDeviceStart(sound.device, reader) };
+        std::thread::sleep(Duration::from_secs(2));
+        println!("4. a second reader: {status}, {started}");
+        println!("5. the sound arrives as: {:?}", LAYOUT.lock().unwrap());
+        let deliveries = sound.listener.deliveries.load(Ordering::Relaxed);
+        let loudest = tap.latest().iter().fold(0.0, |a: f32, b| a.max(b.abs()));
+        println!("6. accepted {deliveries} times, loudest {loudest} (silence is 0)");
+        unsafe {
+            AudioDeviceStop(sound.device, reader);
+            AudioDeviceDestroyIOProcID(sound.device, reader);
+        }
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs a sound card, and permission to record sound"]
     async fn real_sound_of_one_program_is_heard() {
-        let mut song = tokio::process::Command::new("afplay")
-            .args([
-                "-t",
-                "8",
-                "/System/Library/Sounds/Submarine.aiff",
-                "-r",
-                "0.2",
-            ])
-            .kill_on_drop(true)
+        let file = std::env::temp_dir().join(format!("ghostify-{}.wav", std::process::id()));
+        write_tone(&file);
+        let mut song = std::process::Command::new("afplay")
+            .arg(&file)
             .spawn()
             .unwrap();
+        let mut song = tokio::task::spawn_blocking(move || {
+            explain_recording(&mut song);
+            song
+        })
+        .await
+        .unwrap();
         let tap = Arc::new(AudioTap::default());
-        tap.pid.store(song.id().unwrap(), Ordering::Relaxed);
+        tap.pid.store(song.id(), Ordering::Relaxed);
         let task = tokio::spawn(record_while_watched(tap.clone()));
         let mut analyzer = Analyzer::default();
         let mut heard = false;
-        for _ in 0..160 {
+        for _ in 0..120 {
             tokio::time::sleep(Duration::from_millis(50)).await;
             tap.set_watched(true);
             analyzer.update(&tap, true, 0.05);
             heard |= analyzer.shown.iter().any(|v| *v > 0.3);
         }
         task.abort();
-        let _ = song.kill().await;
+        let _ = song.kill();
+        let _ = song.wait();
+        std::fs::remove_file(&file).unwrap();
         assert!(heard);
     }
 }

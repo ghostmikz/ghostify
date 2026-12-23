@@ -27,6 +27,12 @@ jobs:
         if: ${{ !cancelled() }}
         continue-on-error: true
         run: cargo test real_ -- --ignored --nocapture --test-threads=1
+      - name: Show the sound devices and who may record sound
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          system_profiler SPAudioDataType
+          sqlite3 ~/Library/Application\ Support/com.apple.TCC/TCC.db "select service, client, auth_value from access where service like '%Audio%' or service like '%Microphone%' or service like '%Capture%'"
       - run: ./make-mac-app.sh
         if: ${{ !cancelled() }}
       - name: Take pictures of it running
