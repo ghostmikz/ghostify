@@ -216,26 +216,28 @@ unsafe extern "C-unwind" fn hear(
 mod tests {
     use super::*;
     use crate::spectrum::{Analyzer, record_while_watched};
-    use std::{f32::consts::TAU, path::Path, process::Child, ptr::null_mut, sync::Mutex};
+    use std::{
+        f32::consts::TAU, path::Path, process::Child, ptr::null_mut, sync::Mutex, time::Instant,
+    };
 
-    const SECONDS: u32 = 14;
+    /// macOS can take minutes to let a program listen, and the tone has to outlast that.
+    const SECONDS: u32 = 600;
     static LAYOUT: Mutex<Option<String>> = Mutex::new(None);
 
     /// A plain, loud tone as a WAV file.
     fn write_tone(path: &Path) {
-        const RATE: u32 = 48_000;
-        let size = RATE * SECONDS * 4;
+        const RATE: u32 = 8_000;
+        let size = RATE * SECONDS * 2;
         let mut file = b"RIFF".to_vec();
         file.extend((36 + size).to_le_bytes());
-        file.extend(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
+        file.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
         file.extend(RATE.to_le_bytes());
-        file.extend((RATE * 4).to_le_bytes());
-        file.extend(b"\x04\0\x10\0data");
+        file.extend((RATE * 2).to_le_bytes());
+        file.extend(b"\x02\0\x10\0data");
         file.extend(size.to_le_bytes());
         for i in 0..RATE * SECONDS {
             let height = (i as f32 * 440.0 / RATE as f32 * TAU).sin() * 0.6;
-            let sample = ((height * f32::from(i16::MAX)) as i16).to_le_bytes();
-            file.extend([sample, sample].concat());
+            file.extend(((height * f32::from(i16::MAX)) as i16).to_le_bytes());
         }
         std::fs::write(path, file).unwrap();
     }
@@ -264,11 +266,12 @@ mod tests {
         println!("1. afplay is playing: {}", ended.is_none());
         println!("2. its number: {:?}", find_process(song.id()));
         let tap = Arc::new(AudioTap::default());
+        let asked = Instant::now();
         let sound = match PlayerSound::open(&tap, song.id()) {
             Ok(sound) => sound,
             Err(error) => return println!("3. macOS refused: {error}"),
         };
-        println!("3. macOS let us listen");
+        println!("3. macOS let us listen after {:?}", asked.elapsed());
         let mut reader = None;
         let status = unsafe {
             AudioDeviceCreateIOProcID(
@@ -279,12 +282,14 @@ mod tests {
             )
         };
         let started = unsafe { AudioDeviceStart(sound.device, reader) };
-        std::thread::sleep(Duration::from_secs(2));
+        std::thread::sleep(Duration::from_secs(5));
         println!("4. a second reader: {status}, {started}");
         println!("5. the sound arrives as: {:?}", LAYOUT.lock().unwrap());
         let deliveries = sound.listener.deliveries.load(Ordering::Relaxed);
         let loudest = tap.latest().iter().fold(0.0, |a: f32, b| a.max(b.abs()));
         println!("6. accepted {deliveries} times, loudest {loudest} (silence is 0)");
+        let ended = song.try_wait().unwrap();
+        println!("7. afplay is still playing: {}", ended.is_none());
         unsafe {
             AudioDeviceStop(sound.device, reader);
             AudioDeviceDestroyIOProcID(sound.device, reader);
@@ -311,12 +316,17 @@ mod tests {
         let task = tokio::spawn(record_while_watched(tap.clone()));
         let mut analyzer = Analyzer::default();
         let mut heard = false;
-        for _ in 0..120 {
+        let started = Instant::now();
+        while !heard && started.elapsed() < Duration::from_secs(200) {
             tokio::time::sleep(Duration::from_millis(50)).await;
             tap.set_watched(true);
             analyzer.update(&tap, true, 0.05);
-            heard |= analyzer.shown.iter().any(|v| *v > 0.3);
+            heard = analyzer.shown.iter().any(|v| *v > 0.3);
         }
+        println!(
+            "8. the visualizer moved: {heard}, after {:?}",
+            started.elapsed()
+        );
         task.abort();
         let _ = song.kill();
         let _ = song.wait();

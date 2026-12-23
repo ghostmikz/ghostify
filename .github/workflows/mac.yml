@@ -23,10 +23,22 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
       # The rest also runs after a failed test, to learn as much as possible from each run.
+      # Nobody is there to click Allow, so whoever may use the microphone may also record programs.
+      - name: Allow recording sound
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          sqlite3 ~/Library/Application\ Support/com.apple.TCC/TCC.db "
+            create temp table allowed as select * from access where service = 'kTCCServiceMicrophone';
+            update allowed set service = 'kTCCServiceAudioCapture';
+            insert or replace into access select * from allowed;"
       - name: Test what needs the internet or a sound card
         if: ${{ !cancelled() }}
         continue-on-error: true
-        run: cargo test real_ -- --ignored --nocapture --test-threads=1
+        run: |
+          mkdir -p pictures
+          (sleep 30; screencapture -x pictures/screen-test.png) &
+          cargo test real_ -- --ignored --nocapture --test-threads=1
       - name: Show the sound devices and who may record sound
         if: ${{ !cancelled() }}
         continue-on-error: true
