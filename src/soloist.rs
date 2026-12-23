@@ -26,6 +26,8 @@ use tokio_tungstenite::tungstenite::{self, Message};
 const MAX_ARCHIVE_BYTES: usize = 80 << 20;
 const MAX_FILE_BYTES: u64 = 160 << 20;
 const SECONDS_PER_DAY: u64 = 86_400;
+/// A starting player says it's signed out until it has restored the last sign-in.
+const SIGN_IN_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Status {
@@ -530,9 +532,18 @@ impl Player {
 
     async fn handle_auth_state(&mut self, connection: &mut Connection, logged_in: bool) -> Step {
         if !logged_in {
-            connection.was_pairing = true;
-            self.send_event(Event::Status(Status::Pairing(self.prefs.name.clone())));
-        } else if !connection.logged_in {
+            let since = *connection.signed_out_since.get_or_insert_with(Instant::now);
+            if since.elapsed() < SIGN_IN_WAIT {
+                connection.schedule_refresh(Duration::from_millis(300));
+            } else {
+                connection.was_pairing = true;
+                self.send_event(Event::Status(Status::Pairing(self.prefs.name.clone())));
+            }
+            connection.logged_in = false;
+            return Step::Continue;
+        }
+        connection.signed_out_since = None;
+        if !connection.logged_in {
             // A fresh sign-in resets the sound settings, and Soloist only reads ours at start.
             if connection.was_pairing && (self.prefs.quality.is_some() || !self.prefs.normalize) {
                 tokio::time::sleep(Duration::from_secs(2)).await;
@@ -542,7 +553,7 @@ impl Player {
             connection.queue_outdated = true;
             connection.refresh_at = Some(tokio::time::Instant::now());
         }
-        connection.logged_in = logged_in;
+        connection.logged_in = true;
         Step::Continue
     }
 }
@@ -550,6 +561,7 @@ impl Player {
 struct Connection {
     socket: Socket,
     logged_in: bool,
+    signed_out_since: Option<Instant>,
     was_pairing: bool,
     refresh_at: Option<tokio::time::Instant>,
     queue_outdated: bool,
@@ -561,6 +573,7 @@ impl Connection {
         Ok(Self {
             socket,
             logged_in: false,
+            signed_out_since: None,
             was_pairing: false,
             refresh_at: None,
             queue_outdated: true,
@@ -593,6 +606,9 @@ impl Connection {
 
     async fn refresh(&mut self) -> Step {
         self.refresh_at = None;
+        if !self.logged_in {
+            return self.send_all([json!({"command": "get_auth_state"})]).await;
+        }
         let mut messages = vec![json!({"command": "get_state"})];
         if std::mem::take(&mut self.queue_outdated) {
             messages.push(json!({"command": "get_queue", "limit": 0}));
@@ -1032,6 +1048,35 @@ mod pretend_player_tests {
                 .unwrap()
                 .contains("--initial-volume 33")
         );
+        rig.finish().await;
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_player_still_restoring_its_sign_in_isnt_asked_to_connect() {
+        let mut rig = rig("restore", true, "exec sleep 60").await;
+        let mut ws = rig.accept().await;
+        for signed_in in [false, false, true] {
+            heard(&mut ws, "get_auth_state").await;
+            say(&mut ws, json!({"type":"auth_state","logged_in":signed_in})).await;
+        }
+        rig.until(|e| {
+            assert!(!matches!(e, Event::Status(Status::Pairing(_))));
+            *e == Event::Status(Status::Ready)
+        })
+        .await;
+        heard(&mut ws, "get_state").await;
+        rig.finish().await;
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_player_that_stays_signed_out_is_asked_to_connect() {
+        let mut rig = rig("signedout", true, "exec sleep 60").await;
+        let mut ws = rig.accept().await;
+        tokio::spawn(async move {
+            while wait_to_hear(&mut ws, "get_auth_state").await.is_some() {
+                say(&mut ws, json!({"type":"auth_state","logged_in":false})).await;
+            }
+        });
+        rig.until(|e| matches!(e, Event::Status(Status::Pairing(_))))
+            .await;
         rig.finish().await;
     }
     #[tokio::test(flavor = "multi_thread")]
