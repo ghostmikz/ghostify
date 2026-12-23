@@ -28,6 +28,8 @@ const MAX_FILE_BYTES: u64 = 160 << 20;
 const SECONDS_PER_DAY: u64 = 86_400;
 /// A starting player says it's signed out until it has restored the last sign-in.
 const SIGN_IN_WAIT: Duration = Duration::from_secs(5);
+/// Pausing takes a moment, and until then the player still reports that it's playing.
+const PLAY_PAUSE_WAIT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Status {
@@ -475,6 +477,7 @@ impl Player {
                 if let Cmd::Volume(volume) = cmd {
                     self.prefs.volume = volume;
                 }
+                connection.expect_after(&cmd);
                 let step = connection.send_all(command_messages(&cmd)).await;
                 connection.schedule_refresh(Duration::from_millis(120));
                 step
@@ -500,7 +503,12 @@ impl Player {
             }
             "playback_state" => {
                 let now_ms = unix_time().as_millis() as u64;
-                self.send_event(Event::State(Playback::from_soloist(&message, now_ms)));
+                let state = Playback::from_soloist(&message, now_ms);
+                if connection.is_outdated(&state) {
+                    connection.schedule_refresh(Duration::from_millis(120));
+                } else {
+                    self.send_event(Event::State(state));
+                }
             }
             "queue_changed" if message["upcoming"].is_array() => {
                 let tracks = message["upcoming"]
@@ -515,6 +523,7 @@ impl Player {
             "error" => {
                 let reason = message["message"].as_str().unwrap_or("no reason given");
                 log::warn!("Soloist refused a command: {reason}");
+                connection.expected = None;
                 self.send_event(Event::Problem("The player couldn't do that.".into()));
             }
             kind if kind.ends_with("_changed") || kind == "position_sync" => {
@@ -563,6 +572,8 @@ struct Connection {
     logged_in: bool,
     signed_out_since: Option<Instant>,
     was_pairing: bool,
+    /// Whether music should be playing after the last click, and when that was.
+    expected: Option<(bool, Instant)>,
     refresh_at: Option<tokio::time::Instant>,
     queue_outdated: bool,
 }
@@ -575,6 +586,7 @@ impl Connection {
             logged_in: false,
             signed_out_since: None,
             was_pairing: false,
+            expected: None,
             refresh_at: None,
             queue_outdated: true,
         })
@@ -597,6 +609,19 @@ impl Connection {
         } else {
             Step::Continue
         }
+    }
+
+    fn expect_after(&mut self, cmd: &Cmd) {
+        self.expected = match cmd {
+            Cmd::Play => Some((true, Instant::now())),
+            Cmd::Pause => Some((false, Instant::now())),
+            Cmd::Volume(_) | Cmd::Seek(_) => self.expected,
+            _ => None,
+        };
+    }
+    fn is_outdated(&self, state: &Playback) -> bool {
+        self.expected
+            .is_some_and(|(playing, at)| playing != state.playing && at.elapsed() < PLAY_PAUSE_WAIT)
     }
 
     fn schedule_refresh(&mut self, delay: Duration) {
@@ -1078,6 +1103,38 @@ mod pretend_player_tests {
         rig.until(|e| matches!(e, Event::Status(Status::Pairing(_))))
             .await;
         rig.finish().await;
+    }
+    /// Presses pause while the player goes on reporting `reports`, then the last of them forever.
+    async fn state_after_pausing(name: &str, reports: &'static [&'static str]) -> bool {
+        let mut rig = rig(name, true, "exec sleep 60").await;
+        let mut ws = rig.accept().await;
+        say(&mut ws, json!({"type":"auth_state","logged_in":true})).await;
+        rig.until(|e| *e == Event::Status(Status::Ready)).await;
+        rig.cmd.send(Cmd::Pause).unwrap();
+        heard(&mut ws, "pause").await;
+        tokio::spawn(async move {
+            let last = reports.last().unwrap();
+            for status in reports.iter().chain(std::iter::repeat(last)) {
+                let report = json!({"type":"playback_state","is_active":true,"status":status});
+                say(&mut ws, report).await;
+                if wait_to_hear(&mut ws, "get_state").await.is_none() {
+                    return;
+                }
+            }
+        });
+        let Event::State(state) = rig.until(|e| matches!(e, Event::State(_))).await else {
+            panic!()
+        };
+        rig.finish().await;
+        state.playing
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_player_still_busy_pausing_doesnt_flip_the_button_back() {
+        assert!(!state_after_pausing("pausing", &["playing", "playing", "paused"]).await);
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_player_that_wont_pause_is_shown_playing() {
+        assert!(state_after_pausing("wontpause", &["playing"]).await);
     }
     #[tokio::test(flavor = "multi_thread")]
     async fn a_dropped_connection_is_picked_up_again() {
