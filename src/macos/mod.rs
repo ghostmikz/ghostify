@@ -86,6 +86,10 @@ pub fn dirs() -> anyhow::Result<Dirs> {
         cache: library.join("Caches/Ghostify"),
     })
 }
+/// Whether a minimized window can be brought back.
+pub fn can_unminimize() -> bool {
+    true
+}
 pub fn computer_name() -> String {
     let mut name = [0u8; 256];
     unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len() - 1) };

@@ -40,6 +40,10 @@ pub fn spawn_player(command: &mut Command) -> std::io::Result<Child> {
     }
     command.spawn()
 }
+/// Whether a minimized window can be brought back. On Wayland only the user can do that.
+pub fn can_unminimize() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_none_or(|display| display.is_empty())
+}
 pub fn computer_name() -> String {
     std::fs::read_to_string("/proc/sys/kernel/hostname")
         .unwrap_or_default()
