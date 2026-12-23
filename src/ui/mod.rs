@@ -3574,7 +3574,6 @@ mod tests {
             "liked",
             "settings",
             "search",
-            "replay:here",
             "replay:short_term",
             "spotify:playlist:0",
             "spotify:playlist:2",
@@ -3708,7 +3707,6 @@ mod tests {
                             done: rng.random_bool(0.8),
                             error,
                             more_from: rng.random_bool(0.5).then_some(20),
-                            plays: 3,
                         },
                     ))
                 }

@@ -148,7 +148,6 @@ impl Demo {
                 .map(|(n, c)| (n.to_owned(), c))
                 .collect(),
             done: true,
-            plays: 214,
             ..Default::default()
         };
         let artists: Vec<Card> = cards

@@ -5,7 +5,6 @@ mod art;
 mod core;
 #[cfg(debug_assertions)]
 mod demo;
-mod history;
 mod lyrics;
 mod model;
 mod platform;

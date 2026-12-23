@@ -1724,11 +1724,10 @@ impl App {
     }
 
     fn replay_page(&mut self, ui: &mut Ui, key: &str) {
-        const SPANS: [(&str, &str); 4] = [
+        const SPANS: [(&str, &str); 3] = [
             ("4 weeks", "replay:short_term"),
             ("6 months", "replay:medium_term"),
             ("1 year", "replay:long_term"),
-            ("In Ghostify", "replay:here"),
         ];
         let rect = allocate_space(ui, 62.0);
         text_line(
@@ -1742,8 +1741,8 @@ impl App {
         );
         let at = SPANS.iter().position(|(_, k)| *k == key).unwrap_or(0);
         let strip = Rect::from_min_size(
-            pos2(rect.right() - PAGE_PADDING - 380.0, rect.center().y - 21.0),
-            vec2(380.0, 38.0),
+            pos2(rect.right() - PAGE_PADDING - 285.0, rect.center().y - 21.0),
+            vec2(285.0, 38.0),
         );
         if let Some(i) = self.segmented_control(ui, "span", strip, &SPANS.map(|s| s.0), at) {
             // All time ranges share one step in the back history.
@@ -1833,17 +1832,6 @@ impl App {
             {
                 self.play_tracks(page.tracks.clone());
             }
-            if page.plays > 0 {
-                text_line(
-                    ui,
-                    pos2(x + 160.0, card.bottom() - 41.0),
-                    Align2::LEFT_CENTER,
-                    width - 160.0,
-                    &format!("{} plays counted on this computer", page.plays),
-                    regular(13.5),
-                    overlay(0.7),
-                );
-            }
             drop(cover);
             for (name, cards) in &page.shelves {
                 self.shelf(ui, name, cards, false);
@@ -1857,17 +1845,12 @@ impl App {
             );
         } else {
             let rect = allocate_space(ui, 200.0);
-            let text = if key == "replay:here" {
-                "Play some music here and it gets counted."
-            } else {
-                "Spotify hasn't counted enough plays yet."
-            };
             text_line(
                 ui,
                 rect.center(),
                 Align2::CENTER_CENTER,
                 rect.width(),
-                text,
+                "Spotify hasn't counted enough plays yet.",
                 medium(15.0),
                 dim(),
             );
