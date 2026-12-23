@@ -2588,7 +2588,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_slow_failure_still_gets_its_pause() {
         let (core, _heard, seen, _cmds) = pretend(|_, _, _| {
-            std::thread::sleep(Duration::from_millis(3_200));
+            think(3_200);
             (503, json!({}))
         })
         .await;
@@ -2842,6 +2842,10 @@ mod tests {
         ));
         (ask, tell)
     }
+    /// Makes the pretend Spotify slow without holding up the test's other tasks.
+    fn think(ms: u64) {
+        tokio::task::block_in_place(|| std::thread::sleep(Duration::from_millis(ms)));
+    }
     async fn nap(ms: u64) {
         tokio::time::sleep(Duration::from_millis(ms)).await
     }
@@ -2897,7 +2901,7 @@ mod tests {
                 json!({"uri": "spotify:playlist:p", "name": "Mine", "snapshot_id": "v1"}),
             ),
             l => {
-                std::thread::sleep(Duration::from_millis(40));
+                think(40);
                 let offset: usize = l.rsplit('=').next().unwrap().parse().unwrap();
                 let items: Vec<_> = (offset..(offset + 50).min(330))
                     .map(|n| json!({"item": song(n)}))
@@ -3158,7 +3162,7 @@ mod tests {
             if line == "POST /token" {
                 return token();
             }
-            std::thread::sleep(Duration::from_millis(30));
+            think(30);
             (204, Value::Null)
         })
         .await;
@@ -3197,7 +3201,7 @@ mod tests {
                 return token();
             }
             m.fetch_max(b.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(60));
+            think(60);
             b.fetch_sub(1, Ordering::SeqCst);
             if line.contains("spotify:track:45") {
                 (500, json!({}))
@@ -3376,7 +3380,7 @@ mod tests {
         let (core, _heard, _seen, mut cmds) = pretend(|line, _, _| match line {
             "POST /token" => token(),
             l if l.contains("top-tracks") => {
-                std::thread::sleep(Duration::from_millis(300));
+                think(300);
                 (200, json!({"tracks":[song(7)]}))
             }
             _ => (500, json!({})),
