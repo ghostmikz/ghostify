@@ -72,7 +72,11 @@ A window of its own that shows the line being sung. Shrink it down to just the c
 
 ## Install
 
-You need **Spotify Premium**, a 64-bit Intel or AMD computer, a desktop with **PipeWire**, and **Rust 1.95** or newer.
+You need **Spotify Premium** and a 64-bit Intel or AMD computer.
+
+### Linux
+
+You also need a desktop with **PipeWire**, and **Rust 1.95** or newer.
 
 ```sh
 git clone https://github.com/ghostmikz/ghostify
@@ -82,7 +86,17 @@ cd ghostify
 
 Ghostify then appears among your apps. `./install.sh remove` takes it out again.
 
-**Windows** is new here and needs Windows 10 (version 2004) or newer. The program is a single file, `ghostify.exe`, which is built on Linux for now:
+### Windows
+
+Windows support is new and still being tested. You need Windows 10 (version 2004) or newer.
+
+Download `Ghostify.exe` from the [releases](https://github.com/ghostmikz/ghostify/releases) and open it. There is nothing to install.
+
+- Windows may warn about an unknown app, because it isn't signed. Choose **More info**, then **Run anyway**.
+- The first time the player starts, Windows asks whether `soloist` may use the network. Choose **Allow**, so the Spotify app can find it.
+
+<details>
+<summary>Build it yourself, on Linux</summary>
 
 ```sh
 sudo apt install gcc-mingw-w64-x86-64
@@ -90,7 +104,9 @@ rustup target add x86_64-pc-windows-gnu
 cargo build --release --target x86_64-pc-windows-gnu
 ```
 
-It ends up in `target/x86_64-pc-windows-gnu/release/`. Copy it anywhere on the Windows computer and open it. The first time music starts, Windows asks whether `soloist` may use the network: choose Allow, so the Spotify app can find it.
+The program ends up in `target/x86_64-pc-windows-gnu/release/`.
+
+</details>
 
 ## First start
 
