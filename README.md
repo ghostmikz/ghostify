@@ -7,7 +7,7 @@
 
 # Ghostify
 
-**A Spotify player for Linux and Windows, written from scratch in Rust.**<br>
+**A Spotify player for Linux, Windows and Mac, written from scratch in Rust.**<br>
 The player takes its colours from the album you're listening to.
 
 [Install](#install) &nbsp;·&nbsp; [First start](#first-start) &nbsp;·&nbsp; [Shortcuts](#shortcuts) &nbsp;·&nbsp; [How it works](#how-it-works)
@@ -72,7 +72,7 @@ A window of its own that shows the line being sung. Shrink it down to just the c
 
 ## Install
 
-You need **Spotify Premium** and a 64-bit Intel or AMD computer.
+You need **Spotify Premium**. Linux and Windows need a 64-bit Intel or AMD computer, and Macs need an Apple chip (M1 or newer).
 
 ### Linux
 
@@ -108,6 +108,30 @@ The program ends up in `target/x86_64-pc-windows-gnu/release/`.
 
 </details>
 
+### Mac
+
+Mac support is new and still being tested. You need macOS 13 or newer, and macOS 14.2 for the visualizer.
+
+Download `Ghostify-mac.zip` from the [releases](https://github.com/ghostmikz/ghostify/releases), open it, and move Ghostify to your Applications folder.
+
+- The first time, your Mac refuses to open it, because it isn't registered with Apple. Go to **System Settings**, **Privacy & Security**, scroll down and choose **Open Anyway**.
+- Your Mac may ask whether Ghostify may find devices on your network, so the Spotify app can see it, and record sound, for the visualizer. Choose **Allow** for both.
+
+<details>
+<summary>Build it yourself, on a Mac</summary>
+
+You need Rust 1.95 or newer and Apple's command line tools (`xcode-select --install`).
+
+```sh
+git clone https://github.com/ghostmikz/ghostify
+cd ghostify
+./make-mac-app.sh
+```
+
+The app ends up in `target/mac/`.
+
+</details>
+
 ## First start
 
 1. **Connect your account.** Create an app in the [Spotify dashboard](https://developer.spotify.com/dashboard), set its redirect address to `http://127.0.0.1:8989/login`, and paste its Client ID into Ghostify.
@@ -126,6 +150,8 @@ The program ends up in `target/x86_64-pc-windows-gnu/release/`.
 | Close the big player | <kbd>Esc</kbd> | Quit | <kbd>Ctrl</kbd> <kbd>Q</kbd> |
 
 In a list, <kbd>Ctrl</kbd> or <kbd>Shift</kbd> click picks several songs, <kbd>Ctrl</kbd> <kbd>A</kbd> picks them all, and <kbd>Delete</kbd> takes them off your playlist. <kbd>Ctrl</kbd> <kbd>Z</kbd> puts them back.
+
+On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>, <kbd>Option</kbd> instead of <kbd>Alt</kbd>, and <kbd>Fn</kbd> <kbd>Delete</kbd> instead of <kbd>Delete</kbd>.
 
 Paste a Spotify link into the search box to open it.
 
@@ -158,7 +184,7 @@ For Replay, Ghostify also keeps its own count of what you play. That count stays
 | `src/spectrum.rs` | Turns the sound into the visualizer |
 | `src/lyrics.rs` | Finds and times the lyrics |
 | `src/history.rs` | Counts what you play here, for Replay |
-| `src/linux/`, `src/windows/` | What differs between the two: tray icon, media keys, saved sign-in, sound for the visualizer |
+| `src/linux/`, `src/macos/`, `src/windows/` | What differs between the three: tray icon, media keys, saved sign-in, sound for the visualizer |
 | `src/platform.rs` | Picks one of those, and holds what they share |
 | `src/ui/` | The window, drawn with [egui](https://github.com/emilk/egui) |
 
