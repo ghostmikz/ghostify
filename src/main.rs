@@ -16,32 +16,23 @@ mod tray;
 mod ui;
 
 use eframe::egui;
-use std::{
-    os::fd::AsRawFd,
-    sync::{Arc, Mutex},
-};
-
-/// Two instances would fight over one player.
-fn acquire_instance_lock(dirs: &store::Dirs) -> Option<std::fs::File> {
-    let file = std::fs::File::create(dirs.state.join("running.lock")).ok()?;
-    (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0).then_some(file)
-}
+use std::sync::{Arc, Mutex};
 
 fn main() -> anyhow::Result<()> {
     if std::env::args().any(|a| a == "--version") {
-        println!("ghostly {}", env!("CARGO_PKG_VERSION"));
+        println!("ghostify {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     let dirs = store::Dirs::new()?;
-    let log = dirs.state.join("ghostly.log");
+    let log = dirs.state.join("ghostify.log");
     let demo = cfg!(debug_assertions) && std::env::args().nth(1).as_deref() == Some("--demo");
     if !demo {
-        let _ = std::fs::rename(&log, dirs.state.join("ghostly.previous.log"));
+        let _ = std::fs::rename(&log, dirs.state.join("ghostify.previous.log"));
     }
     let mut logger = env_logger::Builder::new();
     logger
         .filter_level(log::LevelFilter::Warn)
-        .filter_module("ghostly", log::LevelFilter::Info)
+        .filter_module("ghostify", log::LevelFilter::Info)
         .parse_default_env();
     if !cfg!(debug_assertions)
         && let Ok(file) = std::fs::File::create(&log)
@@ -52,8 +43,8 @@ fn main() -> anyhow::Result<()> {
 
     let options = |sizes: store::Sizes| eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_app_id("dev.ghostmikz.Ghostly")
-            .with_title("Ghostly")
+            .with_app_id("dev.ghostmikz.Ghostify")
+            .with_title("Ghostify")
             .with_inner_size(sizes.main)
             .with_maximized(sizes.maximized)
             .with_min_inner_size(store::Sizes::MIN_MAIN)
@@ -65,9 +56,9 @@ fn main() -> anyhow::Result<()> {
     if std::env::args().nth(1).as_deref() == Some("--demo") {
         return demo::run(dirs, options(Default::default()));
     }
-    let Some(_lock) = acquire_instance_lock(&dirs) else {
+    let Some(_lock) = dirs.lock_instance() else {
         if let Err(error) = mpris::raise_running_instance() {
-            eprintln!("Ghostly is already running, and didn't answer: {error}");
+            eprintln!("Ghostify is already running, and didn't answer: {error}");
         }
         return Ok(());
     };
@@ -85,7 +76,7 @@ fn main() -> anyhow::Result<()> {
         let app: Arc<Mutex<Option<Arc<Mutex<ui::App>>>>> = Default::default();
         let (made, dirs, settings) = (app.clone(), dirs.clone(), settings.clone());
         let opened = eframe::run_native(
-            "Ghostly",
+            "Ghostify",
             options(sizes),
             Box::new(move |cc| {
                 let windows = match resting {

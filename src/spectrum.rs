@@ -149,7 +149,7 @@ fn stream_serial(dump: &Value, pid: u32) -> Option<u64> {
 }
 /// `Internal` keeps the desktop from showing its microphone icon.
 const RECORDER_PROPERTIES: &str = "{ media.class=Stream/Input/Audio/Internal \
-    node.name=ghostly-visualizer node.passive=true node.dont-reconnect=true \
+    node.name=ghostify-visualizer node.passive=true node.dont-reconnect=true \
     node.dont-fallback=true }";
 
 async fn record_stream(tap: &AudioTap, serial: u64, pid: u32) -> anyhow::Result<()> {
@@ -317,7 +317,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs PipeWire"]
     async fn real_stream_is_heard_without_being_moved() {
-        let properties = "{ factory.name=support.null-audio-sink node.name=ghostly-silent \
+        let properties = "{ factory.name=support.null-audio-sink node.name=ghostify-silent \
             media.class=Audio/Sink object.linger=false audio.position=[FL FR] }";
         let mut sink = Command::new("pw-cli")
             .args(["-m", "create-node", "adapter", properties])
@@ -327,7 +327,7 @@ mod tests {
             .spawn()
             .unwrap();
         tokio::time::sleep(Duration::from_millis(700)).await;
-        let file = std::env::temp_dir().join(format!("ghostly-tone-{}.wav", std::process::id()));
+        let file = std::env::temp_dir().join(format!("ghostify-tone-{}.wav", std::process::id()));
         let tone: Vec<u8> = (0..48_000 * 12)
             .flat_map(|i| {
                 (((2.0 * PI * 1000.0 * i as f32 / SAMPLE_RATE).sin() * 16_000.0) as i16)
@@ -351,7 +351,9 @@ mod tests {
         wav.extend(tone);
         std::fs::write(&file, wav).unwrap();
         let mut song = Command::new("pw-play")
-            .args(["--target", "ghostly-silent"])
+            .args(["--target", "ghostify-silent"])
+            // Otherwise the tone plays at whatever volume the desktop remembers for pw-play.
+            .args(["-P", "{ state.restore-props=false }"])
             .arg(&file)
             .kill_on_drop(true)
             .spawn()

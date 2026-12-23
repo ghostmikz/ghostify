@@ -101,7 +101,7 @@ impl Spotify {
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(8))
             .timeout(Duration::from_secs(20))
-            .user_agent(concat!("Ghostly/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("Ghostify/", env!("CARGO_PKG_VERSION")))
             .build()?;
         Ok(Self {
             http,
@@ -389,12 +389,12 @@ async fn wait_for_code(listener: TcpListener, state: &str) -> Result<String> {
         }
         let result = parse_redirect(&line, state);
         let message = match &result {
-            Some(Ok(_)) => "You're signed in. You can close this tab and go back to Ghostly.",
-            Some(Err(_)) => "The sign-in was cancelled. Go back to Ghostly to try again.",
+            Some(Ok(_)) => "You're signed in. You can close this tab and go back to Ghostify.",
+            Some(Err(_)) => "The sign-in was cancelled. Go back to Ghostify to try again.",
             None => "Nothing here.",
         };
         let page = format!(
-            "<!doctype html><meta charset=utf-8><title>Ghostly</title>\
+            "<!doctype html><meta charset=utf-8><title>Ghostify</title>\
              <body style='font:18px sans-serif;background:#000;color:#fff;\
              display:grid;place-items:center;height:90vh'>{message}"
         );

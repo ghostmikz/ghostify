@@ -1,6 +1,6 @@
 # Music in the screenshots
 
-The pictures in the README are the real app, filled with Creative Commons albums from the Internet Archive instead of a Spotify account. Covers and titles belong to the artists below and keep their own licences; they are not covered by Ghostly's GPL.
+The pictures in the README are the real app, filled with Creative Commons albums from the Internet Archive instead of a Spotify account. Covers and titles belong to the artists below and keep their own licences; they are not covered by Ghostify's GPL.
 
 The playlist names and the lyrics are placeholders. In the moving picture, the visualizer is reacting to the songs shown.
 

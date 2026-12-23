@@ -91,9 +91,9 @@ pub fn device_name() -> String {
     let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
     let host = host.trim();
     if host.is_empty() {
-        "Ghostly".into()
+        "Ghostify".into()
     } else {
-        format!("Ghostly ({host})")
+        format!("Ghostify ({host})")
     }
 }
 fn unix_time() -> Duration {
@@ -341,7 +341,7 @@ impl Player {
             .stdout(log.try_clone()?)
             .stderr(log)
             .kill_on_drop(true);
-        // Stop the player when Ghostly dies, however that happens.
+        // Stop the player when Ghostify dies, however that happens.
         unsafe {
             command.pre_exec(|| {
                 libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
@@ -800,7 +800,7 @@ mod tests {
 
     fn prefs() -> Prefs {
         Prefs {
-            name: "Ghostly (test)".into(),
+            name: "Ghostify (test)".into(),
             volume: 33,
             quality: Some(5),
             normalize: true,
@@ -817,7 +817,7 @@ mod tests {
     /// Runs the supervisor with a script that reports our server's port, then runs `rest`.
     async fn rig(name: &str, key_saved: bool, rest: &str) -> Rig {
         use std::os::unix::fs::PermissionsExt;
-        let root = std::env::temp_dir().join(format!("ghostly-{name}-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("ghostify-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("data")).unwrap();
         let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1012,7 +1012,7 @@ mod tests {
              audio.play_bitrate_non_metered_enumeration=5\naudio.normalize_v2=true\n"
         );
         assert_eq!(merge_prefs(&new, &prefs()), new);
-        let data = std::env::temp_dir().join(format!("ghostly-prefs-{}", std::process::id()));
+        let data = std::env::temp_dir().join(format!("ghostify-prefs-{}", std::process::id()));
         std::fs::create_dir_all(data.join("settings/Users/someone")).unwrap();
         std::fs::write(data.join("settings/Users/someone/prefs"), "kept=1\n").unwrap();
         write_prefs(&data, &prefs());
@@ -1046,7 +1046,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "downloads Soloist from Spotify"]
     async fn real_player_downloads_starts_and_answers() {
-        let root = std::env::temp_dir().join(format!("ghostly-real-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("ghostify-real-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let (cmd, rx) = mpsc::unbounded_channel();
         let (tx, mut events) = mpsc::unbounded_channel();

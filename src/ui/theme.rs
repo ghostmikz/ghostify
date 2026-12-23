@@ -1,4 +1,4 @@
-//! Ghostly's colours, type and icons.
+//! Ghostify's colours, type and icons.
 use eframe::egui::{self, Color32, FontFamily, FontId, TextureHandle, TextureOptions};
 use std::{
     cell::Cell,
@@ -230,6 +230,8 @@ icons! {
     More => "more",
     Note => "note",
     Ghost => "ghost",
+    LogoLight => "logo_light",
+    LogoDark => "logo_dark",
     Clock => "clock",
     Devices => "devices",
     Disc => "disc",

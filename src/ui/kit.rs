@@ -85,25 +85,14 @@ pub fn paint_texture(
 }
 
 impl App {
-    /// Adds a black tile behind the white logo in the light theme.
     pub fn logo(&mut self, ui: &Ui, center: Pos2, size: f32) {
-        if !is_light() {
-            return self
-                .icons
-                .paint(ui.painter(), Icon::Ghost, center, size, fg());
-        }
-        ui.painter().rect_filled(
-            Rect::from_center_size(center, Vec2::splat(size * 1.1)),
-            size * 0.27,
-            Color32::BLACK,
-        );
-        self.icons.paint(
-            ui.painter(),
-            Icon::Ghost,
-            center,
-            size * 0.86,
-            Color32::WHITE,
-        );
+        let icon = if is_light() {
+            Icon::LogoLight
+        } else {
+            Icon::LogoDark
+        };
+        self.icons
+            .paint(ui.painter(), icon, center, size, Color32::WHITE);
     }
     pub fn icon_button(
         &mut self,

@@ -1489,7 +1489,7 @@ impl App {
             ("4 weeks", "replay:short_term"),
             ("6 months", "replay:medium_term"),
             ("1 year", "replay:long_term"),
-            ("In Ghostly", "replay:here"),
+            ("In Ghostify", "replay:here"),
         ];
         let rect = allocate_space(ui, 62.0);
         text_line(
@@ -1851,7 +1851,7 @@ impl App {
             rect.center(),
             Align2::CENTER_CENTER,
             rect.width(),
-            concat!("ghostly ", env!("CARGO_PKG_VERSION")),
+            concat!("ghostify ", env!("CARGO_PKG_VERSION")),
             regular(12.5),
             faint(),
         );

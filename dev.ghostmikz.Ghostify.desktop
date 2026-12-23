@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=Ghostly
+Name=Ghostify
 Comment=Play your Spotify music
-Exec=ghostly
-Icon=dev.ghostmikz.Ghostly
+Exec=ghostify
+Icon=dev.ghostmikz.Ghostify
 Terminal=false
 Categories=AudioVideo;Audio;Player;
 Keywords=music;spotify;lyrics;
-StartupWMClass=dev.ghostmikz.Ghostly
+StartupWMClass=dev.ghostmikz.Ghostify

@@ -6,14 +6,14 @@ impl App {
     pub fn sign_in(&mut self, ui: &mut Ui, window: Rect) {
         let center = window.center();
         let mut y = center.y - 220.0;
-        self.logo(ui, pos2(center.x, y + 20.0), 92.0);
+        self.logo(ui, pos2(center.x, y + 20.0), 101.0);
         y += 96.0;
         text_line(
             ui,
             pos2(center.x, y),
             Align2::CENTER_CENTER,
             500.0,
-            "Ghostly",
+            "Ghostify",
             heavy(34.0),
             fg(),
         );
@@ -199,7 +199,7 @@ impl App {
             ui,
             body,
             "Set up the player",
-            "Ghostly plays through Soloist, Spotify's own player. Get your free key from Spotify \
+            "Ghostify plays through Soloist, Spotify's own player. Get your free key from Spotify \
              and paste it here. It needs Premium.",
         ) + 16.0;
         let field = Rect::from_min_size(pos2(body.left(), y), vec2(body.width(), 44.0));
@@ -230,9 +230,9 @@ impl App {
     fn failed_step(&mut self, ui: &mut Ui, body: Rect, reason: &str) {
         let has_spotify = crate::backup::spotify_command().is_some();
         let advice = if has_spotify {
-            "Ghostly can play through Spotify's own app until it works again."
+            "Ghostify can play through Spotify's own app until it works again."
         } else {
-            "If you install Spotify's own app, Ghostly can play through that instead."
+            "If you install Spotify's own app, Ghostify can play through that instead."
         };
         step_text(
             ui,

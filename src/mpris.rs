@@ -25,7 +25,7 @@ pub fn start(
             };
             // Playback works without a session bus, just not the media keys.
             if let Err(error) = tokio::task::LocalSet::new()
-                .block_on(&runtime, serve("ghostly", now, ask, news, wake))
+                .block_on(&runtime, serve("ghostify", now, ask, news, wake))
             {
                 log::warn!("No media keys: {error}");
             }
@@ -42,7 +42,7 @@ pub fn raise_running_instance() -> anyhow::Result<()> {
         .block_on(async {
             let bus = mpris_server::zbus::Connection::session().await?;
             bus.call_method(
-                Some("org.mpris.MediaPlayer2.ghostly"),
+                Some("org.mpris.MediaPlayer2.ghostify"),
                 "/org/mpris/MediaPlayer2",
                 Some("org.mpris.MediaPlayer2"),
                 "Raise",
@@ -61,8 +61,8 @@ async fn serve(
     wake: impl Fn() + 'static,
 ) -> mpris_server::zbus::Result<()> {
     let player = Player::builder(name)
-        .identity("Ghostly")
-        .desktop_entry("dev.ghostmikz.Ghostly")
+        .identity("Ghostify")
+        .desktop_entry("dev.ghostmikz.Ghostify")
         .can_play(true)
         .can_pause(true)
         .can_go_next(true)
@@ -155,7 +155,7 @@ async fn serve(
             let mut data = Metadata::new();
             if let Some(track) = &state.track {
                 let path = format!(
-                    "/dev/ghostmikz/Ghostly/track/{}",
+                    "/dev/ghostmikz/Ghostify/track/{}",
                     crate::model::uri_id(&track.uri)
                         .replace(|c: char| !c.is_ascii_alphanumeric(), "_")
                 );
@@ -233,7 +233,7 @@ mod tests {
         let local = tokio::task::LocalSet::new();
         local.spawn_local(async move {
             serve(
-                "ghostly.test",
+                "ghostify.test",
                 now,
                 ask,
                 std::sync::mpsc::channel().0,
@@ -261,7 +261,7 @@ mod tests {
                 let bus = zbus::Connection::session().await.unwrap();
                 let player = zbus::Proxy::new(
                     &bus,
-                    "org.mpris.MediaPlayer2.ghostly.test",
+                    "org.mpris.MediaPlayer2.ghostify.test",
                     "/org/mpris/MediaPlayer2",
                     "org.mpris.MediaPlayer2.Player",
                 )

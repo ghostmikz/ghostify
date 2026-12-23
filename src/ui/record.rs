@@ -1,4 +1,4 @@
-//! Ghostly's record and tonearm, as on the phone. The drawing comes from
+//! The record and tonearm from Ghostly for Android. The drawing comes from
 //! ReChord (https://github.com/dabestakoh/ReChord, GPLv3).
 use super::*;
 use eframe::egui::{

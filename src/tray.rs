@@ -34,10 +34,10 @@ impl TrayIcon {
 }
 impl ksni::Tray for TrayIcon {
     fn id(&self) -> String {
-        "dev.ghostmikz.Ghostly".into()
+        "dev.ghostmikz.Ghostify".into()
     }
     fn title(&self) -> String {
-        "Ghostly".into()
+        "Ghostify".into()
     }
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
         self.pixmap.clone()
@@ -97,7 +97,7 @@ impl ksni::Tray for TrayIcon {
             }));
             menu.push(MenuItem::Separator);
         }
-        menu.push(item("Open Ghostly".into(), true, |t| {
+        menu.push(item("Open Ghostify".into(), true, |t| {
             t.send_news(News::Raise)
         }));
         menu.push(item("Quit".into(), true, |t| t.send_news(News::Quit)));

@@ -6,6 +6,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// What the app was called before, which its saved data and sign-in may still be filed under.
+const OLD_NAME: &str = "ghostly-desktop";
+
 #[derive(Clone, Debug)]
 pub struct Dirs {
     pub config: PathBuf,
@@ -22,17 +25,52 @@ impl Dirs {
                 .map(PathBuf::from)
                 .filter(|p| p.is_absolute())
                 .unwrap_or_else(|| home.join(fallback))
-                .join("ghostly-desktop")
         };
-        let dirs = Self {
+        let parents = Self {
             config: at("XDG_CONFIG_HOME", ".config"),
             state: at("XDG_STATE_HOME", ".local/state"),
             cache: at("XDG_CACHE_HOME", ".cache"),
         };
+        let dirs = parents.join("ghostify");
+        dirs.adopt(&parents.join(OLD_NAME))?;
         for dir in [&dirs.config, &dirs.state, &dirs.cache] {
             private_dir(dir)?;
         }
         Ok(dirs)
+    }
+    fn join(&self, name: &str) -> Self {
+        Self {
+            config: self.config.join(name),
+            state: self.state.join(name),
+            cache: self.cache.join(name),
+        }
+    }
+    /// Takes over what the app saved under its old name.
+    fn adopt(&self, old: &Self) -> anyhow::Result<()> {
+        if self.state.exists() || !old.state.exists() {
+            return Ok(());
+        }
+        let Some(_lock) = old.lock_instance() else {
+            anyhow::bail!("Ghostly, the old version, is still running. Quit it first.");
+        };
+        // The state folder goes last, so an interrupted move is picked up again next time.
+        for (from, to) in [
+            (&old.config, &self.config),
+            (&old.cache, &self.cache),
+            (&old.state, &self.state),
+        ] {
+            if from.exists() && !to.exists() {
+                std::fs::rename(from, to)?;
+            }
+        }
+        Ok(())
+    }
+    /// Two instances would fight over one player.
+    pub fn lock_instance(&self) -> Option<std::fs::File> {
+        use std::os::fd::AsRawFd;
+        let file = std::fs::File::create(self.state.join("running.lock")).ok()?;
+        (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0)
+            .then_some(file)
     }
 }
 
@@ -215,15 +253,28 @@ impl Default for Settings {
     }
 }
 
-const ATTRIBUTES: [(&str, &str); 2] = [
-    ("app", "ghostly-desktop"),
-    ("kind", "spotify-refresh-token"),
-];
+const ATTRIBUTES: [(&str, &str); 2] = sign_in_attributes("ghostify");
+
+const fn sign_in_attributes(app: &str) -> [(&str, &str); 2] {
+    [("app", app), ("kind", "spotify-refresh-token")]
+}
 
 pub async fn read_token() -> anyhow::Result<Option<String>> {
+    if let Some(token) = find_token(&ATTRIBUTES).await? {
+        return Ok(Some(token));
+    }
+    let old_attributes = sign_in_attributes(OLD_NAME);
+    let Some(token) = find_token(&old_attributes).await? else {
+        return Ok(None);
+    };
+    save_token(&token).await?;
+    oo7::Keyring::new().await?.delete(&old_attributes).await?;
+    Ok(Some(token))
+}
+async fn find_token(attributes: &[(&str, &str); 2]) -> anyhow::Result<Option<String>> {
     let keyring = oo7::Keyring::new().await?;
     keyring.unlock().await?;
-    let Some(item) = keyring.search_items(&ATTRIBUTES).await?.into_iter().next() else {
+    let Some(item) = keyring.search_items(attributes).await?.into_iter().next() else {
         return Ok(None);
     };
     Ok(Some(String::from_utf8(
@@ -234,7 +285,7 @@ pub async fn save_token(token: &str) -> anyhow::Result<()> {
     let keyring = oo7::Keyring::new().await?;
     keyring.unlock().await?;
     keyring
-        .create_item("Ghostly: Spotify sign-in", &ATTRIBUTES, token, true)
+        .create_item("Ghostify: Spotify sign-in", &ATTRIBUTES, token, true)
         .await?;
     Ok(())
 }
@@ -265,8 +316,61 @@ mod tests {
         assert_eq!(Sizes::default().sanitized(), Sizes::default());
     }
     #[test]
+    fn data_saved_under_the_old_name_is_taken_over_once() {
+        let root = std::env::temp_dir().join(format!("ghostify-adopt-{}", std::process::id()));
+        let parents = Dirs {
+            config: root.join("config"),
+            state: root.join("state"),
+            cache: root.join("cache"),
+        };
+        let (old, new) = (parents.join(OLD_NAME), parents.join("ghostify"));
+        new.adopt(&old).unwrap();
+        assert!(!new.state.exists());
+        for dir in [&old.config, &old.state, &old.cache] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("file"), "kept").unwrap();
+        }
+
+        let running = old.lock_instance().unwrap();
+        assert!(new.adopt(&old).is_err());
+        assert!(old.config.join("file").exists() && !new.config.exists());
+        drop(running);
+
+        new.adopt(&old).unwrap();
+        for (old, new) in [
+            (&old.config, &new.config),
+            (&old.state, &new.state),
+            (&old.cache, &new.cache),
+        ] {
+            assert_eq!(std::fs::read_to_string(new.join("file")).unwrap(), "kept");
+            assert!(!old.exists());
+        }
+        std::fs::create_dir_all(&old.state).unwrap();
+        new.adopt(&old).unwrap();
+        assert!(new.state.join("file").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+    #[tokio::test]
+    #[ignore = "needs a throwaway keyring on a bus of its own"]
+    async fn a_sign_in_saved_under_the_old_name_still_works() {
+        assert_eq!(read_token().await.unwrap(), None);
+        let old_attributes = sign_in_attributes(OLD_NAME);
+        let keyring = oo7::Keyring::new().await.unwrap();
+        keyring.unlock().await.unwrap();
+        keyring
+            .create_item("old", &old_attributes, "pretend", true)
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            assert_eq!(read_token().await.unwrap().as_deref(), Some("pretend"));
+            assert_eq!(find_token(&old_attributes).await.unwrap(), None);
+        }
+        delete_token().await.unwrap();
+        assert_eq!(read_token().await.unwrap(), None);
+    }
+    #[test]
     fn settings_survive_a_round_trip_and_damage_is_set_aside() {
-        let dir = std::env::temp_dir().join(format!("ghostly-store-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("ghostify-store-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
         let settings = Settings {

@@ -1385,7 +1385,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ghostly-desktop"
+name = "ghostify"
 version = "0.1.0"
 dependencies = [
  "anyhow",

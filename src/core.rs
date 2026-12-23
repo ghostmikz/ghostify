@@ -206,7 +206,7 @@ struct Shared {
     last_played: Mutex<LastPlayed>,
     /// Incremented on each play request; only the newest one may finish.
     play_request: std::sync::atomic::AtomicU64,
-    /// Songs queued by hand. Soloist can only append to its own queue, so Ghostly keeps this one
+    /// Songs queued by hand. Soloist can only append to its own queue, so Ghostify keeps this one
     /// and hands over one song at a time.
     queue: Mutex<Vec<Track>>,
     /// The song that was playing when the last hand-over happened.
@@ -2227,7 +2227,7 @@ mod tests {
         });
         api.resume("id", "refresh".into()).await;
         let root =
-            std::env::temp_dir().join(format!("ghostly-core-{:016x}", rand::random::<u64>()));
+            std::env::temp_dir().join(format!("ghostify-core-{:016x}", rand::random::<u64>()));
         let dirs = Dirs {
             config: root.join("config"),
             state: root.join("state"),

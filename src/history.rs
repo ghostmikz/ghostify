@@ -108,7 +108,7 @@ mod tests {
     use super::*;
     #[test]
     fn counts_a_song_once_and_survives_a_broken_line() {
-        let path = std::env::temp_dir().join(format!("ghostly-history-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("ghostify-history-{}", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let mut history = History::default();
         let mut state = Playback {
@@ -141,7 +141,7 @@ mod tests {
     }
     #[test]
     fn only_what_was_really_heard_counts_and_short_songs_count_each_time() {
-        let path = std::env::temp_dir().join(format!("ghostly-heard-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("ghostify-heard-{}", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let song = |duration_ms| Playback {
             playing: true,

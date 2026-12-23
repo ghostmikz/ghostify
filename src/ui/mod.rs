@@ -319,7 +319,7 @@ impl App {
     /// Textures belong to a window, so a new window needs new ones.
     pub fn attach_window(&mut self, ctx: &egui::Context) {
         #[cfg(debug_assertions)]
-        if std::env::var_os("GHOSTLY_TEST_CLOSE").is_some() {
+        if std::env::var_os("GHOSTIFY_TEST_CLOSE").is_some() {
             let ctx = ctx.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_secs(4));
@@ -1278,13 +1278,13 @@ impl App {
     fn sidebar(&mut self, ui: &mut Ui, area: Rect) {
         const LIST: f32 = 52.0;
         let x = area.left();
-        self.logo(ui, pos2(x + 30.0, area.top() + 28.0), 26.0);
+        self.logo(ui, pos2(x + 30.0, area.top() + 28.0), 29.0);
         text_line(
             ui,
             pos2(x + 52.0, area.top() + 28.0),
             Align2::LEFT_CENTER,
             150.0,
-            "Ghostly",
+            "Ghostify",
             heavy(19.0),
             fg(),
         );
@@ -1936,8 +1936,8 @@ impl eframe::App for Windows {
             let app = self.0.clone();
             let start = self.app().mini_initial_size;
             let builder = ViewportBuilder::default()
-                .with_app_id("dev.ghostmikz.Ghostly")
-                .with_title("Ghostly mini player")
+                .with_app_id("dev.ghostmikz.Ghostify")
+                .with_title("Ghostify mini player")
                 .with_inner_size(start)
                 .with_min_inner_size(Sizes::MIN_MINI)
                 .with_decorations(false)
@@ -2233,7 +2233,7 @@ mod tests {
     impl Bench {
         fn new() -> Self {
             let root =
-                std::env::temp_dir().join(format!("ghostly-ui-{:016x}", rand::random::<u64>()));
+                std::env::temp_dir().join(format!("ghostify-ui-{:016x}", rand::random::<u64>()));
             let ctx = egui::Context::default();
             let dirs = Dirs {
                 config: root.join("config"),
@@ -2805,16 +2805,16 @@ mod tests {
             .handle_news(&ctx, News::Route(Some(Device::default())));
         assert!(bench.app.queue.is_empty());
     }
-    /// Random input in windows of any size. For a longer run: GHOSTLY_MONKEY=20000 cargo test
+    /// Random input in windows of any size. For a longer run: GHOSTIFY_MONKEY=20000 cargo test
     /// monkey
     #[test]
     fn a_monkey_at_the_window_breaks_nothing() {
         use rand::{Rng, SeedableRng, seq::IndexedRandom};
-        let steps: usize = std::env::var("GHOSTLY_MONKEY")
+        let steps: usize = std::env::var("GHOSTIFY_MONKEY")
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(400);
-        let seed: u64 = std::env::var("GHOSTLY_SEED")
+        let seed: u64 = std::env::var("GHOSTIFY_SEED")
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(1);

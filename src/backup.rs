@@ -28,7 +28,7 @@ pub fn spotify_command() -> Option<Vec<String>> {
 pub fn open_spotify() -> std::io::Result<()> {
     let command =
         spotify_command().ok_or_else(|| std::io::Error::other("Spotify's app isn't installed"))?;
-    // A separate process group keeps it running when Ghostly closes.
+    // A separate process group keeps it running when Ghostify closes.
     use std::os::unix::process::CommandExt;
     let mut child = std::process::Command::new(&command[0])
         .args(&command[1..])

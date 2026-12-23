@@ -293,7 +293,7 @@ mod tests {
     #[test]
     fn a_broken_saved_cover_is_fetched_again() {
         let folder =
-            std::env::temp_dir().join(format!("ghostly-covers-{:016x}", rand::random::<u64>()));
+            std::env::temp_dir().join(format!("ghostify-covers-{:016x}", rand::random::<u64>()));
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("broken"), b"half a picture").unwrap();
         let mut covers = Covers::new(folder.clone(), egui::Context::default());

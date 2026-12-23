@@ -1,8 +1,11 @@
 <div align="center">
 
-<img src="assets/ghostly.svg" width="96" alt="">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/icons/logo_dark.svg">
+  <img src="assets/icons/logo_light.svg" width="96" alt="">
+</picture>
 
-# Ghostly
+# Ghostify
 
 **A Spotify player for the Linux desktop, written from scratch in Rust.**<br>
 The player takes its colours from the album you're listening to.
@@ -13,7 +16,7 @@ The player takes its colours from the album you're listening to.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/readme/hero-dark.webp">
-  <img src="docs/readme/hero-light.webp" width="100%" alt="Ghostly's home page, with the mini player floating in front">
+  <img src="docs/readme/hero-light.webp" width="100%" alt="Ghostify's home page, with the mini player floating in front">
 </picture>
 
 </div>
@@ -63,25 +66,25 @@ A window of its own that shows the line being sung. Shrink it down to just the c
 - **Keeps playing** similar songs when the music runs out, unless you turn that off
 - **Other devices**: send the music to your phone or speakers
 - **Sleep timer**, media keys and a top bar icon, so closing the window doesn't stop the music
-- **A backup**: if Spotify's player component won't run, Ghostly can use Spotify's own app instead
+- **A backup**: if Spotify's player component won't run, Ghostify can use Spotify's own app instead
 
 ## Install
 
 You need **Spotify Premium**, a 64-bit Intel or AMD computer, a desktop with **PipeWire**, and **Rust 1.95** or newer.
 
 ```sh
-git clone https://github.com/ghostmikz/ghostly-desktop
-cd ghostly-desktop
+git clone https://github.com/ghostmikz/ghostify
+cd ghostify
 ./install.sh
 ```
 
-Ghostly then appears among your apps. `./install.sh remove` takes it out again.
+Ghostify then appears among your apps. `./install.sh remove` takes it out again.
 
 ## First start
 
-1. **Connect your account.** Create an app in the [Spotify dashboard](https://developer.spotify.com/dashboard), set its redirect address to `http://127.0.0.1:8989/login`, and paste its Client ID into Ghostly.
+1. **Connect your account.** Create an app in the [Spotify dashboard](https://developer.spotify.com/dashboard), set its redirect address to `http://127.0.0.1:8989/login`, and paste its Client ID into Ghostify.
 2. **Turn on the sound.** Paste a key from the [Soloist page](https://developer.spotify.com/dashboard/soloist).
-3. **Choose Ghostly once.** Open the list of devices in the Spotify app and pick Ghostly. After that it remembers.
+3. **Choose Ghostify once.** Open the list of devices in the Spotify app and pick Ghostify. After that it remembers.
 
 ## Shortcuts
 
@@ -102,15 +105,15 @@ In a list, <kbd>Ctrl</kbd> or <kbd>Shift</kbd> click picks several songs, <kbd>C
 flowchart LR
     S([Spotify]) --> P[Soloist<br>Spotify's own player] --> O([Your speakers])
     P -. a copy .-> V[Visualizer]
-    S --> G[Ghostly]
+    S --> G[Ghostify]
     L([LRCLIB lyrics]) --> G
     G -- runs and controls --> P
     V --> G
 ```
 
-The sound comes from Soloist, Spotify's own player. Ghostly downloads it, starts it, keeps it up to date and restarts it if it stops. It plays straight to your speakers, and the visualizer only listens to a copy, so it can't disturb the music.
+The sound comes from Soloist, Spotify's own player. Ghostify downloads it, starts it, keeps it up to date and restarts it if it stops. It plays straight to your speakers, and the visualizer only listens to a copy, so it can't disturb the music.
 
-For Replay, Ghostly also keeps its own count of what you play. That count stays on your computer.
+For Replay, Ghostify also keeps its own count of what you play. That count stays on your computer.
 
 <details>
 <summary><b>For developers</b></summary>
@@ -140,6 +143,6 @@ cargo test real_ -- --ignored
 
 ## Credits
 
-Ghostly is free software under the [GPL, version 3 or later](LICENSE). It isn't made or endorsed by Spotify.
+Ghostify is free software under the [GPL, version 3 or later](LICENSE). It isn't made or endorsed by Spotify.
 
 The record and its arm come from [Ghostly for Android](https://github.com/ghostmikz/ghostly), which adapted them from [ReChord](https://github.com/dabestakoh/ReChord) (GPLv3). The typeface is [Inter](https://rsms.me/inter/), under the SIL Open Font License. The music in the pictures is Creative Commons: see [who made it](docs/readme/CREDITS.md).

@@ -1,4 +1,4 @@
-//! Demo mode with fake data, for viewing every screen without an account. `ghostly --demo <folder
+//! Demo mode with fake data, for viewing every screen without an account. `ghostify --demo <folder
 //! with 1.png to 4.png> <folder for screenshots> [scene,scene]`
 use crate::{
     core::{Account, Content},
@@ -33,7 +33,7 @@ const SONGS: [(&str, &str, &str, usize); 8] = [
         4,
     ),
     ("Muhammad Ali", "ProleteR", "Curses From Past Times EP", 3),
-    ("Хайрын дуу өвөл", "Ghostly", "Мөнх цас", 4),
+    ("Хайрын дуу өвөл", "Ghostify", "Мөнх цас", 4),
     ("夜に駆ける", "テスト", "日本語のアルバム", 2),
     (
         "A Very Long Song Title That Keeps Going Well Past The Edge Of The Row",
@@ -374,7 +374,7 @@ pub fn run(dirs: Dirs, options: eframe::NativeOptions) -> anyhow::Result<()> {
     });
     std::fs::create_dir_all(&out)?;
     eframe::run_native(
-        "Ghostly",
+        "Ghostify",
         options,
         Box::new(move |cc| {
             let settings = Settings {

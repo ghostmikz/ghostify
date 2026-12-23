@@ -1,12 +1,12 @@
 [package]
-name = "ghostly-desktop"
+name = "ghostify"
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
-description = "Ghostly for the desktop: a calm Spotify player"
+description = "Ghostify for the desktop: a calm Spotify player"
 
 [[bin]]
-name = "ghostly"
+name = "ghostify"
 path = "src/main.rs"
 
 [dependencies]

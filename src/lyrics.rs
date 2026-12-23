@@ -218,7 +218,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "asks LRCLIB"]
     async fn real_lyrics_arrive_and_are_kept() {
-        let cache = std::env::temp_dir().join(format!("ghostly-lyrics-{}", std::process::id()));
+        let cache = std::env::temp_dir().join(format!("ghostify-lyrics-{}", std::process::id()));
         let named = |n: &str| crate::model::Named {
             name: n.into(),
             uri: String::new(),
