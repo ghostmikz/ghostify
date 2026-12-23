@@ -3,6 +3,10 @@ use super::*;
 
 const ROW_HEIGHT: f32 = 54.0;
 const PAGE_PADDING: f32 = 30.0;
+/// How many songs a search shows above the artists and albums.
+const BEST_RESULTS: usize = 8;
+/// More results load when the end of the page is this close to the window.
+const LOAD_AHEAD: f32 = 600.0;
 const HEADER_COVER_SIZE: f32 = 208.0;
 pub const HEADER_RADIUS: f32 = 16.0;
 pub const TILE_RADIUS: f32 = 14.0;
@@ -459,6 +463,10 @@ impl App {
             }
             return;
         }
+        if key.starts_with("search:") {
+            self.search_results(ui, key, page);
+            return;
+        }
         if !page.card.name.is_empty() {
             self.header(ui, key, page);
         }
@@ -473,7 +481,6 @@ impl App {
         if !page.tracks.is_empty() {
             let (heading, most) = match key {
                 "home" => ("On Repeat", 10),
-                k if k.starts_with("search:") => ("Songs", 8),
                 k if uri_kind(k) == "artist" => ("Popular", 10),
                 _ => ("", usize::MAX),
             };
@@ -541,16 +548,61 @@ impl App {
             }
         }
         if page.done && page.tracks.is_empty() && page.shelves.is_empty() {
-            let rect = allocate_space(ui, 160.0);
-            text_line(
-                ui,
-                rect.center(),
-                Align2::CENTER_CENTER,
-                rect.width(),
-                "Nothing here yet.",
-                medium(15.0),
-                dim(),
-            );
+            nothing_here(ui);
+        }
+    }
+    /// The best songs, then everything else, then the remaining songs for as long as the user scrolls.
+    fn search_results(&mut self, ui: &mut Ui, key: &str, page: &Content) {
+        if page.tracks.is_empty() && page.shelves.is_empty() {
+            nothing_here(ui);
+            return;
+        }
+        let order: Vec<usize> = (0..page.tracks.len()).collect();
+        let best = order.len().min(BEST_RESULTS);
+        self.row_order = None;
+        self.can_reorder = false;
+        self.handle_row_keys(ui, key, &page.tracks, &order);
+        if best > 0 {
+            section_title(ui, "Songs");
+            self.draw_rows(ui, key, &page.tracks, &order, 0..best);
+        }
+        for (name, cards) in &page.shelves {
+            self.shelf(ui, name, cards, false);
+        }
+        if order.len() > best {
+            section_title(ui, "More songs");
+            self.draw_rows(ui, key, &page.tracks, &order, best..order.len());
+        }
+        if let Some(from) = page.more_from {
+            self.more_results_footer(ui, key, from);
+        }
+    }
+    fn more_results_footer(&mut self, ui: &mut Ui, key: &str, from: usize) {
+        let rect = allocate_space(ui, 56.0);
+        let state = self.more_results.get(key).copied();
+        if state == Some(MoreResults::Failed) {
+            let button = Rect::from_center_size(rect.center(), vec2(110.0, 34.0));
+            if self
+                .pill(ui, "more-again", button, None, "Try again", false)
+                .clicked()
+            {
+                self.more_results.remove(key);
+            }
+            return;
+        }
+        text_line(
+            ui,
+            rect.center(),
+            Align2::CENTER_CENTER,
+            300.0,
+            "Loading more",
+            regular(13.0),
+            dim(),
+        );
+        if state.is_none() && rect.top() < ui.clip_rect().bottom() + LOAD_AHEAD {
+            self.more_results
+                .insert(key.to_owned(), MoreResults::Loading);
+            self.send(Ask::LoadMoreResults(key.to_owned(), from));
         }
     }
 
@@ -1174,7 +1226,11 @@ impl App {
     }
     /// `order` maps each row to an index in `tracks`.
     pub fn track_rows(&mut self, ui: &mut Ui, key: &str, tracks: &[Track], order: &[usize]) {
-        let row_rect = allocate_space(ui, order.len() as f32 * ROW_HEIGHT + 8.0);
+        self.handle_row_keys(ui, key, tracks, order);
+        let row_rect = self.draw_rows(ui, key, tracks, order, 0..order.len());
+        self.show_reorder_slot(ui, key, row_rect, order.len());
+    }
+    fn handle_row_keys(&mut self, ui: &Ui, key: &str, tracks: &[Track], order: &[usize]) {
         if self.selection.0 == key
             && self.dialog.is_none()
             && !self.player_open
@@ -1202,10 +1258,21 @@ impl App {
                 self.remove_selected(key, &some);
             }
         }
+    }
+    /// Draws some of the rows in `order`, skipping those outside the window.
+    fn draw_rows(
+        &mut self,
+        ui: &mut Ui,
+        key: &str,
+        tracks: &[Track],
+        order: &[usize],
+        rows: Range<usize>,
+    ) -> Rect {
+        let row_rect = allocate_space(ui, rows.len() as f32 * ROW_HEIGHT + 8.0);
         let clip = ui.clip_rect();
         let first = ((clip.top() - row_rect.top()) / ROW_HEIGHT).max(0.0) as usize;
-        let last = (((clip.bottom() - row_rect.top()) / ROW_HEIGHT).max(0.0) as usize + 1)
-            .min(order.len());
+        let last =
+            (((clip.bottom() - row_rect.top()) / ROW_HEIGHT).max(0.0) as usize + 1).min(rows.len());
         for row in first..last {
             let rect = Rect::from_min_size(
                 pos2(
@@ -1214,8 +1281,12 @@ impl App {
                 ),
                 vec2(row_rect.width() - PAGE_PADDING * 2.0 + 16.0, ROW_HEIGHT),
             );
-            self.track_row(ui, key, tracks, order, row, rect);
+            self.track_row(ui, key, tracks, order, rows.start + row, rect);
         }
+        row_rect
+    }
+    fn show_reorder_slot(&mut self, ui: &mut Ui, key: &str, row_rect: Rect, row_count: usize) {
+        let clip = ui.clip_rect();
         if self.can_reorder
             && self.dragged.as_ref().is_some_and(|h| h.key == key)
             && let Some(hand) = self.drag_pointer(ui.ctx())
@@ -1223,8 +1294,8 @@ impl App {
             && hand.y < clip.bottom()
         {
             scroll_near_edge(ui, clip, hand);
-            let slot = (((hand.y - row_rect.top()) / ROW_HEIGHT).round().max(0.0) as usize)
-                .min(order.len());
+            let slot =
+                (((hand.y - row_rect.top()) / ROW_HEIGHT).round().max(0.0) as usize).min(row_count);
             self.drop_target = Some(DropTarget::Place(slot));
             let y = row_rect.top() + slot as f32 * ROW_HEIGHT;
             let (left, right) = (
@@ -1803,6 +1874,38 @@ impl App {
         self.pages.entry(key.to_owned()).or_insert(page);
     }
 
+    fn login_setting(&mut self, ui: &mut Ui) {
+        let rect = setting_row(
+            ui,
+            "Open when you log in",
+            if self.settings.tray {
+                "Starts quietly, as an icon in the top bar."
+            } else {
+                "Opens the window when your computer starts."
+            },
+        );
+        if !self.toggle(
+            ui,
+            "login",
+            pos2(rect.right() - 19.0, rect.center().y),
+            self.opens_at_login,
+            "Open when you log in",
+        ) {
+            return;
+        }
+        let changed = if self.opens_at_login {
+            self.autostart.turn_off()
+        } else {
+            self.autostart.turn_on()
+        };
+        match changed {
+            Ok(()) => self.opens_at_login ^= true,
+            Err(error) => {
+                log::warn!("Couldn't change the startup apps: {error}");
+                self.toast("Couldn't change that.");
+            }
+        }
+    }
     fn settings_page(&mut self, ui: &mut Ui) {
         page_title(ui, "Settings");
         let before = self.settings.clone();
@@ -1971,6 +2074,7 @@ impl App {
         ) {
             self.settings.tray ^= true;
         }
+        self.login_setting(ui);
         section_title(ui, "Connections");
         let state = match &self.status {
             Status::NeedsKey => "Needs a key.".into(),
@@ -2099,6 +2203,18 @@ fn sort_rows(rows: &mut [usize], tracks: &[Track], by: Sort, up: bool) {
 pub fn allocate_space(ui: &mut Ui, height: f32) -> Rect {
     ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover())
         .0
+}
+fn nothing_here(ui: &mut Ui) {
+    let rect = allocate_space(ui, 160.0);
+    text_line(
+        ui,
+        rect.center(),
+        Align2::CENTER_CENTER,
+        rect.width(),
+        "Nothing here yet.",
+        medium(15.0),
+        dim(),
+    );
 }
 fn page_title(ui: &mut Ui, text: &str) {
     let rect = allocate_space(ui, 56.0);

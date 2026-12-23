@@ -51,6 +51,8 @@ pub enum Ask {
         around: Vec<String>,
     },
     Load(String),
+    /// The search page, and where the next results start.
+    LoadMoreResults(String, usize),
     Like(Vec<String>, bool),
     CheckLiked(String),
     AddToPlaylist {
@@ -164,6 +166,8 @@ pub enum News {
     Route(Option<Device>),
     Page(String, Content),
     MoreTracks(String, Vec<Track>, bool),
+    /// The search page, where these results start, and `None` if they couldn't be loaded.
+    MoreResults(String, usize, Option<Content>),
     Liked(String, bool),
     Lyrics(String, LyricsResult),
     Toast(String),
@@ -185,6 +189,8 @@ pub struct Content {
     pub shelves: Vec<(String, Vec<Card>)>,
     pub done: bool,
     pub error: Option<String>,
+    /// Where the next search results start, if there are more.
+    pub more_from: Option<usize>,
     /// Total songs played on this computer, for the Replay page.
     pub plays: usize,
 }
@@ -605,6 +611,9 @@ impl Worker {
             }
             Ask::Load(key) => {
                 tokio::spawn(load_page(core, key));
+            }
+            Ask::LoadMoreResults(key, from) => {
+                tokio::spawn(load_more_results(core, key, from));
             }
             Ask::Like(uris, on) => {
                 // One request after the other, so the last press wins.
@@ -1399,6 +1408,9 @@ async fn transfer_playback(core: Core, target: Option<Device>) {
 }
 /// The most songs Spotify takes in one library request.
 const LIBRARY_BATCH_SIZE: usize = 40;
+const SEARCH_BATCH_SIZE: usize = 10;
+/// Spotify refuses to search past this.
+const MAX_SEARCH_RESULTS: usize = 1000;
 
 async fn set_liked(core: Core, uris: Vec<String>, on: bool) {
     let includes_tracks = uris
@@ -2018,15 +2030,30 @@ async fn load_search(core: &Core, words: &str) -> Result<Option<Content>, ApiErr
     if let Some(uri) = parse_link(words).filter(|uri| uri_kind(uri) == "track") {
         return load_song(core, &uri).await;
     }
+    find_results(core, words, 0).await.map(Some)
+}
+async fn load_more_results(core: Core, key: String, from: usize) {
+    let words = key.strip_prefix("search:").unwrap_or(&key);
+    let results = find_results(&core, words, from)
+        .await
+        .inspect_err(|error| log::warn!("Couldn't load more results: {error}"))
+        .ok();
+    core.send_news(News::MoreResults(key, from, results));
+}
+/// Spotify gives at most ten results of each kind at a time, so this asks twice.
+async fn find_results(core: &Core, words: &str, from: usize) -> Result<Content, ApiError> {
     let path = |offset| {
         format!(
-            "/search?q={}&type=track,album,artist,playlist&limit=10&offset={offset}",
+            "/search?q={}&type=track,album,artist,playlist&limit={SEARCH_BATCH_SIZE}&offset={offset}",
             urlencoding::encode(words)
         )
     };
-    let (first, second) = (path(0), path(10));
+    let (first, second) = (path(from), path(from + SEARCH_BATCH_SIZE));
     let (first, second) = tokio::join!(core.api.get(&first), core.api.get(&second));
-    let (first, second) = (first?, second.unwrap_or_default());
+    let first = first?;
+    let next = from + SEARCH_BATCH_SIZE * if second.is_ok() { 2 } else { 1 };
+    let songs_found = first["tracks"]["total"].as_u64().unwrap_or(0) as usize;
+    let second = second.unwrap_or_default();
     let both = |what: &str| {
         Value::Array(
             [&first, &second]
@@ -2035,16 +2062,19 @@ async fn load_search(core: &Core, words: &str) -> Result<Option<Content>, ApiErr
                 .collect(),
         )
     };
-    Ok(Some(Content {
-        tracks: parse_tracks(&both("tracks")),
+    let tracks = parse_tracks(&both("tracks"));
+    let has_more = !tracks.is_empty() && next < songs_found.min(MAX_SEARCH_RESULTS);
+    Ok(Content {
+        tracks,
         shelves: non_empty_shelves(vec![
             ("Artists", parse_cards(&both("artists"))),
             ("Albums", parse_cards(&both("albums"))),
             ("Playlists", parse_cards(&both("playlists"))),
         ]),
         done: true,
+        more_from: has_more.then_some(next),
         ..Default::default()
-    }))
+    })
 }
 async fn load_album(core: &Core, uri: &str) -> Result<Option<Content>, ApiError> {
     let value = core.api.get(&format!("/albums/{}", uri_id(uri))).await?;
@@ -2978,6 +3008,37 @@ mod tests {
                 "{key}: {pages:?}"
             );
         }
+        done(&core);
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_search_goes_on_where_it_stopped() {
+        let (core, heard, _seen, _cmds) = pretend(|line, _, _| {
+            if line == "POST /token" {
+                return token();
+            }
+            let offset: usize = line.rsplit("offset=").next().unwrap().parse().unwrap();
+            if offset == 50 {
+                return (500, json!({}));
+            }
+            let songs: Vec<Value> = (offset..(offset + 10).min(55))
+                .map(|n| json!({"uri":format!("spotify:track:{n}"),"name":"Song"}))
+                .collect();
+            (200, json!({"tracks":{"items":songs,"total":55}}))
+        })
+        .await;
+        let first = load_search(&core, "rain").await.unwrap().unwrap();
+        assert_eq!((first.tracks.len(), first.more_from), (20, Some(20)));
+        load_more_results(core.clone(), "search:rain".into(), 40).await;
+        load_more_results(core.clone(), "search:rain".into(), 50).await;
+        let news: Vec<_> = heard.try_iter().collect();
+        let [
+            News::MoreResults(_, 40, Some(half)),
+            News::MoreResults(_, 50, None),
+        ] = &news[..]
+        else {
+            panic!("{} news", news.len());
+        };
+        assert_eq!((half.tracks.len(), half.more_from), (10, Some(50)));
         done(&core);
     }
     #[tokio::test(flavor = "multi_thread")]

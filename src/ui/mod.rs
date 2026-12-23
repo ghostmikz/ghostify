@@ -11,6 +11,7 @@ mod wax;
 
 use crate::{
     art::{Cover, Covers},
+    autostart::Autostart,
     core::{Account, Ask, Content, Handle, News, PlacedSong, Sleep},
     lyrics::Lyrics,
     model::*,
@@ -24,7 +25,8 @@ use eframe::egui::{
 };
 use kit::*;
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
+    ops::Range,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -36,6 +38,8 @@ use theme::*;
 const SIDEBAR_WIDTH: f32 = 236.0;
 const TOP_BAR_HEIGHT: f32 = 52.0;
 const PLAYER_BAR_HEIGHT: f32 = 96.0;
+/// The tray icon tries again every ten seconds, so this gives it a few chances.
+const TRAY_WAIT: Duration = Duration::from_secs(35);
 const QUEUE_PANEL_WIDTH: f32 = 310.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -167,6 +171,10 @@ pub struct App {
     row_order: Option<RowOrder>,
     /// Songs removed from the page currently being drawn.
     removed_tracks: Option<(String, Vec<String>)>,
+    /// Search pages that are waiting for more results.
+    more_results: HashMap<String, MoreResults>,
+    autostart: Autostart,
+    opens_at_login: bool,
     hand_queued: Vec<Track>,
     dragged_queue_row: Option<usize>,
     #[cfg(test)]
@@ -255,6 +263,9 @@ impl App {
             raised: false,
             covers: Covers::new(dirs.cache.join("covers"), ctx.clone()),
             covers_dir: dirs.cache.join("covers"),
+            more_results: HashMap::new(),
+            opens_at_login: false,
+            autostart: Autostart::new(&dirs.config),
             icons: Icons::default(),
             analyzer: Analyzer::default(),
             account: None,
@@ -444,9 +455,45 @@ impl App {
     fn page(&self) -> &str {
         self.back_stack.last().map(String::as_str).unwrap_or("home")
     }
+    fn add_results(&mut self, key: &str, from: usize, results: Option<Content>) {
+        // A newer search may have replaced the page that asked for these.
+        let Some(page) = self
+            .pages
+            .get_mut(key)
+            .filter(|page| page.more_from == Some(from))
+        else {
+            return;
+        };
+        let Some(results) = results else {
+            self.more_results
+                .insert(key.to_owned(), MoreResults::Failed);
+            return;
+        };
+        self.more_results.remove(key);
+        page.more_from = results.more_from;
+        let known: HashSet<String> = page.tracks.iter().map(|t| t.uri.clone()).collect();
+        page.tracks.extend(
+            results
+                .tracks
+                .into_iter()
+                .filter(|t| !known.contains(&t.uri)),
+        );
+        for (name, cards) in results.shelves {
+            match page.shelves.iter_mut().find(|(shelf, _)| *shelf == name) {
+                Some((_, shown)) => {
+                    let known: HashSet<String> = shown.iter().map(|c| c.uri.clone()).collect();
+                    shown.extend(cards.into_iter().filter(|c| !known.contains(&c.uri)));
+                }
+                None => page.shelves.push((name, cards)),
+            }
+        }
+    }
     pub fn open_page(&mut self, key: &str) {
         if key.is_empty() {
             return;
+        }
+        if key == "settings" {
+            self.opens_at_login = self.autostart.is_on();
         }
         self.player_open = false;
         if self.page() != key || self.back_stack.is_empty() {
@@ -887,6 +934,7 @@ impl App {
                 self.signing_in = false;
                 self.account = None;
                 self.pages.clear();
+                self.more_results.clear();
                 self.query.clear();
                 self.playlists.clear();
                 self.liked.clear();
@@ -929,6 +977,7 @@ impl App {
                     }
                 }
                 self.row_order = None;
+                self.more_results.remove(&key);
                 self.pages.insert(key, content);
             }
             News::PlaylistChanged(playlist) => {
@@ -946,6 +995,7 @@ impl App {
                     page.done = done;
                 }
             }
+            News::MoreResults(key, from, results) => self.add_results(&key, from, results),
             News::Liked(uri, on) => {
                 self.liked.insert(uri, on);
             }
@@ -2063,6 +2113,11 @@ impl eframe::App for Windows {
         [0.0; 4]
     }
 }
+#[derive(Clone, Copy, PartialEq)]
+enum MoreResults {
+    Loading,
+    Failed,
+}
 struct DraggedTracks {
     key: String,
     at: Vec<usize>,
@@ -2090,6 +2145,23 @@ fn scroll_near_edge(ui: &mut Ui, clip: Rect, hand: Pos2) {
     }
 }
 /// Returns true to open the window again.
+/// At login the desktop may show its tray later than it starts apps. Returns whether it came.
+pub fn wait_for_tray(app: &Mutex<App>) -> bool {
+    let started_at = Instant::now();
+    while started_at.elapsed() < TRAY_WAIT {
+        let mut app = app.lock().unwrap_or_else(|e| e.into_inner());
+        app.receive_news(&egui::Context::default());
+        if app.raised || app.quitting {
+            return false;
+        }
+        if app.stays_in_tray() {
+            return true;
+        }
+        drop(app);
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    false
+}
 pub fn wait_in_tray(app: &Arc<Mutex<App>>) -> bool {
     let lock = || app.lock().unwrap_or_else(|e| e.into_inner());
     {
@@ -2623,6 +2695,68 @@ mod tests {
         bench.app.undo_removal(0);
         assert_eq!(bench.app.liked.get("spotify:track:3"), Some(&true));
         assert!(matches!(&bench.asked()[..], [Ask::RestoreSongs { key, .. }] if key == "liked"));
+    }
+
+    #[test]
+    fn more_search_results_load_at_the_end_of_the_page() {
+        let mut bench = Bench::new();
+        let ctx = bench.ctx.clone();
+        let key = "search:rain";
+        let songs = bench.app.pages["spotify:playlist:0"].tracks.clone();
+        let album = |n: usize| Card {
+            uri: format!("spotify:album:{n}"),
+            name: format!("Album {n}"),
+            ..Default::default()
+        };
+        let found = |tracks: &[Track], albums: Range<usize>, more_from| Content {
+            tracks: tracks.to_vec(),
+            shelves: vec![("Albums".into(), albums.map(album).collect())],
+            done: true,
+            more_from,
+            ..Default::default()
+        };
+        bench.app.query = "rain".into();
+        bench.app.open_page("search");
+        bench.app.handle_news(
+            &ctx,
+            News::Page(key.into(), found(&songs[..3], 0..2, Some(20))),
+        );
+        bench.step(vec![]);
+        bench.asked();
+        bench.app.more_results.clear();
+        bench.step(vec![]);
+        bench.step(vec![]);
+        let asked = bench.asked();
+        assert!(
+            matches!(&asked[..], [Ask::LoadMoreResults(at, 20)] if at == key),
+            "asked once: {asked:?}"
+        );
+        bench
+            .app
+            .handle_news(&ctx, News::MoreResults(key.into(), 20, None));
+        bench.step(vec![]);
+        assert!(
+            bench.asked().is_empty(),
+            "waits for the user after a failure"
+        );
+        bench.app.more_results.clear();
+        let more = found(&songs[2..6], 1..4, None);
+        bench
+            .app
+            .handle_news(&ctx, News::MoreResults(key.into(), 99, Some(more.clone())));
+        assert_eq!(
+            bench.app.pages[key].tracks.len(),
+            3,
+            "results of an older search"
+        );
+        bench
+            .app
+            .handle_news(&ctx, News::MoreResults(key.into(), 20, Some(more)));
+        let page = &bench.app.pages[key];
+        assert_eq!(page.tracks, songs[..6]);
+        assert_eq!(page.shelves[0].1.len(), 4);
+        bench.step(vec![]);
+        assert!(bench.asked().is_empty(), "nothing is left to load");
     }
 
     #[test]
@@ -3357,6 +3491,7 @@ mod tests {
                             shelves,
                             done: rng.random_bool(0.8),
                             error,
+                            more_from: rng.random_bool(0.5).then_some(20),
                             plays: 3,
                         },
                     ))
@@ -3437,6 +3572,18 @@ mod tests {
                         .unwrap()
                         .into();
                     None
+                }
+                27 => {
+                    let key = format!("search:{}", bench.app.query.trim());
+                    let from = bench.app.pages.get(&key).and_then(|page| page.more_from);
+                    from.map(|from| {
+                        let found = Content {
+                            tracks: some,
+                            more_from: rng.random_bool(0.6).then_some(from + 20),
+                            ..Default::default()
+                        };
+                        News::MoreResults(key, from, rng.random_bool(0.8).then_some(found))
+                    })
                 }
                 25 | 26 => Some(News::MoreTracks(
                     bench.app.page().to_owned(),

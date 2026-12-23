@@ -1,4 +1,5 @@
 mod art;
+mod autostart;
 mod backup;
 mod core;
 #[cfg(debug_assertions)]
@@ -66,6 +67,15 @@ fn main() -> anyhow::Result<()> {
     // Wayland can't hide a window, so closing to the tray destroys it and this loop waits to open a
     // new one.
     let mut resting: Option<Arc<Mutex<ui::App>>> = None;
+    if settings.tray && std::env::args().any(|a| a == autostart::IN_TRAY) {
+        let app = ui::App::new(&Default::default(), dirs.clone(), settings.clone(), true)?;
+        let app = Arc::new(Mutex::new(app));
+        if ui::wait_for_tray(&app) && !ui::wait_in_tray(&app) {
+            app.lock().unwrap_or_else(|e| e.into_inner()).stop();
+            return Ok(());
+        }
+        resting = Some(app);
+    }
     loop {
         let sizes = resting
             .as_ref()
