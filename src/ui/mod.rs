@@ -221,6 +221,8 @@ pub struct App {
     page_transition: (String, Instant),
     /// Must stay constant, or egui resizes the window back to it.
     mini_initial_size: [f32; 2],
+    /// `None` lets the desktop choose. Wayland always does.
+    mini_initial_position: Option<Pos2>,
     /// Set while a size change is waiting to be saved.
     resized_at: Option<Instant>,
     applied_theme: Option<bool>,
@@ -361,6 +363,7 @@ impl App {
             demo_morph: None,
             demo_hover: false,
             mini_initial_size: settings.sizes.sanitized().mini,
+            mini_initial_position: None,
             resized_at: None,
             applied_theme: None,
             volume_before_mute: None,
@@ -1313,11 +1316,24 @@ impl App {
         }
         self.mini = true;
         self.mini_initial_size = self.settings.sizes.sanitized().mini;
+        self.mini_initial_position = self.place_for_mini(ctx);
         self.mini_visibility = 0.0;
         self.mini_frame_at = Instant::now();
         self.mini_alive.store(true, Ordering::Relaxed);
         ctx.request_repaint_of(ViewportId::ROOT);
         self.request_lyrics();
+    }
+    /// Where the full player ends when it folds, so the mini player seems to be the same thing.
+    fn place_for_mini(&self, ctx: &egui::Context) -> Option<Pos2> {
+        let window = ctx.input_for(ViewportId::ROOT, |i| {
+            let window = i.viewport();
+            window.inner_rect.filter(|_| window.minimized != Some(true))
+        })?;
+        let mut view = window;
+        if self.queue_open {
+            view.max.x -= QUEUE_PANEL_WIDTH;
+        }
+        Some(view.center() - Vec2::from(self.mini_initial_size) / 2.0)
     }
     fn update_mini_closing(&mut self, ctx: &egui::Context) {
         self.mini = false;
@@ -2214,15 +2230,22 @@ impl eframe::App for Windows {
         self.app().draw_main_window(ui);
         if self.app().mini {
             let app = self.0.clone();
-            let start = self.app().mini_initial_size;
-            let builder = ViewportBuilder::default()
+            let (size, position) = {
+                let app = self.app();
+                (app.mini_initial_size, app.mini_initial_position)
+            };
+            let mut builder = ViewportBuilder::default()
                 .with_app_id("dev.ghostmikz.Ghostify")
                 .with_title("Ghostify mini player")
-                .with_inner_size(start)
+                .with_inner_size(size)
                 .with_min_inner_size(Sizes::MIN_MINI)
                 .with_decorations(false)
                 .with_transparent(true)
+                .with_always_on_top()
                 .with_icon(theme::window_icon());
+            if let Some(position) = position {
+                builder = builder.with_position(position);
+            }
             ui.ctx()
                 .show_viewport_deferred(mini_viewport_id(), builder, move |ui, _| {
                     app.lock()
@@ -2600,6 +2623,8 @@ mod tests {
         app: App,
         time: f64,
         root: std::path::PathBuf,
+        /// Where the window is on the screen.
+        window: Option<Rect>,
     }
     impl Bench {
         fn new() -> Self {
@@ -2645,6 +2670,7 @@ mod tests {
                 app,
                 time: 0.0,
                 root,
+                window: None,
             };
             bench.settle();
             bench
@@ -2659,13 +2685,15 @@ mod tests {
         }
         fn draw(&mut self, events: Vec<egui::Event>) -> Vec<egui::epaint::ClippedShape> {
             self.time += 0.05;
-            let input = egui::RawInput {
+            let mut input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 770.0))),
                 time: Some(self.time),
                 events,
                 focused: true,
                 ..Default::default()
             };
+            let root = input.viewports.entry(ViewportId::ROOT).or_default();
+            root.inner_rect = self.window;
             let app = &mut self.app;
             let mut output = self
                 .ctx
@@ -2742,6 +2770,22 @@ mod tests {
         pos2(120.0, 278.0 + 50.0 * n as f32)
     }
 
+    #[test]
+    fn the_mini_player_opens_where_the_full_player_folds() {
+        let mut bench = Bench::new();
+        let ctx = bench.ctx.clone();
+        assert_eq!(bench.app.place_for_mini(&ctx), None);
+
+        bench.window = Some(Rect::from_min_size(pos2(300.0, 100.0), vec2(1200.0, 770.0)));
+        bench.step(vec![]);
+        let mini = Vec2::from(bench.app.mini_initial_size);
+        let place = bench.app.place_for_mini(&ctx).unwrap();
+        assert_eq!(place + mini / 2.0, pos2(900.0, 485.0));
+
+        bench.app.queue_open = true;
+        let beside_queue = bench.app.place_for_mini(&ctx).unwrap();
+        assert_eq!(place.x - beside_queue.x, QUEUE_PANEL_WIDTH / 2.0);
+    }
     #[test]
     fn a_delayed_sign_in_says_why_instead_of_loading() {
         let mut bench = Bench::new();
