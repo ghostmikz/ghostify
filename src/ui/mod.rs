@@ -144,6 +144,7 @@ pub struct App {
     signed_out: bool,
     signing_in: bool,
     sign_in_error: Option<String>,
+    sign_in_delay: Option<String>,
     client_id: String,
     player_key: String,
     key_sent: bool,
@@ -290,6 +291,7 @@ impl App {
             signed_out: false,
             signing_in: false,
             sign_in_error: None,
+            sign_in_delay: None,
             client_id: settings.client_id.clone(),
             player_key: String::new(),
             key_sent: false,
@@ -959,6 +961,7 @@ impl App {
                 self.signed_out = false;
                 self.signing_in = false;
                 self.sign_in_error = None;
+                self.sign_in_delay = None;
                 if new {
                     let key = self.page().to_owned();
                     self.reload_page(&key);
@@ -968,6 +971,7 @@ impl App {
             News::SignedOut => {
                 self.signed_out = true;
                 self.signing_in = false;
+                self.sign_in_delay = None;
                 self.account = None;
                 self.pages.clear();
                 self.more_results.clear();
@@ -979,6 +983,7 @@ impl App {
                 self.signing_in = false;
                 self.sign_in_error = Some(why);
             }
+            News::SignInDelayed(why) => self.sign_in_delay = Some(why),
             News::Playlists(list) => {
                 self.liked.retain(|uri, _| uri_kind(uri) != "playlist");
                 self.playlists = list;
@@ -2645,6 +2650,14 @@ mod tests {
             bench
         }
         fn step(&mut self, events: Vec<egui::Event>) {
+            self.draw(events);
+        }
+        fn shows(&mut self, text: &str) -> bool {
+            self.draw(vec![]).iter().any(
+                |drawn| matches!(&drawn.shape, egui::Shape::Text(t) if t.galley.text() == text),
+            )
+        }
+        fn draw(&mut self, events: Vec<egui::Event>) -> Vec<egui::epaint::ClippedShape> {
             self.time += 0.05;
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 770.0))),
@@ -2654,11 +2667,12 @@ mod tests {
                 ..Default::default()
             };
             let app = &mut self.app;
-            self.ctx
+            let mut output = self
+                .ctx
                 .clone()
-                .run_ui(input, |ui| app.draw_main_window(ui))
-                .textures_delta
-                .clear();
+                .run_ui(input, |ui| app.draw_main_window(ui));
+            output.textures_delta.clear();
+            output.shapes
         }
         /// Waits for the page transition, which uses real time.
         fn settle(&mut self) {
@@ -2728,6 +2742,30 @@ mod tests {
         pos2(120.0, 278.0 + 50.0 * n as f32)
     }
 
+    #[test]
+    fn a_delayed_sign_in_says_why_instead_of_loading() {
+        let mut bench = Bench::new();
+        let ctx = bench.ctx.clone();
+        bench.app.account = None;
+        bench.app.settings.client_id = "a".repeat(32);
+        bench.app.open_page("home");
+        bench.settle();
+        assert!(bench.shows("Loading"));
+        let why = "Spotify wants a break until 7:26 PM.";
+        bench.app.handle_news(&ctx, News::SignInDelayed(why.into()));
+        assert!(bench.shows(why) && !bench.shows("Loading"));
+
+        bench.app.signed_out = true;
+        bench.app.signing_in = true;
+        bench.settle();
+        assert!(bench.shows(why) && !bench.shows("Finish signing in in your browser."));
+
+        bench
+            .app
+            .handle_news(&ctx, News::Account(Account::default()));
+        bench.settle();
+        assert!(bench.shows("Loading") && !bench.shows(why));
+    }
     #[test]
     fn a_sorted_or_filtered_list_keeps_up_with_its_songs() {
         let mut bench = Bench::new();

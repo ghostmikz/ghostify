@@ -151,6 +151,8 @@ pub enum News {
     Account(Account),
     SignedOut,
     SignInFailed(String),
+    /// Why signing in takes long. It goes on by itself.
+    SignInDelayed(String),
     Player(Event),
     Playlists(Vec<Card>),
     PlaylistChanged(String),
@@ -1567,7 +1569,10 @@ async fn on_signed_in(core: Core) {
                 )));
                 return core.send_news(News::SignedOut);
             }
-            Err(_) => tokio::time::sleep(backoff.next_delay()).await,
+            Err(error) => {
+                core.send_news(News::SignInDelayed(error.to_string()));
+                tokio::time::sleep(backoff.next_delay()).await;
+            }
         }
     }
     let known: Vec<Card> = store::load_json(&core.page_path("playlists"));
@@ -2646,6 +2651,24 @@ mod tests {
         assert!(matches!(
             &news[..],
             [News::SignInFailed(why), News::SignedOut] if why.contains("not registered")
+        ));
+        done(&core);
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_break_during_sign_in_is_explained_until_it_is_over() {
+        let (core, heard, _seen, _cmds) = pretend(|line, _, times| match line {
+            "POST /token" => token(),
+            "GET /me" if times <= 3 => (429, json!({})),
+            "GET /me" => (200, json!({"id":"me"})),
+            _ => (200, json!({"items":[]})),
+        })
+        .await;
+        *lock(&core.account) = Account::default();
+        on_signed_in(core.clone()).await;
+        let news: Vec<_> = heard.try_iter().collect();
+        assert!(matches!(
+            &news[..],
+            [News::SignInDelayed(why), News::Account(_), ..] if why.contains("break")
         ));
         done(&core);
     }

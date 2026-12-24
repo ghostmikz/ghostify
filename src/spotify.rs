@@ -2,6 +2,7 @@
 use crate::platform::sign_in;
 use anyhow::{Context, Result, bail};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use jiff::{SignedDuration, ZonedDateTime};
 use reqwest::{Client, Method};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -39,12 +40,35 @@ impl fmt::Display for ApiError {
         match self {
             Self::SignedOut => f.write_str("Sign in to Spotify again."),
             Self::Offline => f.write_str("Can't reach Spotify. Check your internet connection."),
-            Self::Busy(s) => write!(f, "Spotify asked us to slow down. Try again in {s} s."),
+            Self::Busy(s) => f.write_str(&describe_break(*s, &ZonedDateTime::now())),
             Self::Refused(code, why) => write!(f, "Spotify said no: {why} ({code})"),
         }
     }
 }
 impl std::error::Error for ApiError {}
+
+/// Spotify's breaks last from a second to most of a day, so long ones are told as a time.
+fn describe_break(seconds: u64, now: &ZonedDateTime) -> String {
+    const LONGEST_COUNTED: u64 = 90;
+    if seconds <= LONGEST_COUNTED {
+        return format!("Spotify wants a short break. Try again in {seconds} s.");
+    }
+    // Rounded up, because a minute too early is still refused.
+    let rounded_up = i64::try_from(seconds)
+        .unwrap_or(i64::MAX)
+        .saturating_add(59);
+    let Ok(end) = now.checked_add(SignedDuration::from_secs(rounded_up)) else {
+        return "Spotify wants a long break. Try again another day.".into();
+    };
+    let format = if end.date() == now.date() {
+        "%-I:%M %p"
+    } else if now.tomorrow().is_ok_and(|t| t.date() == end.date()) {
+        "%-I:%M %p tomorrow"
+    } else {
+        "%-I:%M %p on %B %-d"
+    };
+    format!("Spotify wants a break until {}.", end.strftime(format))
+}
 
 /// Exponential backoff up to a limit.
 #[derive(Clone, Debug)]
@@ -429,6 +453,24 @@ fn parse_redirect(line: &str, state: &str) -> Option<Result<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_long_break_says_when_it_ends() {
+        let now: ZonedDateTime = "2026-12-24T15:50:10+08:00[Asia/Ulaanbaatar]"
+            .parse()
+            .unwrap();
+        for (seconds, end) in [
+            (5, "a short break. Try again in 5 s."),
+            (12_902, "a break until 7:26 PM."),
+            (68_167, "a break until 10:47 AM tomorrow."),
+            (200_000, "a break until 11:24 PM on December 26."),
+            (u64::MAX, "a long break. Try again another day."),
+        ] {
+            assert_eq!(
+                describe_break(seconds, &now),
+                format!("Spotify wants {end}")
+            );
+        }
+    }
     #[test]
     fn waits_grow_then_level_off() {
         let mut backoff = Backoff::new(Duration::from_secs(3), Duration::from_secs(300));

@@ -24,7 +24,9 @@ impl App {
                 pos2(center.x, y + 20.0),
                 Align2::CENTER_CENTER,
                 500.0,
-                "Finish signing in in your browser.",
+                self.sign_in_delay
+                    .as_deref()
+                    .unwrap_or("Finish signing in in your browser."),
                 medium(15.0),
                 dim(),
             );
@@ -40,6 +42,7 @@ impl App {
                 .clicked()
             {
                 self.signing_in = false;
+                self.sign_in_delay = None;
             }
             return;
         }
@@ -88,6 +91,7 @@ impl App {
                 self.settings.client_id = id.clone();
                 self.save_settings();
                 self.sign_in_error = None;
+                self.sign_in_delay = None;
                 self.signing_in = true;
                 self.send(Ask::SignIn(id));
             } else {

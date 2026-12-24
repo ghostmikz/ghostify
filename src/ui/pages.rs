@@ -350,18 +350,29 @@ impl App {
         }
     }
 
-    fn content(&mut self, ui: &mut Ui, key: &str) {
-        let Some(page) = self.pages.remove(key) else {
-            let rect = allocate_space(ui, 260.0);
+    fn loading_note(&self, ui: &mut Ui) {
+        let rect = allocate_space(ui, 260.0);
+        let line = |y: f32, text: &str| {
             text_line(
                 ui,
-                rect.center(),
+                rect.center() + vec2(0.0, y),
                 Align2::CENTER_CENTER,
-                rect.width(),
-                "Loading",
+                rect.width() - 80.0,
+                text,
                 medium(15.0),
                 dim(),
             );
+        };
+        if let Some(why) = &self.sign_in_delay {
+            line(-12.0, why);
+            line(12.0, "Ghostify keeps trying by itself.");
+        } else {
+            line(0.0, "Loading");
+        }
+    }
+    fn content(&mut self, ui: &mut Ui, key: &str) {
+        let Some(page) = self.pages.remove(key) else {
+            self.loading_note(ui);
             return;
         };
         // Taken out of the map while drawing to avoid copying its songs every frame.
@@ -1759,16 +1770,7 @@ impl App {
             self.open_page(SPANS[i].1);
         }
         let Some(page) = self.pages.remove(key) else {
-            let rect = allocate_space(ui, 260.0);
-            text_line(
-                ui,
-                rect.center(),
-                Align2::CENTER_CENTER,
-                rect.width(),
-                "Loading",
-                medium(15.0),
-                dim(),
-            );
+            self.loading_note(ui);
             return;
         };
         if page.error.is_some() {
