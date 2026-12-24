@@ -108,6 +108,7 @@ fn run() -> anyhow::Result<()> {
                     Some(app) => ui::Windows(app),
                     None => ui::Windows::new(ui::App::new(&cc.egui_ctx, dirs, settings, true)?),
                 };
+                platform::ignore_raw_mouse_movement();
                 windows.app().attach_window(&cc.egui_ctx);
                 *made.lock().unwrap() = Some(windows.0.clone());
                 Ok(Box::new(windows))

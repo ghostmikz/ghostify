@@ -231,29 +231,6 @@ const OPEN_EYES: [&str; 2] = [
 ];
 const EYE_CENTERS: [f32; 2] = [48.6, 62.1];
 
-const WAITING_WINDOW: &str = "waiting-window";
-/// Asks for the next frame of something that keeps moving. With two windows open, the other one may
-/// have to draw first, or it would stand still.
-pub fn request_next_frame(ctx: &egui::Context) {
-    let this = ctx.viewport_id();
-    if !platform::FRONT_WINDOW_DRAWS_FIRST
-        || this == ViewportId::ROOT
-        || ctx.input_for(ViewportId::ROOT, |i| i.viewport().minimized == Some(true))
-    {
-        return ctx.request_repaint();
-    }
-    ctx.data_mut(|d| d.insert_temp(Id::unique(WAITING_WINDOW), this));
-    ctx.request_repaint_of(ViewportId::ROOT);
-    // In case the big window can't draw right now.
-    ctx.request_repaint_after(Duration::from_millis(100));
-}
-/// Lets the window that waited for this one draw.
-pub fn pass_the_turn(ctx: &egui::Context) {
-    if let Some(waiting) = ctx.data_mut(|d| d.remove_temp::<ViewportId>(Id::unique(WAITING_WINDOW)))
-    {
-        ctx.request_repaint_of(waiting);
-    }
-}
 pub struct SleepyGhost {
     pub last_played_at: Instant,
     updated_at: Instant,

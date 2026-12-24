@@ -34,8 +34,8 @@ pub const PLAYER_URL: &str =
 /// Where the tray icon is, in words.
 pub const TRAY_PLACE: &str = "menu bar";
 pub const WINDOW_CORNER_RADIUS: u8 = 12;
-/// Every window gets its turn to draw.
-pub const FRONT_WINDOW_DRAWS_FIRST: bool = false;
+/// The desktop moves windows by itself.
+pub const DRAWING_HOLDS_UP_DRAGGING: bool = false;
 /// Whether the window can be resized by its edges without our help.
 pub const WINDOW_RESIZES_ITSELF: bool = true;
 /// The key held for shortcuts.
@@ -89,6 +89,7 @@ pub fn dirs() -> anyhow::Result<Dirs> {
         cache: library.join("Caches/Ghostify"),
     })
 }
+pub fn ignore_raw_mouse_movement() {}
 /// Whether a minimized window can be brought back.
 pub fn can_unminimize() -> bool {
     true

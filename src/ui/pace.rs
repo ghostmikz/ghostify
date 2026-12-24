@@ -1,0 +1,122 @@
+//! How often a window draws while something in it keeps moving.
+use super::*;
+use std::sync::mpsc;
+
+/// Redraw rate while music plays. The small visualizer runs at half rate to save battery.
+#[derive(Clone, Copy)]
+pub enum FrameRate {
+    Full,
+    Half,
+}
+const HALF_RATE: Duration = Duration::from_millis(33);
+
+const BEAT: Duration = Duration::from_micros(1_000_000 / 30);
+const DRAGGED_BEAT: Duration = Duration::from_micros(1_000_000 / 24);
+/// For the other window during a drag. Drawing it holds up the dragged one as well.
+const BEAT_BESIDE_DRAG: Duration = Duration::from_micros(1_000_000 / 12);
+
+/// Wakes every window from a thread of its own, because the timer of the window library stands
+/// still while Windows drags a window.
+#[derive(Default)]
+pub struct Pacer(HashMap<ViewportId, Beat>);
+struct Beat {
+    next_at: Instant,
+    alarm: mpsc::Sender<(Instant, egui::Context)>,
+}
+impl Beat {
+    fn new(window: ViewportId) -> Self {
+        let (alarm, alarms) = mpsc::channel::<(Instant, egui::Context)>();
+        std::thread::spawn(move || {
+            for (at, ctx) in alarms {
+                std::thread::sleep(at.saturating_duration_since(Instant::now()));
+                // Without any delay, egui would draw two frames.
+                ctx.request_repaint_after_for(Duration::from_nanos(1), window);
+            }
+        });
+        Self {
+            next_at: Instant::now(),
+            alarm,
+        }
+    }
+}
+impl Pacer {
+    /// Asks for one more frame of this window. Asking again before it comes changes nothing.
+    fn request_frame(&mut self, ctx: &egui::Context, interval: Duration) {
+        let window = ctx.viewport_id();
+        let beat = self.0.entry(window).or_insert_with(|| Beat::new(window));
+        let now = Instant::now();
+        if beat.next_at > now {
+            return;
+        }
+        beat.next_at = next_beat(beat.next_at, now, interval);
+        let _ = beat.alarm.send((beat.next_at, ctx.clone()));
+    }
+}
+/// Counts from the last beat, so that a late frame doesn't delay all that follow.
+fn next_beat(last: Instant, now: Instant, interval: Duration) -> Instant {
+    let next = last + interval;
+    if next > now { next } else { now + interval }
+}
+
+impl App {
+    /// Asks for the next frame of something that keeps moving.
+    pub fn request_next_frame(&mut self, ctx: &egui::Context, rate: FrameRate) {
+        if platform::DRAWING_HOLDS_UP_DRAGGING {
+            let interval = self.beat_length(ctx);
+            return self.pacer.request_frame(ctx, interval);
+        }
+        match rate {
+            FrameRate::Full => ctx.request_repaint(),
+            FrameRate::Half => ctx.request_repaint_after(HALF_RATE),
+        }
+    }
+    fn beat_length(&self, ctx: &egui::Context) -> Duration {
+        let dragged = self
+            .last_dragged_window
+            .filter(|window| ctx.input_for(*window, |i| i.pointer.primary_down()));
+        match dragged {
+            None => BEAT,
+            Some(window) if window == ctx.viewport_id() => DRAGGED_BEAT,
+            Some(_) => BEAT_BESIDE_DRAG,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_gets_one_frame_per_beat_and_leaves_the_other_window_alone() {
+        let ctx = egui::Context::default();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        ctx.set_request_repaint_callback(move |info| {
+            seen.lock().unwrap().push((info.viewport_id, info.delay));
+        });
+        let mut pacer = Pacer::default();
+        let asked_at = Instant::now();
+        for _ in 0..3 {
+            pacer.request_frame(&ctx, BEAT);
+        }
+        assert!(requests.lock().unwrap().is_empty());
+        while requests.lock().unwrap().is_empty() {
+            assert!(asked_at.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(asked_at.elapsed() >= BEAT);
+        std::thread::sleep(BEAT * 3);
+        assert_eq!(
+            *requests.lock().unwrap(),
+            [(ViewportId::ROOT, Duration::from_nanos(1))]
+        );
+    }
+
+    #[test]
+    fn a_late_frame_keeps_the_beat_and_a_long_pause_starts_a_new_one() {
+        let last = Instant::now();
+        let ms = Duration::from_millis;
+        assert_eq!(next_beat(last, last + ms(10), ms(33)), last + ms(33));
+        assert_eq!(next_beat(last, last + ms(500), ms(33)), last + ms(533));
+    }
+}

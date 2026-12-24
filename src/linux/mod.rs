@@ -23,8 +23,8 @@ pub const PLAYER_URL: &str = "https://soloist-builds.spotifycdn.com/soloist_rele
 /// Where the tray icon is, in words.
 pub const TRAY_PLACE: &str = "top bar";
 pub const WINDOW_CORNER_RADIUS: u8 = 12;
-/// Every window gets its turn to draw.
-pub const FRONT_WINDOW_DRAWS_FIRST: bool = false;
+/// The desktop moves windows by itself.
+pub const DRAWING_HOLDS_UP_DRAGGING: bool = false;
 /// Whether the window can be resized by its edges without our help.
 pub const WINDOW_RESIZES_ITSELF: bool = false;
 /// The key held for shortcuts.
@@ -42,6 +42,7 @@ pub fn spawn_player(command: &mut Command) -> std::io::Result<Child> {
     }
     command.spawn()
 }
+pub fn ignore_raw_mouse_movement() {}
 /// Whether a minimized window can be brought back. On Wayland only the user can do that.
 pub fn can_unminimize() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_none_or(|display| display.is_empty())

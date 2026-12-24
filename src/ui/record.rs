@@ -1,9 +1,6 @@
 //! The record and tonearm from Ghostly for Android. The drawing comes from
 //! ReChord (https://github.com/dabestakoh/ReChord, GPLv3).
-use super::{
-    motion::{Slide, request_next_frame},
-    *,
-};
+use super::{motion::Slide, *};
 use crate::store::Finish;
 use eframe::egui::{
     ColorImage, Pos2, TextureId,
@@ -66,7 +63,7 @@ impl App {
         }
         self.update_record_swap(ui, id, track);
         // Both windows may draw the record, so advance time only once.
-        let dt = self.record_updated_at.elapsed().as_secs_f32().min(0.05);
+        let dt = self.record_updated_at.elapsed().as_secs_f32().min(0.1);
         self.record_updated_at = Instant::now();
         self.record_speed += (if self.playback.playing { 1.0 } else { 0.0 } - self.record_speed)
             * (dt * 3.5).min(1.0);
@@ -97,7 +94,7 @@ impl App {
         );
         if self.playback.playing || self.record_speed > 0.01 || far || self.record_swap.is_running()
         {
-            request_next_frame(ui.ctx());
+            self.request_next_frame(ui.ctx(), FrameRate::Full);
         }
 
         let grooves = self.cached_texture(ui.ctx(), "grooves", || render_grooves(960));

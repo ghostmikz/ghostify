@@ -387,6 +387,7 @@ pub fn run(dirs: Dirs, options: eframe::NativeOptions) -> anyhow::Result<()> {
                 visualizer: Visualizer::Bars,
                 ..Default::default()
             };
+            crate::platform::ignore_raw_mouse_movement();
             let mut app = App::new(&cc.egui_ctx, dirs, settings, false)?;
             app.demo_account(Account {
                 id: "g".into(),

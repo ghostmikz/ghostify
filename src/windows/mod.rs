@@ -40,6 +40,7 @@ use windows::{
             Threading::CREATE_NO_WINDOW,
         },
         UI::{
+            Input::{RAWINPUTDEVICE, RIDEV_REMOVE, RegisterRawInputDevices},
             Shell::ShellExecuteW,
             WindowsAndMessaging::{MB_ICONERROR, MB_SETFOREGROUND, MessageBoxW, SW_SHOWNORMAL},
         },
@@ -54,8 +55,8 @@ pub const PLAYER_FILE: &str = "soloist.exe";
 pub const TRAY_PLACE: &str = "corner of the taskbar";
 /// Windows 11 rounds every window itself.
 pub const WINDOW_CORNER_RADIUS: u8 = 0;
-/// Windows only draws the window behind when the one in front has nothing to draw.
-pub const FRONT_WINDOW_DRAWS_FIRST: bool = true;
+/// Windows can only move a window between two drawings of any of ours.
+pub const DRAWING_HOLDS_UP_DRAGGING: bool = true;
 /// Whether the window can be resized by its edges without our help.
 pub const WINDOW_RESIZES_ITSELF: bool = false;
 /// The key held for shortcuts.
@@ -175,6 +176,22 @@ pub fn dirs() -> Result<Dirs> {
 /// Waits while there is no window.
 pub fn rest(time: Duration) {
     std::thread::sleep(time);
+}
+/// The window library asks Windows for every movement of the mouse, and draws a frame for each one
+/// while a window is dragged. The pointer's position comes separately.
+pub fn ignore_raw_mouse_movement() {
+    const GENERIC_DESKTOP: u16 = 1;
+    const MOUSE: u16 = 2;
+    let mouse = RAWINPUTDEVICE {
+        usUsagePage: GENERIC_DESKTOP,
+        usUsage: MOUSE,
+        dwFlags: RIDEV_REMOVE,
+        ..Default::default()
+    };
+    let size = size_of::<RAWINPUTDEVICE>() as u32;
+    if let Err(error) = unsafe { RegisterRawInputDevices(&[mouse], size) } {
+        log::warn!("Dragging a window may be slow: {error}");
+    }
 }
 /// Whether a minimized window can be brought back.
 pub fn can_unminimize() -> bool {

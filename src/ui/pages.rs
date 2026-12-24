@@ -1551,7 +1551,7 @@ impl App {
             self.play_row(key, tracks, order, row);
         }
     }
-    fn playing_bars(&self, ui: &Ui, center: Pos2) {
+    fn playing_bars(&mut self, ui: &Ui, center: Pos2) {
         const LOOP: f64 = 2.4;
         let going = ui.ctx().animate_bool_with_time(
             Id::unique("playing-bars"),
@@ -1572,7 +1572,7 @@ impl App {
             );
         }
         if self.playback.playing {
-            ui.ctx().request_repaint_after(Duration::from_millis(33));
+            self.request_next_frame(ui.ctx(), FrameRate::Half);
         }
     }
     fn select_row(&mut self, key: &str, order: &[usize], row: usize, ctrl: bool, shift: bool) {

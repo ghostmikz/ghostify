@@ -1,6 +1,7 @@
 //! The main window and the mini player window.
 mod kit;
 mod motion;
+mod pace;
 mod pages;
 mod player;
 mod record;
@@ -24,6 +25,7 @@ use eframe::egui::{
     StrokeKind, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2,
 };
 use kit::*;
+use pace::{FrameRate, Pacer};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     ops::Range,
@@ -48,13 +50,6 @@ const MISSED_DRAWS_ALLOWED: u32 = 2;
 pub enum Side {
     None,
     Lyrics,
-}
-
-/// Redraw rate while music plays. The small visualizer runs at half rate to save battery.
-#[derive(Clone, Copy)]
-enum FrameRate {
-    Full,
-    Half,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -240,6 +235,8 @@ pub struct App {
     backdrop_changed_at: Instant,
     toasts: Vec<Toast>,
     last_frame: Instant,
+    pacer: Pacer,
+    last_dragged_window: Option<ViewportId>,
     demo_mode: bool,
 }
 
@@ -375,6 +372,8 @@ impl App {
             backdrop_changed_at: Instant::now(),
             toasts: vec![],
             last_frame: Instant::now(),
+            pacer: Pacer::default(),
+            last_dragged_window: None,
             demo_mode: false,
             settings,
         };
@@ -1394,6 +1393,7 @@ impl App {
         let bar = Rect::from_min_size(window.min, vec2(window.width(), high));
         let response = ui.interact(bar, ui.scope_id().with("title"), Sense::click_and_drag());
         if response.drag_started_by(egui::PointerButton::Primary) {
+            self.last_dragged_window = Some(ui.ctx().viewport_id());
             ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
         }
         if response.double_clicked() && grows {
@@ -1910,8 +1910,8 @@ fn undo_button(
 }
 
 impl App {
-    /// Redraws continuously only while something moves.
-    fn schedule_repaint(&mut self, ctx: &egui::Context, pace: FrameRate) {
+    /// Redraws continuously only while something moves. `pace` is `None` when nobody can see it.
+    fn schedule_repaint(&mut self, ctx: &egui::Context, pace: Option<FrameRate>) {
         let dt = self.last_frame.elapsed().as_secs_f32().min(0.1);
         self.last_frame = Instant::now();
         let on = self.settings.visualizer != Visualizer::Off;
@@ -1928,11 +1928,10 @@ impl App {
         let playing = self.playback.playing;
         if on && let Some(core) = &self.core {
             let moving = self.analyzer.update(&core.audio_tap, playing, dt);
-            if playing || moving {
-                match pace {
-                    FrameRate::Full => motion::request_next_frame(ctx),
-                    FrameRate::Half => ctx.request_repaint_after(Duration::from_millis(33)),
-                }
+            if let Some(pace) = pace
+                && (playing || moving)
+            {
+                self.request_next_frame(ctx, pace);
             }
         }
         if playing {
@@ -1943,19 +1942,16 @@ impl App {
     }
     fn draw_main_window(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        motion::pass_the_turn(&ctx);
         self.track_big_window(&ctx);
         self.handle_keys(&ctx);
         self.apply_theme(&ctx);
-        self.schedule_repaint(
-            &ctx,
-            if self.player_open {
-                FrameRate::Full
-            } else {
-                FrameRate::Half
-            },
-        );
         let window = ui.max_rect();
+        let pace = if self.player_open {
+            FrameRate::Full
+        } else {
+            FrameRate::Half
+        };
+        self.schedule_repaint(&ctx, has_room(window).then_some(pace));
         if !has_room(window) {
             return;
         }
@@ -2144,7 +2140,7 @@ impl App {
         self.covers.update(&ctx);
         self.handle_keys(&ctx);
         self.apply_theme(&ctx);
-        self.schedule_repaint(&ctx, FrameRate::Full);
+        self.schedule_repaint(&ctx, Some(FrameRate::Full));
         if !self.mini {
             return self.hide_closed_mini(&ctx);
         }
