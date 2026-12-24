@@ -26,6 +26,7 @@ use tokio::process::{Child, Command};
 use windows::{
     Win32::{
         Foundation::HANDLE,
+        Graphics::OpenGL::wglGetProcAddress,
         System::{
             Console::{
                 AttachConsole, CTRL_C_EVENT, FreeConsole, GenerateConsoleCtrlEvent, GetStdHandle,
@@ -45,7 +46,7 @@ use windows::{
             WindowsAndMessaging::{MB_ICONERROR, MB_SETFOREGROUND, MessageBoxW, SW_SHOWNORMAL},
         },
     },
-    core::{BOOL, HSTRING, PCWSTR, w},
+    core::{BOOL, HSTRING, PCWSTR, s, w},
 };
 
 pub const PLAYER_URL: &str =
@@ -176,6 +177,17 @@ pub fn dirs() -> Result<Dirs> {
 /// Waits while there is no window.
 pub fn rest(time: Duration) {
     std::thread::sleep(time);
+}
+/// Sets whether drawings of the current window wait until the screen can show them. Windows can't
+/// move or resize the window meanwhile.
+pub fn wait_for_screen(waits: bool) {
+    type AnyFunction = unsafe extern "system" fn() -> isize;
+    type SwapInterval = unsafe extern "system" fn(i32) -> BOOL;
+    let Some(function) = (unsafe { wglGetProcAddress(s!("wglSwapIntervalEXT")) }) else {
+        return;
+    };
+    let set_swap_interval = unsafe { std::mem::transmute::<AnyFunction, SwapInterval>(function) };
+    let _ = unsafe { set_swap_interval(i32::from(waits)) };
 }
 /// The window library asks Windows for every movement of the mouse, and draws a frame for each one
 /// while a window is dragged. The pointer's position comes separately.

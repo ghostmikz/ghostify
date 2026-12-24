@@ -236,7 +236,9 @@ pub struct App {
     toasts: Vec<Toast>,
     last_frame: Instant,
     pacer: Pacer,
-    last_dragged_window: Option<ViewportId>,
+    /// By its title bar or by an edge.
+    dragged_window: Option<ViewportId>,
+    windows_not_waiting: HashSet<ViewportId>,
     demo_mode: bool,
 }
 
@@ -373,7 +375,8 @@ impl App {
             toasts: vec![],
             last_frame: Instant::now(),
             pacer: Pacer::default(),
-            last_dragged_window: None,
+            dragged_window: None,
+            windows_not_waiting: HashSet::new(),
             demo_mode: false,
             settings,
         };
@@ -1393,7 +1396,7 @@ impl App {
         let bar = Rect::from_min_size(window.min, vec2(window.width(), high));
         let response = ui.interact(bar, ui.scope_id().with("title"), Sense::click_and_drag());
         if response.drag_started_by(egui::PointerButton::Primary) {
-            self.last_dragged_window = Some(ui.ctx().viewport_id());
+            self.dragged_window = Some(ui.ctx().viewport_id());
             ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
         }
         if response.double_clicked() && grows {
@@ -1445,7 +1448,7 @@ impl App {
             ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true));
         }
     }
-    fn handle_resize_edges(&self, ui: &Ui, window: Rect) {
+    fn handle_resize_edges(&mut self, ui: &Ui, window: Rect) {
         use egui::ResizeDirection as D;
         if platform::WINDOW_RESIZES_ITSELF || fills_screen(ui.ctx()) {
             return;
@@ -1473,6 +1476,7 @@ impl App {
         };
         ui.ctx().set_cursor_icon(cursor);
         if ui.input(|i| i.pointer.primary_pressed()) {
+            self.dragged_window = Some(ui.ctx().viewport_id());
             ui.ctx()
                 .send_viewport_cmd(ViewportCommand::BeginResize(way));
         }
@@ -1955,6 +1959,7 @@ impl App {
         if !has_room(window) {
             return;
         }
+        self.stop_waiting_during_drag(ui);
         let round = self.corner_radius(&ctx);
         let (max, full) = ctx.input(|i| {
             (
@@ -2149,6 +2154,7 @@ impl App {
         if !has_room(window) {
             return;
         }
+        self.stop_waiting_during_drag(ui);
         if self.mini_closing_at.is_none() && self.mini_visibility == 1.0 {
             self.remember_sizes(
                 &ctx,
@@ -2766,6 +2772,23 @@ mod tests {
         pos2(120.0, 278.0 + 50.0 * n as f32)
     }
 
+    #[test]
+    fn holding_the_button_after_a_drag_is_not_another_drag() {
+        let mut bench = Bench::new();
+        let (title, elsewhere) = (pos2(320.0, 14.0), pos2(600.0, 500.0));
+        bench.settle();
+        bench.step(vec![egui::Event::PointerMoved(title)]);
+        bench.button(title, true);
+        for x in [340.0, 360.0] {
+            bench.step(vec![egui::Event::PointerMoved(pos2(x, 14.0))]);
+        }
+        assert_eq!(bench.app.dragged_window, Some(ViewportId::ROOT));
+        bench.button(pos2(360.0, 14.0), false);
+        bench.step(vec![egui::Event::PointerMoved(elsewhere)]);
+        bench.button(elsewhere, true);
+        bench.step(vec![]);
+        assert_eq!(bench.app.dragged_window, None);
+    }
     #[test]
     fn the_mini_player_opens_where_the_full_player_folds() {
         let mut bench = Bench::new();

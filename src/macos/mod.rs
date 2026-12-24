@@ -89,6 +89,7 @@ pub fn dirs() -> anyhow::Result<Dirs> {
         cache: library.join("Caches/Ghostify"),
     })
 }
+pub fn wait_for_screen(_: bool) {}
 pub fn ignore_raw_mouse_movement() {}
 /// Whether a minimized window can be brought back.
 pub fn can_unminimize() -> bool {

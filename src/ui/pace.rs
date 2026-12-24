@@ -1,5 +1,6 @@
 //! How often a window draws while something in it keeps moving.
 use super::*;
+use eframe::egui_glow;
 use std::sync::mpsc;
 
 /// Redraw rate while music plays. The small visualizer runs at half rate to save battery.
@@ -70,15 +71,39 @@ impl App {
             FrameRate::Half => ctx.request_repaint_after(HALF_RATE),
         }
     }
-    fn beat_length(&self, ctx: &egui::Context) -> Duration {
-        let dragged = self
-            .last_dragged_window
-            .filter(|window| ctx.input_for(*window, |i| i.pointer.primary_down()));
-        match dragged {
+    fn beat_length(&mut self, ctx: &egui::Context) -> Duration {
+        match self.current_drag(ctx) {
             None => BEAT,
             Some(window) if window == ctx.viewport_id() => DRAGGED_BEAT,
             Some(_) => BEAT_BESIDE_DRAG,
         }
+    }
+    /// Forgets the drag once the button is up.
+    fn current_drag(&mut self, ctx: &egui::Context) -> Option<ViewportId> {
+        self.dragged_window
+            .take_if(|window| !ctx.input_for(*window, |i| i.pointer.primary_down()));
+        self.dragged_window
+    }
+    /// Waiting for the screen after each drawing would hold up the dragged window as well.
+    pub fn stop_waiting_during_drag(&mut self, ui: &Ui) {
+        let waits = self.current_drag(ui.ctx()).is_none();
+        if !platform::DRAWING_HOLDS_UP_DRAGGING {
+            return;
+        }
+        let window = ui.ctx().viewport_id();
+        if waits && !self.windows_not_waiting.remove(&window) {
+            return;
+        }
+        if !waits {
+            self.windows_not_waiting.insert(window);
+        }
+        // Only while a window is painted is it certain that the setting reaches that window.
+        ui.painter().add(egui::PaintCallback {
+            rect: ui.max_rect(),
+            callback: Arc::new(egui_glow::CallbackFn::new(move |_, _| {
+                platform::wait_for_screen(waits);
+            })),
+        });
     }
 }
 
