@@ -91,7 +91,9 @@ Ghostify then appears among your apps. `./install.sh remove` takes it out again.
 
 Windows support is new and still being tested. You need Windows 10 (version 2004) or newer.
 
-Download `Ghostify.exe` from the [releases](https://github.com/ghostmikz/ghostify/releases) and open it. There is nothing to install.
+Download `Ghostify-Setup.exe` from the [releases](https://github.com/ghostmikz/ghostify/releases) and open it. It adds Ghostify to your Start menu, without an administrator password. To update, run the newer setup. To remove it, use Windows' list of installed apps.
+
+The setup comes with version 0.1.1. Until then, or if you'd rather not install anything, download `Ghostify.exe` instead and open it.
 
 - Windows may warn about an unknown app, because it isn't signed. Choose **More info**, then **Run anyway**.
 - The first time the player starts, Windows asks whether `soloist` may use the network. Choose **Allow**, so the Spotify app can find it.
@@ -100,12 +102,12 @@ Download `Ghostify.exe` from the [releases](https://github.com/ghostmikz/ghostif
 <summary>Build it yourself, on Linux</summary>
 
 ```sh
-sudo apt install gcc-mingw-w64-x86-64
+sudo apt install gcc-mingw-w64-x86-64 nsis
 rustup target add x86_64-pc-windows-gnu
-cargo build --release --target x86_64-pc-windows-gnu
+./make-windows-setup.sh
 ```
 
-The program ends up in `target/x86_64-pc-windows-gnu/release/`.
+The setup and the program end up in `target/windows/`.
 
 </details>
 
