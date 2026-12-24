@@ -26,7 +26,11 @@ use tokio::process::{Child, Command};
 use windows::{
     Win32::{
         Foundation::HANDLE,
-        Graphics::OpenGL::wglGetProcAddress,
+        Graphics::{
+            Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute},
+            Gdi::WindowFromDC,
+            OpenGL::{wglGetCurrentDC, wglGetProcAddress},
+        },
         System::{
             Console::{
                 AttachConsole, CTRL_C_EVENT, FreeConsole, GenerateConsoleCtrlEvent, GetStdHandle,
@@ -58,6 +62,8 @@ pub const TRAY_PLACE: &str = "corner of the taskbar";
 pub const WINDOW_CORNER_RADIUS: u8 = 0;
 /// Windows can only move a window between two drawings of any of ours.
 pub const DRAWING_HOLDS_UP_DRAGGING: bool = true;
+/// Windows can paint the see-through parts of a window black.
+pub const MINI_PLAYER_FADES: bool = false;
 /// Whether the window can be resized by its edges without our help.
 pub const WINDOW_RESIZES_ITSELF: bool = false;
 /// The key held for shortcuts.
@@ -188,6 +194,22 @@ pub fn wait_for_screen(waits: bool) {
     };
     let set_swap_interval = unsafe { std::mem::transmute::<AnyFunction, SwapInterval>(function) };
     let _ = unsafe { set_swap_interval(i32::from(waits)) };
+}
+/// Windows would play its own animation, with an empty window, when the current one opens or closes.
+pub fn skip_window_animations() {
+    let window = unsafe { WindowFromDC(wglGetCurrentDC()) };
+    let skip = BOOL::from(true);
+    let result = unsafe {
+        DwmSetWindowAttribute(
+            window,
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            (&raw const skip).cast(),
+            size_of::<BOOL>() as u32,
+        )
+    };
+    if let Err(error) = result {
+        log::warn!("Windows still animates the mini player: {error}");
+    }
 }
 /// The window library asks Windows for every movement of the mouse, and draws a frame for each one
 /// while a window is dragged. The pointer's position comes separately.

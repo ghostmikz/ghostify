@@ -36,6 +36,7 @@ pub const TRAY_PLACE: &str = "menu bar";
 pub const WINDOW_CORNER_RADIUS: u8 = 12;
 /// The desktop moves windows by itself.
 pub const DRAWING_HOLDS_UP_DRAGGING: bool = false;
+pub const MINI_PLAYER_FADES: bool = true;
 /// Whether the window can be resized by its edges without our help.
 pub const WINDOW_RESIZES_ITSELF: bool = true;
 /// The key held for shortcuts.
@@ -90,6 +91,7 @@ pub fn dirs() -> anyhow::Result<Dirs> {
     })
 }
 pub fn wait_for_screen(_: bool) {}
+pub fn skip_window_animations() {}
 pub fn ignore_raw_mouse_movement() {}
 /// Whether a minimized window can be brought back.
 pub fn can_unminimize() -> bool {

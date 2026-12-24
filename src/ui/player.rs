@@ -627,8 +627,10 @@ impl App {
         let right = if self.queue_open { 0.0 } else { round };
         let corner = |end: f32| egui::lerp(start..=end, t) as u8;
         ui.set_clip_rect(sheet);
-        // Fade out as the mini player appears.
-        ui.set_opacity((t * if self.folding_to_mini { 8.0 } else { 14.0 }).min(1.0));
+        // Fade out as the mini player appears, or stay until it takes this place all at once.
+        let is_solid = self.folding_to_mini && !platform::MINI_PLAYER_FADES;
+        let fade = if self.folding_to_mini { 8.0 } else { 14.0 };
+        ui.set_opacity(if is_solid { 1.0 } else { (t * fade).min(1.0) });
         self.paint_backdrop(
             ui,
             sheet,

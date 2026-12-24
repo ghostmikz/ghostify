@@ -24,6 +24,7 @@ use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, Id, Key, Pos2, Rect, Sense, Stroke,
     StrokeKind, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2,
 };
+use eframe::egui_glow;
 use kit::*;
 use pace::{FrameRate, Pacer};
 use std::{
@@ -210,6 +211,10 @@ pub struct App {
     folding_to_mini: bool,
     /// Open the mini player once the collapse animation ends.
     mini_opening: bool,
+    /// Until its first picture is ready.
+    mini_hidden: bool,
+    /// It is closed, but keeps its picture until the big window has drawn what comes after it.
+    mini_lingers: bool,
     mini_visibility: f32,
     mini_closing_at: Option<Instant>,
     mini_frame_at: Instant,
@@ -355,6 +360,8 @@ impl App {
             needle_held: false,
             folding_to_mini: false,
             mini_opening: false,
+            mini_hidden: false,
+            mini_lingers: false,
             mini_visibility: 0.0,
             mini_closing_at: None,
             mini_frame_at: Instant::now(),
@@ -1292,6 +1299,9 @@ impl App {
     }
     fn set_mini(&mut self, ctx: &egui::Context, on: bool) {
         if !on {
+            if self.mini && !platform::MINI_PLAYER_FADES {
+                return self.update_mini_closing(ctx);
+            }
             // Play the closing animation first; `update_mini_closing` closes the window.
             if self.mini && self.mini_closing_at.is_none() {
                 self.mini_closing_at = Some(Instant::now());
@@ -1319,7 +1329,13 @@ impl App {
         self.mini = true;
         self.mini_initial_size = self.settings.sizes.sanitized().mini;
         self.mini_initial_position = self.place_for_mini(ctx);
-        self.mini_visibility = 0.0;
+        self.mini_hidden = !platform::MINI_PLAYER_FADES;
+        self.mini_lingers = false;
+        self.mini_visibility = if platform::MINI_PLAYER_FADES {
+            0.0
+        } else {
+            1.0
+        };
         self.mini_frame_at = Instant::now();
         self.mini_alive.store(true, Ordering::Relaxed);
         ctx.request_repaint_of(ViewportId::ROOT);
@@ -1339,6 +1355,8 @@ impl App {
     }
     fn update_mini_closing(&mut self, ctx: &egui::Context) {
         self.mini = false;
+        self.mini_hidden = false;
+        self.mini_lingers = !platform::MINI_PLAYER_FADES;
         self.mini_closing_at = None;
         self.mini_alive.store(false, Ordering::Relaxed);
         if self.big_closed_at.take().is_some() {
@@ -1350,11 +1368,14 @@ impl App {
     }
     /// The mini player only goes away when the big window draws, which it can't while minimized.
     fn hide_closed_mini(&self, ctx: &egui::Context) {
-        if self.passes_without_drawing > MISSED_DRAWS_ALLOWED && !self.reopening {
+        if self.is_big_window_unseen() && !self.reopening {
             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
         }
         ctx.request_repaint_after(Duration::from_millis(100));
         ctx.request_repaint_of(ViewportId::ROOT);
+    }
+    fn is_big_window_unseen(&self) -> bool {
+        self.passes_without_drawing > MISSED_DRAWS_ALLOWED
     }
     fn expand_from_mini(&mut self, ctx: &egui::Context) {
         self.set_mini(ctx, false);
@@ -1377,7 +1398,7 @@ impl App {
         if self.big_frames_wanted == 0 || self.can_unminimize || self.reopening {
             return;
         }
-        if self.passes_without_drawing > MISSED_DRAWS_ALLOWED {
+        if self.is_big_window_unseen() {
             self.reopening = true;
             ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
         }
@@ -2082,13 +2103,22 @@ impl App {
         if t < 1.0 || panel > 0.0 {
             self.window_buttons(ui, window);
         }
-        if self.mini_opening && t < 0.1 {
+        let has_folded = if platform::MINI_PLAYER_FADES {
+            t < 0.1
+        } else {
+            t == 0.0
+        };
+        if self.mini_opening && has_folded {
             self.open_mini(&ctx);
         }
-        if t == 0.0 && !self.player_open && !self.mini_opening || t == 1.0 && self.player_open {
+        // The folded player stands in for the mini player until that one shows.
+        let stands_in = self.folding_to_mini && (self.mini_hidden || self.mini_lingers);
+        if t == 0.0 && !self.player_open && !self.mini_opening && !stands_in
+            || t == 1.0 && self.player_open
+        {
             self.folding_to_mini = false;
         }
-        if t > 0.0 {
+        if t > 0.0 || stands_in {
             self.draw_open_player(ui, window, panel, t);
         }
     }
@@ -2136,6 +2166,20 @@ impl App {
                 }
             });
     }
+    /// Takes effect right after this frame is drawn, so the window never shows up empty.
+    fn reveal_mini(&mut self, ui: &Ui) {
+        if !std::mem::take(&mut self.mini_hidden) {
+            return;
+        }
+        ui.painter().add(egui::PaintCallback {
+            rect: ui.max_rect(),
+            callback: Arc::new(egui_glow::CallbackFn::new(|_, _| {
+                platform::skip_window_animations();
+            })),
+        });
+        ui.ctx().send_viewport_cmd(ViewportCommand::Visible(true));
+        ui.ctx().request_repaint_of(ViewportId::ROOT);
+    }
     fn draw_mini_window(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         if ctx.input(|i| i.viewport().close_requested()) {
@@ -2147,7 +2191,10 @@ impl App {
         self.apply_theme(&ctx);
         self.schedule_repaint(&ctx, Some(FrameRate::Full));
         if !self.mini {
-            return self.hide_closed_mini(&ctx);
+            if !self.mini_lingers || self.is_big_window_unseen() {
+                return self.hide_closed_mini(&ctx);
+            }
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
         let _cover = on_cover(true);
         let window = ui.max_rect();
@@ -2195,6 +2242,7 @@ impl App {
             shape,
         );
         self.handle_resize_edges(ui, window);
+        self.reveal_mini(ui);
     }
 }
 
@@ -2230,7 +2278,14 @@ impl eframe::App for Windows {
     }
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         self.app().draw_main_window(ui);
-        if self.app().mini {
+        let is_leaving = std::mem::take(&mut self.app().mini_lingers);
+        if is_leaving {
+            // An empty window would show for a moment if it were removed right away.
+            ui.ctx()
+                .send_viewport_cmd_to(mini_viewport_id(), ViewportCommand::Visible(false));
+            ui.ctx().request_repaint();
+        }
+        if self.app().mini || is_leaving {
             let app = self.0.clone();
             let (size, position) = {
                 let app = self.app();
@@ -2244,6 +2299,7 @@ impl eframe::App for Windows {
                 .with_decorations(false)
                 .with_transparent(true)
                 .with_always_on_top()
+                .with_visible(platform::MINI_PLAYER_FADES)
                 .with_icon(theme::window_icon());
             if let Some(position) = position {
                 builder = builder.with_position(position);
