@@ -233,6 +233,8 @@ struct Shared {
     route: Mutex<Option<Device>>,
     route_changed_at: Mutex<Instant>,
     state_updated_at: Mutex<Instant>,
+    /// When Ghostify last asked for a change that another device has to carry out.
+    remote_changed_at: Mutex<Option<Instant>>,
     keep_playing: AtomicBool,
     /// Upcoming songs in the local player. `None` until it has reported them.
     player_queue: Mutex<Option<Vec<Track>>>,
@@ -294,6 +296,7 @@ impl Handle {
             route: Default::default(),
             route_changed_at: Mutex::new(Instant::now()),
             state_updated_at: Mutex::new(Instant::now()),
+            remote_changed_at: Default::default(),
             keep_playing: AtomicBool::new(settings.keep_playing),
             player_queue: Default::default(),
             autoplay: Default::default(),
@@ -457,7 +460,7 @@ async fn run(
         tokio::select! {
             _ = ticker.tick() => {
                 on_tick(&core);
-                let is_due = last_polled_at.elapsed() > Duration::from_secs(4);
+                let is_due = last_polled_at.elapsed() > remote_poll_gap(&core);
                 if core.is_playing_elsewhere() && is_due {
                     last_polled_at = Instant::now();
                     tokio::spawn(poll_remote_playback(core.clone(), remote_tx.clone()));
@@ -1215,6 +1218,7 @@ async fn send_command(core: &Core, cmd: Cmd) {
         let _ = core.player.send(cmd);
         return;
     };
+    *lock(&core.remote_changed_at) = Some(Instant::now());
     let to = |path: &str, more: String| format!("/me/player/{path}?device_id={}{more}", device.id);
     let (method, path, body) = match cmd {
         Cmd::Play => (Method::PUT, to("play", String::new()), None),
@@ -1307,6 +1311,26 @@ async fn relay_commands(
         needs_poll = true;
     }
 }
+/// Every poll counts towards Spotify's limit, so they are only frequent when something is about to
+/// change: after a command, and around the end of a song.
+fn remote_poll_gap(core: &Core) -> Duration {
+    const USUAL: Duration = Duration::from_secs(15);
+    const WHEN_CHANGING: Duration = Duration::from_secs(4);
+    const COMMAND_SETTLES_IN: Duration = Duration::from_secs(10);
+    let was_told =
+        lock(&core.remote_changed_at).is_some_and(|at| at.elapsed() < COMMAND_SETTLES_IN);
+    let state = lock(&core.state).clone();
+    let is_ending = state.playing
+        && state.track.as_ref().is_some_and(|t| {
+            t.duration_ms > 0
+                && current_position(core, &state) + WHEN_CHANGING.as_millis() as u64 > t.duration_ms
+        });
+    if was_told || is_ending {
+        WHEN_CHANGING
+    } else {
+        USUAL
+    }
+}
 async fn poll_remote_playback(core: Core, states: mpsc::UnboundedSender<Playback>) {
     let Ok(answer) = core.api.get("/me/player").await else {
         return;
@@ -1378,6 +1402,7 @@ async fn start_backup_player(core: Core) {
 async fn transfer_playback(core: Core, target: Option<Device>) {
     let playing = lock(&core.state).playing;
     *lock(&core.route_changed_at) = Instant::now();
+    *lock(&core.remote_changed_at) = Some(Instant::now());
     let result = async {
         let id = match &target {
             Some(there) => there.id.clone(),
@@ -1740,6 +1765,7 @@ async fn play(
 async fn start_playback(core: &Core, request: u64, body: &Value) -> Result<(), ApiError> {
     for attempt in 0..2 {
         let device = target_device_id(core).await?;
+        *lock(&core.remote_changed_at) = Some(Instant::now());
         if core.play_request.load(Ordering::SeqCst) != request {
             return Ok(());
         }
@@ -2403,6 +2429,7 @@ mod tests {
             route: Default::default(),
             route_changed_at: Mutex::new(Instant::now()),
             state_updated_at: Mutex::new(Instant::now()),
+            remote_changed_at: Default::default(),
             keep_playing: AtomicBool::new(true),
             player_queue: Default::default(),
             autoplay: Default::default(),
@@ -2670,6 +2697,34 @@ mod tests {
             &news[..],
             [News::SignInDelayed(why), News::Account(_), ..] if why.contains("break")
         ));
+        done(&core);
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn another_device_is_asked_less_often_when_nothing_is_about_to_change() {
+        let (core, _heard, _seen, _cmds) = pretend(|line, _, _| match line {
+            "POST /token" => token(),
+            _ => (204, Value::Null),
+        })
+        .await;
+        let gap = |position_ms: u64, playing: bool| {
+            *lock(&core.state) = Playback {
+                playing,
+                ..at("spotify:track:a", position_ms)
+            };
+            *lock(&core.state_updated_at) = Instant::now();
+            remote_poll_gap(&core).as_secs()
+        };
+        assert_eq!(gap(60_000, true), 15);
+        assert_eq!(gap(198_000, true), 4);
+        assert_eq!(gap(198_000, false), 15);
+
+        transfer_playback(core.clone(), Some(phone())).await;
+        *lock(&core.remote_changed_at) = None;
+        assert_eq!(gap(60_000, true), 15);
+        send_command(&core, Cmd::Pause).await;
+        assert_eq!(gap(60_000, true), 4);
+        *lock(&core.remote_changed_at) = Some(Instant::now() - Duration::from_secs(11));
+        assert_eq!(gap(60_000, true), 15);
         done(&core);
     }
     fn at(uri: &str, position_ms: u64) -> Playback {
@@ -3246,14 +3301,19 @@ mod tests {
             true,
         ))
         .unwrap();
-        nap(400).await;
-        assert_eq!(
-            heard
+        let mut taken_back = 0;
+        // A busy computer can take seconds.
+        for _ in 0..100 {
+            nap(100).await;
+            taken_back += heard
                 .try_iter()
                 .filter(|n| matches!(n, News::Liked(_, false)))
-                .count(),
-            90
-        );
+                .count();
+            if taken_back >= 90 {
+                break;
+            }
+        }
+        assert_eq!(taken_back, 90);
         done(&core);
     }
     #[tokio::test(flavor = "multi_thread")]
