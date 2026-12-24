@@ -59,6 +59,8 @@ fn run() -> anyhow::Result<()> {
             .with_decorations(false)
             .with_transparent(true)
             .with_icon(ui::theme::window_icon()),
+        // Windows would put it partly outside a small screen.
+        centered: true,
         ..Default::default()
     };
     #[cfg(debug_assertions)]

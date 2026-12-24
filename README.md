@@ -91,7 +91,7 @@ Ghostify then appears among your apps. `./install.sh remove` takes it out again.
 
 Windows support is new and still being tested. You need Windows 10 (version 2004) or newer.
 
-Download `Ghostify-Setup.exe` from the [releases](https://github.com/ghostmikz/ghostify/releases) and open it. It adds Ghostify to your Start menu, without an administrator password. To update, run the newer setup. To remove it, use Windows' list of installed apps.
+Download `Ghostify-Setup.exe` from the [releases](https://github.com/ghostmikz/ghostify/releases) and open it. It adds Ghostify to your Start menu, without an administrator password. To update, run the newer setup. To remove it, use Windows' list of installed apps; it asks whether to delete your settings too.
 
 If you'd rather not install anything, download `Ghostify.exe` instead and open it.
 
