@@ -599,8 +599,14 @@ impl App {
             }
         }
     }
-    fn playback_source(&self) -> Option<String> {
+    pub fn playback_source(&self) -> Option<String> {
         let track = self.playback.track.as_ref()?;
+        if is_radio(&self.playback.context) {
+            // The player only reports the radio's address, so one started elsewhere has no name.
+            let started = self.radio.as_ref();
+            let known = started.filter(|(uri, _)| *uri == self.playback.context);
+            return Some(known.map_or("a radio".into(), |(_, seed)| format!("{seed} Radio")));
+        }
         self.playlists
             .iter()
             .find(|p| p.uri == self.playback.context)

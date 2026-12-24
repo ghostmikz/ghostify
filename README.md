@@ -65,6 +65,7 @@ A window of its own that shows the line being sung. Shrink it down to just the c
 **And the rest**
 
 - **Lossless sound**, if your plan has it
+- **Radio**: right-click a song, album, artist or playlist for a mix of songs like it
 - **Keeps playing** similar songs when the music runs out, unless you turn that off
 - **Other devices**: send the music to your phone or speakers
 - **Sleep timer**, media keys and a top bar icon, so closing the window doesn't stop the music

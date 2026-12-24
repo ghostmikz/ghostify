@@ -1618,7 +1618,8 @@ async fn resume_last_played(core: Core) {
     let Some(track) = last.track else {
         return core.send_news(News::PlayFailed);
     };
-    let context = if last.context.is_empty() {
+    // A radio is mixed anew each time, so it can't be opened at the song that was playing.
+    let context = if last.context.is_empty() || is_radio(&last.context) {
         track.uri.clone()
     } else {
         last.context
@@ -3435,6 +3436,32 @@ mod tests {
             "{:?}",
             lock(&seen).last()
         );
+        done(&core);
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_radio_is_picked_up_again_at_its_last_song() {
+        let (core, _heard, seen, _cmds) = pretend(|line, _, _| match line {
+            "POST /token" => token(),
+            "GET /me/player/devices" => (
+                200,
+                json!({"devices":[{"id":"d","name":soloist::device_name()}]}),
+            ),
+            _ => (204, Value::Null),
+        })
+        .await;
+        *lock(&core.last_played) = LastPlayed {
+            track: Some(named("spotify:track:b")),
+            context: "spotify:station:track:a".into(),
+            position_ms: 5_000,
+        };
+        resume_last_played(core.clone()).await;
+        let request = lock(&seen).last().unwrap().clone();
+        assert!(
+            request.contains(r#""uris":["spotify:track:b"]"#),
+            "{request}"
+        );
+        assert!(request.contains(r#""position_ms":5000"#), "{request}");
+        assert!(!request.contains("station"), "{request}");
         done(&core);
     }
     #[tokio::test(flavor = "multi_thread")]

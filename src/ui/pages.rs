@@ -1041,6 +1041,40 @@ impl App {
             }
         });
     }
+    fn card_menu(&mut self, ui: &mut Ui, card: &Card) {
+        let artist = uri_kind(&card.uri) == "artist";
+        ui.set_min_width(150.0);
+        if ui.button("Play").clicked() {
+            self.play_all(&card.uri, false);
+            ui.close();
+        }
+        if ui.button("Shuffle").clicked() {
+            self.play_all(&card.uri, true);
+            ui.close();
+        }
+        self.radio_menu_item(ui, &card.uri, &card.name);
+        if let Some(saved) = self.is_saved(&card.uri) {
+            let text = match (artist, saved) {
+                (true, true) => "Stop following",
+                (true, false) => "Follow",
+                (_, true) => "Remove from library",
+                (_, false) => "Save to library",
+            };
+            if ui.button(text).clicked() {
+                self.set_card_saved(card, !saved);
+                ui.close();
+            }
+        }
+        if ui.button("Copy link").clicked() {
+            ui.ctx().copy_text(format!(
+                "https://open.spotify.com/{}/{}",
+                uri_kind(&card.uri),
+                crate::model::uri_id(&card.uri)
+            ));
+            self.toast("Copied");
+            ui.close();
+        }
+    }
     fn card_tile(&mut self, ui: &mut Ui, id: Id, rect: Rect, card: &Card) {
         let response = ui
             .interact(rect, id, Sense::click())
@@ -1087,38 +1121,7 @@ impl App {
         if response.secondary_clicked() {
             self.request_saved_state(&card.uri);
         }
-        response.context_menu(|ui| {
-            ui.set_min_width(150.0);
-            if ui.button("Play").clicked() {
-                self.play_all(&card.uri, false);
-                ui.close();
-            }
-            if ui.button("Shuffle").clicked() {
-                self.play_all(&card.uri, true);
-                ui.close();
-            }
-            if let Some(saved) = self.is_saved(&card.uri) {
-                let text = match (artist, saved) {
-                    (true, true) => "Stop following",
-                    (true, false) => "Follow",
-                    (_, true) => "Remove from library",
-                    (_, false) => "Save to library",
-                };
-                if ui.button(text).clicked() {
-                    self.set_card_saved(card, !saved);
-                    ui.close();
-                }
-            }
-            if ui.button("Copy link").clicked() {
-                ui.ctx().copy_text(format!(
-                    "https://open.spotify.com/{}/{}",
-                    uri_kind(&card.uri),
-                    crate::model::uri_id(&card.uri)
-                ));
-                self.toast("Copied");
-                ui.close();
-            }
-        });
+        response.context_menu(|ui| self.card_menu(ui, card));
         let _cover = on_cover(true);
         if response.contains_pointer()
             && self
@@ -1605,6 +1608,34 @@ impl App {
             vec![tracks[at].clone()]
         }
     }
+    fn add_to_playlist_menu(&mut self, ui: &mut Ui, uris: &[String]) {
+        ui.menu_button("Add to playlist", |ui| {
+            ui.set_min_width(180.0);
+            if ui.button("New playlist").clicked() {
+                self.dialog = Some((Dialog::New(uris.to_vec()), String::new()));
+                ui.close();
+            }
+            ui.separator();
+            egui::ScrollArea::vertical()
+                .max_height(320.0)
+                .show(ui, |ui| {
+                    for playlist in self
+                        .playlists
+                        .clone()
+                        .iter()
+                        .filter(|p| self.is_own_playlist(p))
+                    {
+                        if ui.button(&playlist.name).clicked() {
+                            self.send(Ask::AddToPlaylist {
+                                playlist: playlist.clone(),
+                                uris: uris.to_vec(),
+                            });
+                            ui.close();
+                        }
+                    }
+                });
+        });
+    }
     /// `key` is the songs' page, or empty.
     pub fn track_menu(&mut self, ui: &mut Ui, key: &str, tracks: &[Track]) {
         let _menu = on_cover(false);
@@ -1627,6 +1658,9 @@ impl App {
             self.enqueue(tracks.to_vec(), false);
             ui.close();
         }
+        if tracks.len() == 1 {
+            self.radio_menu_item(ui, &track.uri, &track.name);
+        }
         ui.separator();
         let liked = tracks
             .iter()
@@ -1643,32 +1677,7 @@ impl App {
             self.set_liked(uris(), !liked);
             ui.close();
         }
-        ui.menu_button("Add to playlist", |ui| {
-            ui.set_min_width(180.0);
-            if ui.button("New playlist").clicked() {
-                self.dialog = Some((Dialog::New(uris()), String::new()));
-                ui.close();
-            }
-            ui.separator();
-            egui::ScrollArea::vertical()
-                .max_height(320.0)
-                .show(ui, |ui| {
-                    for playlist in self
-                        .playlists
-                        .clone()
-                        .iter()
-                        .filter(|p| self.is_own_playlist(p))
-                    {
-                        if ui.button(&playlist.name).clicked() {
-                            self.send(Ask::AddToPlaylist {
-                                playlist: playlist.clone(),
-                                uris: uris(),
-                            });
-                            ui.close();
-                        }
-                    }
-                });
-        });
+        self.add_to_playlist_menu(ui, &uris());
         if self.can_remove(key)
             && ui
                 .button(if key == "liked" {

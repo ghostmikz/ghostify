@@ -68,6 +68,15 @@ pub fn uri_kind(uri: &str) -> &str {
 pub fn uri_id(uri: &str) -> &str {
     uri.rsplit(':').next().unwrap_or_default()
 }
+/// Spotify's mix of songs like the given song, album, artist or playlist.
+pub fn radio_uri(seed: &str) -> Option<String> {
+    let kind = uri_kind(seed);
+    let has_radio = matches!(kind, "track" | "album" | "artist" | "playlist");
+    has_radio.then(|| format!("spotify:station:{kind}:{}", uri_id(seed)))
+}
+pub fn is_radio(uri: &str) -> bool {
+    uri_kind(uri) == "station"
+}
 /// Turns a pasted Spotify link or URI into the key of its page, or a song's URI.
 pub fn parse_link(text: &str) -> Option<String> {
     let text = text.trim();
@@ -383,6 +392,25 @@ mod tests {
             (art.small.as_str(), art.medium.as_str(), art.large.as_str()),
             ("m", "m", "l")
         );
+    }
+
+    #[test]
+    fn songs_albums_artists_and_playlists_have_a_radio() {
+        for kind in ["track", "album", "artist", "playlist"] {
+            let radio = radio_uri(&format!("spotify:{kind}:x")).unwrap();
+            assert_eq!(radio, format!("spotify:station:{kind}:x"));
+            assert!(is_radio(&radio));
+            assert_eq!(radio_uri(&radio), None);
+        }
+        for uri in [
+            "",
+            "liked",
+            "spotify:episode:x",
+            "spotify:user:me:collection",
+        ] {
+            assert_eq!(radio_uri(uri), None, "{uri}");
+            assert!(!is_radio(uri), "{uri}");
+        }
     }
 
     #[test]

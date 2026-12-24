@@ -196,6 +196,8 @@ pub struct App {
     reorder_pending: bool,
     devices: Option<Vec<Device>>,
     route: Option<Device>,
+    /// The radio started last, and the name of what it is based on.
+    radio: Option<(String, String)>,
     sleep: Option<Sleep>,
     dialog: Option<(Dialog, String)>,
     wax: wax::Wax,
@@ -335,6 +337,7 @@ impl App {
             reorder_pending: false,
             devices: None,
             route: None,
+            radio: None,
             sleep: None,
             dialog: None,
             wax: Default::default(),
@@ -668,6 +671,20 @@ impl App {
                 .cloned()
         {
             self.show_track(track);
+        }
+    }
+    /// `seed` is what the radio's songs should be like, and `name` what it's called.
+    fn radio_menu_item(&mut self, ui: &mut Ui, seed: &str, name: &str) {
+        // Only the player on this computer is known to open a radio.
+        if self.route.is_some() {
+            return;
+        }
+        let Some(radio) = radio_uri(seed) else { return };
+        if ui.button("Start radio").clicked() {
+            self.play_all(&radio, false);
+            self.toast(format!("Starting {name} Radio"));
+            self.radio = Some((radio, name.to_owned()));
+            ui.close();
         }
     }
     fn play_tracks(&mut self, tracks: Vec<Track>) {
@@ -1665,6 +1682,7 @@ impl App {
     }
     fn playlist_menu(&mut self, ui: &mut Ui, card: &Card) {
         let mine = self.is_own_playlist(card);
+        self.radio_menu_item(ui, &card.uri, &card.name);
         if mine && ui.button("Rename").clicked() {
             self.dialog = Some((Dialog::Rename(card.clone()), card.name.clone()));
             ui.close();
@@ -2929,6 +2947,47 @@ mod tests {
         assert_eq!(bench.app.page(), "search");
         assert_eq!(bench.app.settings.recent_searches, ["snow", "RAIN"]);
         assert!(!bench.app.recents_open);
+    }
+
+    #[test]
+    fn a_radio_starts_from_a_songs_menu_and_shows_its_name() {
+        /// Clicks every spot below a right-click on the first song, reopening the menu each time.
+        fn radio_from_menu(bench: &mut Bench) -> Option<String> {
+            (1..12).find_map(|n| {
+                let at = row(0);
+                bench.press(Key::Escape, Default::default());
+                bench.step(vec![egui::Event::PointerMoved(at)]);
+                for pressed in [true, false] {
+                    bench.step(vec![egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Secondary,
+                        pressed,
+                        modifiers: Default::default(),
+                    }]);
+                }
+                bench.step(vec![]);
+                let item = at + vec2(30.0, 14.0 * n as f32);
+                bench.step(vec![egui::Event::PointerMoved(item)]);
+                bench.button(item, true);
+                bench.button(item, false);
+                bench.asked().into_iter().find_map(|ask| match ask {
+                    Ask::Play { context, .. } if is_radio(&context) => Some(context),
+                    _ => None,
+                })
+            })
+        }
+        let mut bench = Bench::new();
+        let radio = "spotify:station:track:0";
+        assert_eq!(radio_from_menu(&mut bench).as_deref(), Some(radio));
+        bench.app.playback.track = Some(Track::default());
+        bench.app.playback.context = radio.into();
+        assert_eq!(bench.app.playback_source().unwrap(), "Song 0 Radio");
+        bench.app.playback.context = "spotify:station:track:7".into();
+        assert_eq!(bench.app.playback_source().unwrap(), "a radio");
+
+        let mut bench = Bench::new();
+        bench.app.route = Some(Device::default());
+        assert_eq!(radio_from_menu(&mut bench), None);
     }
 
     #[test]
