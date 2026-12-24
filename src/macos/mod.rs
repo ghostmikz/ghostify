@@ -18,6 +18,9 @@ pub use main_thread::rest;
 use super::unix;
 use crate::store::Dirs;
 use anyhow::Context;
+use objc2::MainThreadMarker;
+use objc2_app_kit::{NSAlert, NSApplication};
+use objc2_foundation::{NSString, ns_string};
 use std::{
     path::PathBuf,
     process::Stdio,
@@ -97,6 +100,18 @@ pub fn computer_name() -> String {
     name.trim_end_matches('\0')
         .trim_end_matches(".local")
         .to_owned()
+}
+/// Tells the user why there is no window.
+pub fn show_error(text: &str) {
+    let Some(main_thread) = MainThreadMarker::new() else {
+        return;
+    };
+    // An alert needs the app to exist, and it may have failed before that.
+    NSApplication::sharedApplication(main_thread);
+    let alert = NSAlert::new(main_thread);
+    alert.setMessageText(ns_string!("Ghostify"));
+    alert.setInformativeText(&NSString::from_str(text));
+    alert.runModal();
 }
 pub fn open_in_browser(url: &str) -> std::io::Result<()> {
     unix::open_with("open", url)

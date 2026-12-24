@@ -18,6 +18,15 @@ use eframe::egui;
 use std::sync::{Arc, Mutex};
 
 fn main() -> anyhow::Result<()> {
+    let result = run();
+    if let Err(error) = &result {
+        // Nobody sees the terminal of an app opened from a menu.
+        platform::show_error(&format!("{error:#}"));
+    }
+    result
+}
+
+fn run() -> anyhow::Result<()> {
     if std::env::args().any(|a| a == "--version") {
         println!("ghostify {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
@@ -103,15 +112,41 @@ fn main() -> anyhow::Result<()> {
             }),
         );
         let Some(app) = app.lock().unwrap().take() else {
-            return opened.map_err(|error| anyhow::anyhow!("The window couldn't open: {error}"));
+            return opened.map_err(explain);
         };
         if let Err(error) = &opened {
             log::error!("The window failed: {error}");
         }
         if opened.is_err() || !ui::wait_in_tray(&app) {
             app.lock().unwrap_or_else(|e| e.into_inner()).stop();
-            return opened.map_err(|error| anyhow::anyhow!("The window failed: {error}"));
+            return opened.map_err(explain);
         }
         resting = Some(app);
+    }
+}
+
+fn explain(error: eframe::Error) -> anyhow::Error {
+    use eframe::Error::{Glutin, NoGlutinConfigs, OpenGL};
+    let advice = match &error {
+        Glutin(_) | NoGlutinConfigs(..) | OpenGL(_) => {
+            " The graphics driver is probably missing or too old. Installing the newest one usually \
+             helps."
+        }
+        _ => "",
+    };
+    anyhow::anyhow!("Ghostify can't show its window.{advice}\n\nDetails: {error}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_graphics_problems_blame_the_graphics_driver() {
+        let graphics = eframe::Error::OpenGL("too old".to_owned().into());
+        let text = explain(graphics).to_string();
+        assert!(text.contains("graphics driver") && text.contains("too old"));
+        let other = eframe::Error::AppCreation("no home folder".into());
+        let text = explain(other).to_string();
+        assert!(!text.contains("graphics driver") && text.contains("no home folder"));
     }
 }

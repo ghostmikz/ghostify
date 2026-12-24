@@ -39,7 +39,10 @@ use windows::{
             },
             Threading::CREATE_NO_WINDOW,
         },
-        UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+        UI::{
+            Shell::ShellExecuteW,
+            WindowsAndMessaging::{MB_ICONERROR, MB_SETFOREGROUND, MessageBoxW, SW_SHOWNORMAL},
+        },
     },
     core::{BOOL, HSTRING, PCWSTR, w},
 };
@@ -179,6 +182,17 @@ pub fn can_unminimize() -> bool {
 }
 pub fn computer_name() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_default()
+}
+/// Tells the user why there is no window.
+pub fn show_error(text: &str) {
+    unsafe {
+        MessageBoxW(
+            None,
+            &HSTRING::from(text),
+            w!("Ghostify"),
+            MB_ICONERROR | MB_SETFOREGROUND,
+        )
+    };
 }
 pub fn open_in_browser(url: &str) -> std::io::Result<()> {
     let nothing = PCWSTR::null();

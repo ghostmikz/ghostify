@@ -3,6 +3,7 @@ pub mod autostart;
 pub mod color_scheme;
 mod folders;
 pub mod media_keys;
+mod notification;
 pub mod recorder;
 pub mod sign_in;
 pub mod spotify_app;
@@ -13,6 +14,7 @@ pub use super::unix::{
 };
 pub use folders::dirs;
 pub use media_keys::raise_running_instance;
+pub use notification::show_error;
 
 use super::unix;
 use tokio::process::{Child, Command};
