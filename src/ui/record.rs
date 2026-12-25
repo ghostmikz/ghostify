@@ -69,7 +69,7 @@ impl App {
         );
         if self.playback.playing || self.record_speed > 0.01 || far || self.record_swap.is_running()
         {
-            self.request_next_frame(ui.ctx(), FrameRate::Full);
+            self.request_next_frame(ui.ctx(), FrameRate::of_window(ui.ctx()));
         }
 
         let grooves = self.cached_texture(ui.ctx(), "grooves", || render_grooves(960));

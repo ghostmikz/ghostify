@@ -9,6 +9,13 @@ const BEST_RESULTS: usize = 8;
 /// More results load when the end of the page is this close to the window.
 const LOAD_AHEAD: f32 = 600.0;
 const HEADER_COVER_SIZE: f32 = 208.0;
+const SMALL_HEADER_COVER_SIZE: f32 = 120.0;
+const HEADER_BUTTON_HEIGHT: f32 = 42.0;
+const HEADER_GAP: f32 = 10.0;
+const TOGGLE_WIDTH: f32 = 38.0;
+/// Of a setting with three or four choices, or a slider.
+const CHOICE_WIDTH: f32 = 280.0;
+const SETTING_BUTTON_WIDTH: f32 = 110.0;
 pub const HEADER_RADIUS: f32 = 16.0;
 pub const TILE_RADIUS: f32 = 14.0;
 
@@ -26,11 +33,30 @@ struct Pick<'a> {
     art: &'a str,
 }
 
-fn header_cover_rect(page_corner: Pos2) -> Rect {
-    Rect::from_min_size(
-        page_corner + vec2(PAGE_PADDING, 14.0),
-        Vec2::splat(HEADER_COVER_SIZE),
-    )
+fn header_cover_rect(page_corner: Pos2, page_width: f32) -> Rect {
+    let size = if page_width < COMFORTABLE_PAGE_WIDTH {
+        SMALL_HEADER_COVER_SIZE
+    } else {
+        HEADER_COVER_SIZE
+    };
+    Rect::from_min_size(page_corner + vec2(PAGE_PADDING, 14.0), Vec2::splat(size))
+}
+/// The widths of Play, Shuffle and Save. The ones that don't fit lose their text.
+fn header_button_widths(space: f32, save: f32, has_more: bool) -> [f32; 3] {
+    let mut widths = [116.0, 122.0, save];
+    let more = if has_more {
+        HEADER_BUTTON_HEIGHT + HEADER_GAP
+    } else {
+        0.0
+    };
+    for i in [1, 2, 0] {
+        let shown = widths.iter().filter(|w| **w > 0.0).count();
+        let used = widths.iter().sum::<f32>() + (shown - 1) as f32 * HEADER_GAP + more;
+        if used > space {
+            widths[i] = widths[i].min(HEADER_BUTTON_HEIGHT);
+        }
+    }
+    widths
 }
 
 impl App {
@@ -116,7 +142,7 @@ impl App {
         }
         ui.scope(|ui| {
             ui.set_clip_rect(clip);
-            self.paint_cover_flight(ui, &key, header_cover_rect(clip.min));
+            self.paint_cover_flight(ui, &key, header_cover_rect(clip.min, clip.width()));
         });
         self.top_bar(ui, area);
     }
@@ -393,24 +419,30 @@ impl App {
         // Taken out of the map while drawing to avoid copying its songs every frame.
         self.page_body(ui, key, &page);
         let mut page = page;
-        if let Some((_, uris)) = self.removed_tracks.take_if(|(k, _)| k == key) {
-            let before = page.tracks.len();
-            let songs: Vec<PlacedSong> = page
-                .tracks
-                .iter()
-                .cloned()
-                .enumerate()
-                .filter(|(_, t)| uris.contains(&t.uri))
-                .collect();
-            page.tracks.retain(|t| !uris.contains(&t.uri));
-            self.row_order = None;
-            page.card.count = page
-                .card
-                .count
-                .saturating_sub((before - page.tracks.len()) as u32);
-            self.send_removal(key, uris, songs);
+        if let Some((_, rows)) = self.removed_rows.take_if(|(k, _)| k == key) {
+            self.take_off_page(key, &mut page, &rows);
         }
         self.pages.entry(key.to_owned()).or_insert(page);
+    }
+    fn take_off_page(&mut self, key: &str, page: &mut Content, rows: &[usize]) {
+        if key != "liked" && !page.done {
+            // Another copy of the song could be further down, where it isn't known yet.
+            return self.toast("Wait until the whole playlist has loaded");
+        }
+        let (songs, rest): (Vec<PlacedSong>, Vec<PlacedSong>) = std::mem::take(&mut page.tracks)
+            .into_iter()
+            .enumerate()
+            .partition(|(i, _)| rows.contains(i));
+        let removed: HashSet<&str> = songs.iter().map(|(_, song)| song.uri.as_str()).collect();
+        let copies_left = rest
+            .iter()
+            .filter(|(_, song)| removed.contains(song.uri.as_str()))
+            .cloned()
+            .collect();
+        page.tracks = rest.into_iter().map(|(_, song)| song).collect();
+        page.card.count = page.card.count.saturating_sub(songs.len() as u32);
+        self.row_order = None;
+        self.send_removal(key, songs, copies_left);
     }
     fn page_body(&mut self, ui: &mut Ui, key: &str, page: &Content) {
         if key == "home" {
@@ -640,10 +672,12 @@ impl App {
     }
 
     fn header(&mut self, ui: &mut Ui, key: &str, page: &Content) {
-        let row_rect = allocate_space(ui, 248.0);
-        let art = header_cover_rect(row_rect.min);
+        let art_size = header_cover_rect(Pos2::ZERO, ui.available_width()).height();
+        let row_rect = allocate_space(ui, art_size + 40.0);
+        let art = header_cover_rect(row_rect.min, row_rect.width());
+        let small = art_size < HEADER_COVER_SIZE;
         let radius = if uri_kind(key) == "artist" {
-            HEADER_COVER_SIZE / 2.0
+            art_size / 2.0
         } else {
             HEADER_RADIUS
         };
@@ -653,7 +687,7 @@ impl App {
                 ui.painter(),
                 Icon::StarFilled,
                 art.center(),
-                76.0,
+                art_size * 0.365,
                 Color32::WHITE,
             );
         } else if !self.guide_cover_flight(key, art, &page.card.art.large) {
@@ -661,22 +695,48 @@ impl App {
                 .add(motion::cover_shadow(1.0).as_shape(art, radius));
             self.cover(ui, art, &page.card.art.large, radius);
         }
-        let x = art.right() + 30.0;
+        let x = art.right() + if small { 20.0 } else { 30.0 };
         let width = row_rect.right() - x - PAGE_PADDING;
-        self.header_names(ui, key, page, pos2(x, art.top()), width);
-        let y = art.bottom() - 46.0;
-        self.header_play_buttons(ui, key, page, pos2(x, y));
-        let mut used = 258.0;
-        if let Some(saved) = self.is_saved(key) {
-            used += self.save_button(ui, key, &page.card, saved, pos2(x + used, y)) + 10.0;
+        self.header_names(
+            ui,
+            key,
+            page,
+            Rect::from_min_size(pos2(x, art.top()), vec2(width, art_size)),
+        );
+        let y = art.bottom() - if small { HEADER_BUTTON_HEIGHT } else { 46.0 };
+        let used = self.header_buttons(ui, key, page, pos2(x, y), width);
+        if uri_kind(key) != "artist" && page.tracks.len() > 12 && width > used + 130.0 {
+            let size = vec2((width - used).min(220.0), HEADER_BUTTON_HEIGHT);
+            self.filter_field(ui, key, Rect::from_min_size(pos2(x + used, y), size));
         }
-        if let Some(card) = self.playlists.iter().find(|c| c.uri == key).cloned() {
+    }
+    /// Returns where the next thing beside the buttons goes.
+    fn header_buttons(
+        &mut self,
+        ui: &mut Ui,
+        key: &str,
+        page: &Content,
+        at: Pos2,
+        space: f32,
+    ) -> f32 {
+        let own = self.playlists.iter().find(|c| c.uri == key).cloned();
+        let saved = self.is_saved(key);
+        let save_width = saved.map_or(0.0, |saved| save_button_look(key, saved).1);
+        let [play, shuffle, save] = header_button_widths(space, save_width, own.is_some());
+        self.header_play_buttons(ui, key, page, at, [play, shuffle]);
+        let mut used = play + shuffle + HEADER_GAP * 2.0;
+        if let Some(saved) = saved {
+            self.save_button(ui, key, &page.card, saved, at + vec2(used, 0.0), save);
+            used += save + HEADER_GAP;
+        }
+        if let Some(card) = own {
+            let radius = HEADER_BUTTON_HEIGHT / 2.0;
             let more = self.round_button(
                 ui,
                 "list-more",
                 Icon::More,
-                pos2(x + used + 21.0, y + 21.0),
-                21.0,
+                at + vec2(used + radius, radius),
+                radius,
                 overlay(0.1),
                 "More",
             );
@@ -684,24 +744,32 @@ impl App {
                 ui.set_min_width(150.0);
                 self.playlist_menu(ui, &card);
             });
-            used += 52.0;
+            used += HEADER_BUTTON_HEIGHT + HEADER_GAP;
         }
-        if uri_kind(key) != "artist" && page.tracks.len() > 12 && width > used + 130.0 {
-            let rect =
-                Rect::from_min_size(pos2(x + used, y), vec2((width - used).min(220.0), 42.0));
-            self.filter_field(ui, key, rect);
-        }
+        used
     }
-    fn header_names(&mut self, ui: &mut Ui, key: &str, page: &Content, at: Pos2, width: f32) {
-        let Pos2 { x, y: top } = at;
-        let size = if page.card.name.chars().count() > 24 {
-            28.0
-        } else {
-            40.0
+    fn header_names(&mut self, ui: &mut Ui, key: &str, page: &Content, area: Rect) {
+        let (Pos2 { x, y: top }, width) = (area.min, area.width());
+        let long = page.card.name.chars().count() > 24;
+        let small = area.height() < HEADER_COVER_SIZE;
+        let (size, smaller) = match (small, long) {
+            (true, _) => (22.0, 18.0),
+            (_, true) => (28.0, 22.0),
+            _ => (40.0, 28.0),
         };
+        let name = page.card.name.clone();
+        let full = ui.painter().layout_no_wrap(name, heavy(size), fg());
+        let size = if full.size().x > width { smaller } else { size };
+        let [name_y, album_artist_y, subtitle_y, facts_y] = if small {
+            [14.0, 28.0, 38.0, 58.0]
+        } else {
+            [50.0, 80.0, 90.0, 116.0]
+        }
+        .map(|y| top + y);
+        let subtitle_font = medium(if small { 14.0 } else { 16.0 });
         text_line(
             ui,
-            pos2(x, top + 50.0),
+            pos2(x, name_y),
             Align2::LEFT_CENTER,
             width,
             &page.card.name,
@@ -715,10 +783,10 @@ impl App {
                 if text_link(
                     ui,
                     Id::unique("album-artist"),
-                    pos2(x, top + 80.0),
+                    pos2(x, album_artist_y),
                     width,
                     &page.card.subtitle,
-                    medium(16.0),
+                    subtitle_font,
                     overlay(0.75),
                 )
                 .clicked()
@@ -728,31 +796,38 @@ impl App {
             } else {
                 text_line(
                     ui,
-                    pos2(x, top + 90.0),
+                    pos2(x, subtitle_y),
                     Align2::LEFT_CENTER,
                     width,
                     &page.card.subtitle,
-                    medium(16.0),
+                    subtitle_font,
                     overlay(0.75),
                 );
             }
             text_line(
                 ui,
-                pos2(x, top + 116.0),
+                pos2(x, facts_y),
                 Align2::LEFT_CENTER,
                 width,
                 &header_facts(key, page).join("  ·  "),
-                regular(14.0),
+                regular(if small { 12.5 } else { 14.0 }),
                 overlay(0.6),
             );
         }
     }
-    fn header_play_buttons(&mut self, ui: &mut Ui, key: &str, page: &Content, at: Pos2) {
+    fn header_play_buttons(
+        &mut self,
+        ui: &mut Ui,
+        key: &str,
+        page: &Content,
+        at: Pos2,
+        [play, shuffle]: [f32; 2],
+    ) {
         if self
             .pill(
                 ui,
                 "play",
-                Rect::from_min_size(at, vec2(116.0, 42.0)),
+                Rect::from_min_size(at, vec2(play, HEADER_BUTTON_HEIGHT)),
                 Some(Icon::Play),
                 "Play",
                 true,
@@ -771,7 +846,10 @@ impl App {
             .pill(
                 ui,
                 "shuffle",
-                Rect::from_min_size(at + vec2(126.0, 0.0), vec2(122.0, 42.0)),
+                Rect::from_min_size(
+                    at + vec2(play + HEADER_GAP, 0.0),
+                    vec2(shuffle, HEADER_BUTTON_HEIGHT),
+                ),
                 Some(Icon::Shuffle),
                 "Shuffle",
                 false,
@@ -781,37 +859,35 @@ impl App {
             self.play_all(key, true);
         }
     }
-    /// Returns the button's width.
-    fn save_button(&mut self, ui: &mut Ui, key: &str, card: &Card, saved: bool, at: Pos2) -> f32 {
-        let artist = uri_kind(key) == "artist";
-        let (text, wide) = match (artist, saved) {
-            (true, true) => ("Following", 126.0),
-            (true, false) => ("Follow", 108.0),
-            (_, true) => ("Saved", 104.0),
-            (_, false) => ("Save", 98.0),
-        };
+    fn save_button(
+        &mut self,
+        ui: &mut Ui,
+        key: &str,
+        card: &Card,
+        saved: bool,
+        at: Pos2,
+        width: f32,
+    ) {
         let icon = if saved { Icon::StarFilled } else { Icon::Star };
-        let about = match (artist, saved) {
+        let about = match (uri_kind(key) == "artist", saved) {
             (true, true) => "Stop following",
             (true, false) => "Follow this artist",
             (_, true) => "Remove from your library",
             (_, false) => "Add to your library",
         };
-        if self
-            .pill(
-                ui,
-                "save",
-                Rect::from_min_size(at, vec2(wide, 42.0)),
-                Some(icon),
-                text,
-                false,
-            )
-            .on_hover_text(about)
-            .clicked()
-        {
+        let text = if width > HEADER_BUTTON_HEIGHT {
+            save_button_look(key, saved).0
+        } else {
+            about
+        };
+        let area = Rect::from_min_size(at, vec2(width, HEADER_BUTTON_HEIGHT));
+        let mut response = self.pill(ui, "save", area, Some(icon), text, false);
+        if text != about {
+            response = response.on_hover_text(about);
+        }
+        if response.clicked() {
             self.set_card_saved(card, !saved);
         }
-        wide
     }
     fn filter_field(&mut self, ui: &mut Ui, key: &str, rect: Rect) {
         let mut filter = std::mem::take(&mut self.filter);
@@ -1227,7 +1303,7 @@ impl App {
         if self.selection.0 == key
             && self.dialog.is_none()
             && !self.player_open
-            && !ui.ctx().egui_wants_keyboard_input()
+            && !ui.ctx().text_edit_focused()
         {
             let (all, enter, gone) = ui.input(|i| {
                 (
@@ -1236,6 +1312,8 @@ impl App {
                     i.key_pressed(Key::Delete),
                 )
             });
+            // Enter presses the button that has the focus.
+            let enter = enter && ui.memory(|m| m.focused().is_none());
             if all {
                 self.selection.1 = order.iter().copied().collect();
             }
@@ -1243,12 +1321,8 @@ impl App {
                 self.play_row(key, tracks, order, row);
             }
             if gone && self.can_remove(key) && !self.selection.1.is_empty() {
-                let some: Vec<Track> = order
-                    .iter()
-                    .filter(|i| self.selection.1.contains(i))
-                    .map(|i| tracks[*i].clone())
-                    .collect();
-                self.remove_selected(key, &some);
+                let rows = self.selection.1.iter().copied().collect();
+                self.remove_rows(key, rows);
             }
         }
     }
@@ -1315,14 +1389,14 @@ impl App {
                 .iter()
                 .any(|p| p.uri == key && self.is_own_playlist(p))
     }
-    fn remove_selected(&mut self, key: &str, tracks: &[Track]) {
-        let uris: Vec<String> = tracks.iter().map(|t| t.uri.clone()).collect();
+    fn remove_rows(&mut self, key: &str, rows: Vec<usize>) {
         // The page is taken out of the map while drawn, so remove the songs afterwards.
-        self.removed_tracks = Some((key.to_owned(), uris));
+        self.removed_rows = Some((key.to_owned(), rows));
         self.selection = Default::default();
     }
-    fn send_removal(&mut self, key: &str, uris: Vec<String>, songs: Vec<PlacedSong>) {
+    fn send_removal(&mut self, key: &str, songs: Vec<PlacedSong>, copies_left: Vec<PlacedSong>) {
         if key == "liked" {
+            let uris: Vec<String> = songs.iter().map(|(_, song)| song.uri.clone()).collect();
             self.liked.extend(uris.iter().map(|u| (u.clone(), false)));
             self.send(Ask::Like(uris, false));
             self.offer_undo(key.to_owned(), songs);
@@ -1331,6 +1405,7 @@ impl App {
             self.send(Ask::RemoveFromPlaylist {
                 playlist: key.to_owned(),
                 songs,
+                copies_left,
             });
         }
     }
@@ -1428,10 +1503,9 @@ impl App {
             if more.clicked() && !picked {
                 self.select_row(key, order, row, false, false);
             }
-            let some = self.selected_tracks(key, tracks, order, at);
             egui::Popup::menu(&more)
                 .id(id.with("menu"))
-                .show(|ui| self.track_menu(ui, key, &some));
+                .show(|ui| self.row_menu(ui, key, tracks, order, at));
         }
         if response.clicked() {
             let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
@@ -1440,11 +1514,9 @@ impl App {
         if response.secondary_clicked() && !picked {
             self.select_row(key, order, row, false, false);
         }
-        response.context_menu(|ui| {
-            let some = self.selected_tracks(key, tracks, order, at);
-            self.track_menu(ui, key, &some);
-        });
-        if response.double_clicked() || started {
+        response.context_menu(|ui| self.row_menu(ui, key, tracks, order, at));
+        let entered = response.has_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        if response.double_clicked() || started || entered {
             self.play_row(key, tracks, order, row);
         }
     }
@@ -1570,7 +1642,7 @@ impl App {
             );
         }
         if self.playback.playing {
-            self.request_next_frame(ui.ctx(), FrameRate::Half);
+            self.request_next_frame(ui.ctx(), FrameRate::Quarter);
         }
     }
     fn select_row(&mut self, key: &str, order: &[usize], row: usize, ctrl: bool, shift: bool) {
@@ -1599,22 +1671,17 @@ impl App {
         }
         self.selection_anchor = at;
     }
-    /// Returns the whole selection in display order when row `at` is part of it.
-    fn selected_tracks(
-        &self,
-        key: &str,
-        tracks: &[Track],
-        order: &[usize],
-        at: usize,
-    ) -> Vec<Track> {
-        if self.selection.0 == key && self.selection.1.contains(&at) {
-            order
-                .iter()
-                .filter(|i| self.selection.1.contains(i))
-                .map(|i| tracks[*i].clone())
-                .collect()
+    /// Acts on the whole selection, in display order, when song `at` is part of it.
+    fn row_menu(&mut self, ui: &mut Ui, key: &str, tracks: &[Track], order: &[usize], at: usize) {
+        let rows = if self.selection.0 == key && self.selection.1.contains(&at) {
+            let is_selected = |i: &usize| self.selection.1.contains(i);
+            order.iter().copied().filter(is_selected).collect()
         } else {
-            vec![tracks[at].clone()]
+            vec![at]
+        };
+        let some: Vec<Track> = rows.iter().map(|i| tracks[*i].clone()).collect();
+        if self.track_menu(ui, key, &some) {
+            self.remove_rows(key, rows);
         }
     }
     fn add_to_playlist_menu(&mut self, ui: &mut Ui, uris: &[String]) {
@@ -1645,11 +1712,13 @@ impl App {
                 });
         });
     }
-    /// `key` is the songs' page, or empty.
-    pub fn track_menu(&mut self, ui: &mut Ui, key: &str, tracks: &[Track]) {
+    /// `key` is the songs' page, or empty. Returns whether to take the songs off that page.
+    pub fn track_menu(&mut self, ui: &mut Ui, key: &str, tracks: &[Track]) -> bool {
         let _menu = on_cover(false);
         ui.set_min_width(200.0);
-        let Some(track) = tracks.first() else { return };
+        let Some(track) = tracks.first() else {
+            return false;
+        };
         let uris = || tracks.iter().map(|t| t.uri.clone()).collect::<Vec<_>>();
         if tracks.len() > 1 {
             ui.label(
@@ -1687,16 +1756,15 @@ impl App {
             ui.close();
         }
         self.add_to_playlist_menu(ui, &uris());
-        if self.can_remove(key)
+        let is_removing = self.can_remove(key)
             && ui
                 .button(if key == "liked" {
                     "Remove from Liked Songs"
                 } else {
                     "Remove from this playlist"
                 })
-                .clicked()
-        {
-            self.remove_selected(key, tracks);
+                .clicked();
+        if is_removing {
             ui.close();
         }
         if tracks.len() == 1 {
@@ -1739,6 +1807,7 @@ impl App {
         if key.is_empty() {
             ui.menu_button("Sleep timer", |ui| self.sleep_menu(ui));
         }
+        is_removing
     }
 
     fn replay_page(&mut self, ui: &mut Ui, key: &str) {
@@ -1758,10 +1827,17 @@ impl App {
             fg(),
         );
         let at = SPANS.iter().position(|(_, k)| *k == key).unwrap_or(0);
-        let strip = Rect::from_min_size(
-            pos2(rect.right() - PAGE_PADDING - 285.0, rect.center().y - 21.0),
-            vec2(285.0, 38.0),
-        );
+        const STRIP: Vec2 = vec2(285.0, 38.0);
+        let strip = if rect.width() < COMFORTABLE_PAGE_WIDTH {
+            let below = allocate_space(ui, STRIP.y + 8.0);
+            Rect::from_min_size(below.min + vec2(PAGE_PADDING, 0.0), STRIP)
+        } else {
+            let corner = pos2(
+                rect.right() - PAGE_PADDING - STRIP.x,
+                rect.center().y - 21.0,
+            );
+            Rect::from_min_size(corner, STRIP)
+        };
         if let Some(i) = self.segmented_control(ui, "span", strip, &SPANS.map(|s| s.0), at) {
             // All time ranges share one step in the back history.
             self.back_stack.pop();
@@ -1878,6 +1954,7 @@ impl App {
             } else {
                 "Opens the window when your computer starts.".into()
             },
+            TOGGLE_WIDTH,
         );
         if !self.toggle(
             ui,
@@ -1929,6 +2006,7 @@ impl App {
             ui,
             "Sound quality",
             "Changing it restarts the player for a moment. Lossless needs a plan that includes it.",
+            400.0,
         );
         let at = qualities
             .iter()
@@ -1937,7 +2015,7 @@ impl App {
         if let Some(i) = self.segmented_control(
             ui,
             "quality",
-            control_rect(rect, 400.0),
+            rect,
             &["Auto", "Normal", "High", "Very high", "Lossless"],
             at,
         ) {
@@ -1947,6 +2025,7 @@ impl App {
             ui,
             "Keep playing",
             "When the music runs out, go on with similar songs.",
+            TOGGLE_WIDTH,
         );
         if self.toggle(
             ui,
@@ -1961,6 +2040,7 @@ impl App {
             ui,
             "Same loudness for every song",
             "Quiet and loud songs play at about the same level.",
+            TOGGLE_WIDTH,
         );
         if self.toggle(
             ui,
@@ -1978,6 +2058,7 @@ impl App {
             ui,
             "Visualizer",
             "Moves with the music in the big player and the mini player.",
+            CHOICE_WIDTH,
         );
         let at = Visualizer::ALL
             .iter()
@@ -1986,28 +2067,27 @@ impl App {
         if let Some(i) = self.segmented_control(
             ui,
             "visualizer",
-            control_rect(rect, 280.0),
+            rect,
             &Visualizer::ALL.map(Visualizer::name),
             at,
         ) {
             self.settings.visualizer = Visualizer::ALL[i];
         }
         if self.settings.visualizer != Visualizer::Off {
-            let rect = setting_row(ui, "Visualizer blur", "Makes it softer.");
-            self.blur_slider(ui, control_rect(rect, 280.0));
+            let rect = setting_row(ui, "Visualizer blur", "Makes it softer.", CHOICE_WIDTH);
+            self.blur_slider(ui, rect);
         }
-        let rect = setting_row(ui, "Look", "How the big player shows the cover.");
+        let rect = setting_row(
+            ui,
+            "Look",
+            "How the big player shows the cover.",
+            CHOICE_WIDTH,
+        );
         let at = Look::ALL
             .iter()
             .position(|v| *v == self.settings.look)
             .unwrap_or(0);
-        if let Some(i) = self.segmented_control(
-            ui,
-            "look",
-            control_rect(rect, 280.0),
-            &Look::ALL.map(Look::name),
-            at,
-        ) {
+        if let Some(i) = self.segmented_control(ui, "look", rect, &Look::ALL.map(Look::name), at) {
             self.settings.look = Look::ALL[i];
         }
         if self.settings.look == Look::Vinyl {
@@ -2020,6 +2100,7 @@ impl App {
             ui,
             "Lyrics timing",
             "If the words come too early on a Bluetooth speaker, move them later.",
+            132.0,
         );
         let y = rect.center().y;
         if self
@@ -2067,18 +2148,14 @@ impl App {
             ui,
             "Theme",
             "System follows your desktop. Players keep the cover's colours either way.",
+            CHOICE_WIDTH,
         );
         let at = Theme::ALL
             .iter()
             .position(|v| *v == self.settings.theme)
             .unwrap_or(0);
-        if let Some(i) = self.segmented_control(
-            ui,
-            "theme",
-            control_rect(rect, 280.0),
-            &Theme::ALL.map(Theme::name),
-            at,
-        ) {
+        if let Some(i) = self.segmented_control(ui, "theme", rect, &Theme::ALL.map(Theme::name), at)
+        {
             self.settings.theme = Theme::ALL[i];
         }
         let rect = setting_row(
@@ -2088,6 +2165,7 @@ impl App {
                 "Closing the window leaves the music on, with an icon in the {TRAY_PLACE}. \
                  {COMMAND_KEY}+Q quits."
             ),
+            TOGGLE_WIDTH,
         );
         if self.toggle(
             ui,
@@ -2099,6 +2177,14 @@ impl App {
             self.settings.tray ^= true;
         }
         self.login_setting(ui);
+        let about = "Press ? to see them from any page.";
+        let rect = setting_row(ui, "Keyboard shortcuts", about, SETTING_BUTTON_WIDTH);
+        if self
+            .pill(ui, "shortcuts", rect, None, "Show", false)
+            .clicked()
+        {
+            self.open_shortcuts(ui.ctx());
+        }
     }
     fn connection_settings(&mut self, ui: &mut Ui) {
         section_title(ui, "Connections");
@@ -2111,16 +2197,9 @@ impl App {
             Status::Restarting => "Restarting.".into(),
             Status::Failed(why) => why.clone(),
         };
-        let rect = setting_row(ui, "Spotify Soloist", &state);
+        let rect = setting_row(ui, "Spotify Soloist", &state, SETTING_BUTTON_WIDTH);
         if self
-            .pill(
-                ui,
-                "new-key",
-                control_rect(rect, 110.0),
-                None,
-                "Change key",
-                false,
-            )
+            .pill(ui, "new-key", rect, None, "Change key", false)
             .clicked()
         {
             self.setup_hidden = false;
@@ -2131,16 +2210,9 @@ impl App {
             .as_ref()
             .map(|a| a.name.clone())
             .unwrap_or_default();
-        let rect = setting_row(ui, "Spotify account", &who);
+        let rect = setting_row(ui, "Spotify account", &who, SETTING_BUTTON_WIDTH);
         if self
-            .pill(
-                ui,
-                "out",
-                control_rect(rect, 110.0),
-                None,
-                "Sign out",
-                false,
-            )
+            .pill(ui, "out", rect, None, "Sign out", false)
             .clicked()
         {
             self.settings.recent_searches.clear();
@@ -2153,8 +2225,9 @@ impl App {
             ui,
             "Record colour",
             "Black, or made from the album's cover.",
+            CHOICE_WIDTH,
         );
-        self.wax_color_choice(ui, control_rect(rect, 280.0));
+        self.wax_color_choice(ui, rect);
 
         let inner = ui.available_width() - PAGE_PADDING * 2.0 - 40.0;
         let rect = allocate_space(ui, record::swatches_height(inner) + 68.0);
@@ -2304,6 +2377,15 @@ fn nothing_here(ui: &mut Ui) {
         dim(),
     );
 }
+/// The button's text and width.
+fn save_button_look(key: &str, saved: bool) -> (&'static str, f32) {
+    match (uri_kind(key) == "artist", saved) {
+        (true, true) => ("Following", 126.0),
+        (true, false) => ("Follow", 108.0),
+        (_, true) => ("Saved", 104.0),
+        (_, false) => ("Save", 98.0),
+    }
+}
 fn page_title(ui: &mut Ui, text: &str) {
     let rect = allocate_space(ui, 56.0);
     text_line(
@@ -2329,62 +2411,47 @@ fn section_title(ui: &mut Ui, text: &str) -> Rect {
     );
     rect
 }
-/// Returns the area for the row's control.
-fn setting_row(ui: &mut Ui, name: &str, about: &str) -> Rect {
-    let rect = allocate_space(ui, 72.0);
-    let card = Rect::from_min_max(
+/// Returns the area for the row's control, which goes below the text when there is no room beside
+/// it.
+fn setting_row(ui: &mut Ui, name: &str, about: &str, control: f32) -> Rect {
+    const CONTROL_HEIGHT: f32 = 32.0;
+    let inner = ui.available_width() - PAGE_PADDING * 2.0 - 40.0;
+    let beside = inner - control - 20.0;
+    let stacked = beside < 230.0;
+    let text_width = if stacked {
+        inner
+    } else {
+        beside.min((inner * 0.44).max(300.0))
+    };
+    let galley = ui
+        .painter()
+        .layout(about.to_owned(), regular(12.0), dim(), text_width);
+    let text_height = 21.0 + galley.size().y;
+    let below = if stacked { CONTROL_HEIGHT + 12.0 } else { 0.0 };
+    let height = (text_height + below + 24.0).max(66.0);
+
+    let rect = allocate_space(ui, height + 6.0);
+    let card = Rect::from_min_size(
         rect.min + vec2(PAGE_PADDING, 0.0),
-        rect.max - vec2(PAGE_PADDING, 6.0),
+        vec2(inner + 40.0, height),
     );
     ui.painter().rect_filled(card, 16.0, row_fill());
-    let width = card.width() - 40.0;
+    let text = card.min + vec2(20.0, (height - text_height - below) / 2.0);
     text_line(
         ui,
-        pos2(
-            card.left() + 20.0,
-            card.center().y
-                - if description_rows(ui, about, width) > 1 {
-                    17.0
-                } else {
-                    9.0
-                },
-        ),
+        text + vec2(0.0, 9.0),
         Align2::LEFT_CENTER,
-        width * 0.5,
+        text_width,
         name,
         medium(13.5),
         fg(),
     );
-    let galley = ui.painter().layout(
-        about.to_owned(),
-        regular(12.0),
-        dim(),
-        (width * 0.44).max(200.0),
-    );
-    let y = if galley.rows.len() > 1 {
-        card.center().y - 6.0
+    ui.painter().galley(text + vec2(0.0, 21.0), galley, dim());
+    let size = vec2(control.min(inner), CONTROL_HEIGHT);
+    if stacked {
+        Rect::from_min_size(text + vec2(0.0, text_height + 12.0), size)
     } else {
-        card.center().y + 3.0
-    };
-    ui.painter()
-        .galley(pos2(card.left() + 20.0, y), galley, dim());
-    card.shrink2(vec2(20.0, 0.0))
-}
-fn description_rows(ui: &Ui, about: &str, width: f32) -> usize {
-    ui.painter()
-        .layout(
-            about.to_owned(),
-            regular(12.0),
-            dim(),
-            (width * 0.44).max(200.0),
-        )
-        .rows
-        .len()
-}
-fn control_rect(r: Rect, width: f32) -> Rect {
-    let width = width.min(r.width() * 0.54);
-    Rect::from_center_size(
-        pos2(r.right() - width / 2.0, r.center().y),
-        vec2(width, 32.0),
-    )
+        let right = pos2(card.right() - 20.0, card.center().y);
+        Align2::RIGHT_CENTER.anchor_size(right, size)
+    }
 }

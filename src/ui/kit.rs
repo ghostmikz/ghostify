@@ -147,6 +147,7 @@ impl App {
             .paint(ui.painter(), icon, center, radius * 1.05, fg());
         response
     }
+    /// A round one only has room for the icon.
     pub fn pill(
         &mut self,
         ui: &mut Ui,
@@ -175,6 +176,13 @@ impl App {
             (mix_colors(overlay(0.08), overlay(0.17), hover), fg())
         };
         ui.painter().rect_filled(rect, rect.height() / 2.0, fill);
+        if let Some(icon) = icon
+            && rect.width() <= rect.height()
+        {
+            self.icons
+                .paint(ui.painter(), icon, rect.center(), 16.0, ink);
+            return response.on_hover_text(text);
+        }
         let galley = ui
             .painter()
             .layout_no_wrap(text.to_owned(), semibold(14.5), ink);
@@ -209,6 +217,7 @@ impl App {
         ui.painter()
             .rect_filled(rect, rect.height() / 2.0, card_fill());
         let width = rect.width() / names.len() as f32;
+        let font = medium(if width < 70.0 { 11.0 } else { 13.0 });
         let slot = |i: f32| {
             Rect::from_min_size(rect.min + vec2(i * width, 0.0), vec2(width, rect.height()))
                 .shrink(3.0)
@@ -235,7 +244,7 @@ impl App {
                 Align2::CENTER_CENTER,
                 width - 8.0,
                 name,
-                medium(13.0),
+                font.clone(),
                 color,
             );
             if response.clicked() && i != picked {

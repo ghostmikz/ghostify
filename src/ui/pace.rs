@@ -3,13 +3,24 @@ use super::*;
 use eframe::egui_glow;
 use std::sync::mpsc;
 
-/// Redraw rate while music plays. The small visualizer runs at half rate to save battery.
+/// Redraw rate while music plays. Small things run at a lower rate to save battery.
 #[derive(Clone, Copy)]
 pub enum FrameRate {
     Full,
     Half,
+    /// For what moves less than a pixel between two frames even so.
+    Quarter,
+}
+impl FrameRate {
+    /// The rate for big things. In the strip, everything is small.
+    pub fn of_window(ctx: &egui::Context) -> Self {
+        let is_strip = ctx.viewport_id() == mini_viewport_id()
+            && MiniShape::for_size(ctx.content_rect().size()) == MiniShape::Strip;
+        if is_strip { Self::Half } else { Self::Full }
+    }
 }
 const HALF_RATE: Duration = Duration::from_millis(33);
+const QUARTER_RATE: Duration = Duration::from_millis(66);
 /// The big window wakes the mini player after a slide. This is for when it is hidden before that.
 const LONGEST_REST: Duration = Duration::from_millis(500);
 
@@ -69,12 +80,16 @@ impl App {
             return ctx.request_repaint_after(LONGEST_REST);
         }
         if platform::DRAWING_HOLDS_UP_DRAGGING {
-            let interval = self.beat_length(ctx);
+            let mut interval = self.beat_length(ctx);
+            if let FrameRate::Quarter = rate {
+                interval = interval.max(QUARTER_RATE);
+            }
             return self.pacer.request_frame(ctx, interval);
         }
         match rate {
             FrameRate::Full => ctx.request_repaint(),
             FrameRate::Half => ctx.request_repaint_after(HALF_RATE),
+            FrameRate::Quarter => ctx.request_repaint_after(QUARTER_RATE),
         }
     }
     /// A window hidden halfway draws no more frames, so an old one doesn't count.

@@ -29,11 +29,14 @@ struct PlayerLayout {
     beside: f32,
     /// The width of the cover's side when the lyrics are open.
     column: f32,
+    column_left: f32,
+    centered: f32,
     space: f32,
 }
 impl PlayerLayout {
-    /// `split` goes from 0 to 1 as the lyrics open.
-    fn new(view: Rect, look: Look, split: f32) -> Self {
+    /// `split` goes from 0 to 1 as the controls move below the cover, and `centered` as that column
+    /// moves to the middle.
+    fn new(view: Rect, look: Look, split: f32, centered: f32) -> Self {
         let body = Rect::from_min_max(
             view.min + vec2(64.0, TOP_BAR_HEIGHT + 16.0),
             view.max - vec2(64.0, 64.0),
@@ -61,12 +64,13 @@ impl PlayerLayout {
         );
         const UNDER: f32 = 196.0;
         let column = (body.width() * 0.36).clamp(240.0, 450.0);
+        let column_left = body.left() + (body.width() - column) / 2.0 * centered;
         let slim = (column / (1.0 + arm * 2.0))
             .min(body.height() - UNDER)
             .max(110.0);
         let paired = Rect::from_min_size(
             pos2(
-                body.left() + (column - slim) / 2.0,
+                column_left + (column - slim) / 2.0,
                 body.center().y - (slim + UNDER) / 2.0,
             ),
             Vec2::splat(slim),
@@ -81,6 +85,8 @@ impl PlayerLayout {
             gap,
             beside,
             column,
+            column_left,
+            centered,
             space,
         }
     }
@@ -447,7 +453,9 @@ impl App {
             self.player_open = true;
             self.request_lyrics();
         }
-        cover.context_menu(|ui| self.track_menu(ui, "", std::slice::from_ref(track)));
+        cover.context_menu(|ui| {
+            self.track_menu(ui, "", std::slice::from_ref(track));
+        });
     }
     fn bar_status(&self, ui: &Ui, bar: Rect, end: f32) {
         let text = match &self.status {
@@ -752,10 +760,16 @@ impl App {
         let come = arrival(t);
         let opacity = come * ui.opacity();
         let slide = vec2(0.0, (1.0 - come) * 46.0);
-        let words = self.side_panel == Side::Lyrics;
+        let words = self.is_showing_lyrics();
         let split = ui.ctx().animate_bool_with_time_and_easing(
             Id::unique("split"),
-            words,
+            words || !self.lyrics_fit,
+            0.36,
+            ease_in_out,
+        );
+        let centered = ui.ctx().animate_bool_with_time_and_easing(
+            Id::unique("centered"),
+            !self.lyrics_fit,
             0.36,
             ease_in_out,
         );
@@ -776,7 +790,7 @@ impl App {
             });
             return;
         };
-        let layout = PlayerLayout::new(view, look, split);
+        let layout = PlayerLayout::new(view, look, split, centered);
         ui.scope(|ui| {
             ui.set_opacity(opacity);
             if look == Look::Poster {
@@ -786,7 +800,7 @@ impl App {
                     &track,
                     egui::lerp(0.56..=0.46, split),
                     round as u8,
-                    !words,
+                    !words && self.lyrics_fit,
                 );
             }
             if self.settings.visualizer != Visualizer::Off {
@@ -918,12 +932,16 @@ impl App {
             ui.scope(|ui| {
                 ui.set_opacity(show);
                 let panel = Rect::from_min_size(
-                    pos2(layout.body.left(), layout.paired.bottom() + 22.0),
+                    pos2(layout.column_left, layout.paired.bottom() + 22.0),
                     vec2(layout.column, 174.0),
                 )
                 .translate(slide);
                 self.controls(ui, "npw", panel, track, false);
             });
+            let show = show * (1.0 - layout.centered);
+            if show <= 0.0 {
+                return;
+            }
             let side = Rect::from_min_max(
                 pos2(
                     layout.body.left() + layout.column + layout.space,
@@ -1052,7 +1070,7 @@ impl App {
             "np-lyrics",
             Icon::Lyrics,
             pos2(x, y),
-            self.side_panel == Side::Lyrics,
+            self.is_showing_lyrics(),
             &format!("Lyrics ({COMMAND_KEY}+L)"),
             Self::toggle_lyrics,
         );
@@ -1669,7 +1687,9 @@ impl App {
             left.remove(i);
             self.send(Ask::SetQueue(left));
         }
-        response.context_menu(|ui| self.track_menu(ui, "", std::slice::from_ref(track)));
+        response.context_menu(|ui| {
+            self.track_menu(ui, "", std::slice::from_ref(track));
+        });
         held && response.drag_stopped()
     }
     fn upcoming_songs(&mut self, ui: &mut Ui, x: f32) {
@@ -1710,7 +1730,9 @@ impl App {
             if response.hovered() {
                 ui.painter().rect_filled(rect, 11.0, overlay(0.05));
             }
-            response.context_menu(|ui| self.track_menu(ui, "", std::slice::from_ref(track)));
+            response.context_menu(|ui| {
+                self.track_menu(ui, "", std::slice::from_ref(track));
+            });
         }
     }
     fn queue_row(&mut self, ui: &mut Ui, rect: Rect, track: &Track, over: bool) {

@@ -41,6 +41,8 @@ pub const MINI_PLAYER_FADES: bool = true;
 pub const WINDOW_RESIZES_ITSELF: bool = true;
 /// The key held for shortcuts.
 pub const COMMAND_KEY: &str = "Cmd";
+pub const ALT_KEY: &str = "Option";
+pub const DELETE_KEY: &str = "Fn+Delete";
 /// Whether a window has to be made before there can be a tray icon. The window library insists on
 /// starting the app itself.
 pub const TRAY_NEEDS_A_WINDOW_FIRST: bool = true;

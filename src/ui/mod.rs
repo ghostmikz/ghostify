@@ -6,6 +6,7 @@ mod pages;
 mod player;
 mod record;
 mod setup;
+mod shortcuts;
 mod soft;
 pub mod theme;
 mod wax;
@@ -39,6 +40,12 @@ use std::{
 use theme::*;
 
 const SIDEBAR_WIDTH: f32 = 236.0;
+/// The sidebar with only its icons and covers.
+const SLIM_SIDEBAR_WIDTH: f32 = 72.0;
+/// The sidebar turns slim when a page would get less than this.
+const COMFORTABLE_PAGE_WIDTH: f32 = 560.0;
+/// The lyrics need this much, so they make way for the queue in a smaller window.
+const LYRICS_MIN_WIDTH: f32 = 640.0;
 const TOP_BAR_HEIGHT: f32 = 52.0;
 const PLAYER_BAR_HEIGHT: f32 = 96.0;
 /// The space between a new mini player and the side of the big window.
@@ -87,6 +94,7 @@ enum Dialog {
     New(Vec<String>),
     Rename(Card),
     Drop(Card),
+    Shortcuts,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Sort {
@@ -176,6 +184,8 @@ pub struct App {
 
     player_open: bool,
     side_panel: Side,
+    /// Whether the window is wide enough for the lyrics, beside the queue if that is open.
+    lyrics_fit: bool,
     queue_open: bool,
     /// Page key and selected rows.
     selection: (String, BTreeSet<usize>),
@@ -185,7 +195,8 @@ pub struct App {
     /// The last sorted or filtered list. Cleared whenever a page's songs change.
     row_order: Option<RowOrder>,
     /// Songs removed from the page currently being drawn.
-    removed_tracks: Option<(String, Vec<String>)>,
+    /// The page, and which of its songs to take off it.
+    removed_rows: Option<(String, Vec<usize>)>,
     /// Search pages that are waiting for more results.
     more_results: HashMap<String, MoreResults>,
     autostart: Autostart,
@@ -322,12 +333,13 @@ impl App {
             filter: String::new(),
             player_open: false,
             side_panel: Side::Lyrics,
+            lyrics_fit: true,
             queue_open: false,
             selection: Default::default(),
             selection_anchor: 0,
             sort: None,
             row_order: None,
-            removed_tracks: None,
+            removed_rows: None,
             hand_queued: vec![],
             dragged_queue_row: None,
             #[cfg(test)]
@@ -1191,7 +1203,6 @@ impl App {
         if ctx.input(|i| i.pointer.button_clicked(egui::PointerButton::Extra2)) {
             self.go_forward();
         }
-        let typing = ctx.egui_wants_keyboard_input();
         // Volume may repeat while its key is held; everything else fires once per press.
         let pressed_once = |wanted: Key| {
             ctx.input(|i| {
@@ -1228,11 +1239,14 @@ impl App {
         if ctrl && pressed_once(Key::Q) {
             self.quit(ctx);
         }
-        if self.dialog.is_some() {
+        if ctrl && pressed_once(Key::Slash) {
+            self.open_shortcuts(ctx);
+        }
+        if self.dialog.is_some() || ctx.text_edit_focused() {
             return;
         }
-        if typing {
-            return;
+        if pressed_once(Key::Questionmark) {
+            self.open_shortcuts(ctx);
         }
         if ctrl
             && pressed_once(Key::Z)
@@ -1243,6 +1257,8 @@ impl App {
         if pressed_once(Key::Space) {
             self.play_pause();
         }
+        // It would also press the button that has the focus. Enter does that.
+        ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Space));
         if ctrl && pressed_once(Key::ArrowRight) {
             self.send_command(Cmd::Next);
         }
@@ -1272,13 +1288,17 @@ impl App {
         }
     }
     fn toggle_lyrics(&mut self) {
-        self.side_panel = if self.player_open && self.side_panel == Side::Lyrics {
-            Side::None
+        if self.player_open && self.is_showing_lyrics() {
+            self.side_panel = Side::None;
         } else {
-            Side::Lyrics
-        };
+            self.side_panel = Side::Lyrics;
+            self.queue_open &= self.lyrics_fit;
+        }
         self.player_open = true;
         self.request_lyrics();
+    }
+    fn is_showing_lyrics(&self) -> bool {
+        self.side_panel == Side::Lyrics && self.lyrics_fit
     }
     fn set_fullscreen(&mut self, ctx: &egui::Context, on: bool) {
         self.fullscreen = on;
@@ -1432,7 +1452,9 @@ impl App {
     /// Drag to move, double-click to maximize.
     fn title_bar(&mut self, ui: &mut Ui, window: Rect, grows: bool, high: f32) {
         let bar = Rect::from_min_size(window.min, vec2(window.width(), high));
-        let response = ui.interact(bar, ui.scope_id().with("title"), Sense::click_and_drag());
+        // Tab skips it, because the keyboard can't do anything with it.
+        let sense = Sense::CLICK | Sense::DRAG;
+        let response = ui.interact(bar, ui.scope_id().with("title"), sense);
         if response.drag_started_by(egui::PointerButton::Primary) {
             self.dragged_window = Some(ui.ctx().viewport_id());
             ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
@@ -1522,35 +1544,43 @@ impl App {
 
     fn sidebar(&mut self, ui: &mut Ui, area: Rect) {
         let x = area.left();
-        self.logo(ui, pos2(x + 30.0, area.top() + 28.0), 29.0);
-        text_line(
-            ui,
-            pos2(x + 52.0, area.top() + 28.0),
-            Align2::LEFT_CENTER,
-            150.0,
-            "Ghostify",
-            heavy(19.0),
-            fg(),
-        );
+        let names = has_room_for_names(area.width());
+        let middle = x + SLIM_SIDEBAR_WIDTH / 2.0;
+        let logo_x = if names { x + 30.0 } else { middle };
+        self.logo(ui, pos2(logo_x, area.top() + 28.0), 29.0);
+        if names {
+            text_line(
+                ui,
+                pos2(x + 52.0, area.top() + 28.0),
+                Align2::LEFT_CENTER,
+                150.0,
+                "Ghostify",
+                heavy(19.0),
+                fg(),
+            );
+        }
         let mut y = area.top() + TOP_BAR_HEIGHT + 8.0;
         let page = self.page().to_owned();
         y = self.sidebar_links(ui, area, y, &page);
         y += 14.0;
-        text_line(
-            ui,
-            pos2(x + 22.0, y + 9.0),
-            Align2::LEFT_CENTER,
-            160.0,
-            "Playlists",
-            bold(15.0),
-            fg(),
-        );
+        if names {
+            text_line(
+                ui,
+                pos2(x + 22.0, y + 9.0),
+                Align2::LEFT_CENTER,
+                160.0,
+                "Playlists",
+                bold(15.0),
+                fg(),
+            );
+        }
+        let plus_x = if names { area.right() - 26.0 } else { middle };
         if self
             .icon_button(
                 ui,
                 "new-playlist",
                 Icon::Plus,
-                pos2(area.right() - 26.0, y + 9.0),
+                pos2(plus_x, y + 9.0),
                 15.0,
                 dim(),
                 "New playlist",
@@ -1575,6 +1605,7 @@ impl App {
     fn sidebar_links(&mut self, ui: &mut Ui, area: Rect, top: f32, page: &str) -> f32 {
         let x = area.left();
         let mut y = top;
+        let names = has_room_for_names(area.width());
         for (icon, name, key) in [
             (Icon::Home, "Home", "home"),
             (Icon::Library, "Library", "library"),
@@ -1583,9 +1614,12 @@ impl App {
         ] {
             let here = page == key || name == "Replay" && page.starts_with("replay:");
             let rect = Rect::from_min_size(pos2(x + 10.0, y), vec2(area.width() - 18.0, 38.0));
-            let response = ui
+            let mut response = ui
                 .interact(rect, Id::unique(("nav", key)), Sense::click())
                 .on_hover_cursor(CursorIcon::PointingHand);
+            if !names {
+                response = response.on_hover_text(name);
+            }
             response
                 .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, here, name));
             let t = ui.ctx().animate_bool_with_time(response.id, here, 0.15);
@@ -1597,19 +1631,24 @@ impl App {
             self.icons.paint(
                 ui.painter(),
                 icon,
-                pos2(x + 31.0, rect.center().y),
+                pos2(
+                    if names { x + 31.0 } else { rect.center().x },
+                    rect.center().y,
+                ),
                 18.0,
                 color,
             );
-            text_line(
-                ui,
-                pos2(x + 53.0, rect.center().y),
-                Align2::LEFT_CENTER,
-                140.0,
-                name,
-                semibold(14.5),
-                color,
-            );
+            if names {
+                text_line(
+                    ui,
+                    pos2(x + 53.0, rect.center().y),
+                    Align2::LEFT_CENTER,
+                    140.0,
+                    name,
+                    semibold(14.5),
+                    color,
+                );
+            }
             if response.clicked() {
                 self.open_page(key);
             }
@@ -1656,9 +1695,13 @@ impl App {
     /// Row 0 is Liked Songs.
     fn sidebar_playlist(&mut self, ui: &mut Ui, rect: Rect, i: usize, card: &Card, page: &str) {
         let clip = ui.clip_rect();
-        let response = ui
+        let names = has_room_for_names(rect.width());
+        let mut response = ui
             .interact(rect, Id::unique(("list", i)), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
+        if !names {
+            response = response.on_hover_text(&card.name);
+        }
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &card.name));
         let here = page == card.uri;
         let taker = if i == 0 {
@@ -1697,30 +1740,12 @@ impl App {
         }
         let playing = self.playback.context == card.uri
             || i == 0 && self.playback.context.ends_with(":collection");
-        let width = rect.right() - art.right() - 20.0;
-        let two = !card.subtitle.is_empty();
-        text_line(
-            ui,
-            pos2(
-                art.right() + 11.0,
-                rect.center().y - if two { 8.0 } else { 0.0 },
-            ),
-            Align2::LEFT_CENTER,
-            width,
-            &card.name,
-            medium(14.0),
-            if playing { ACCENT } else { fg() },
-        );
-        if two {
-            text_line(
-                ui,
-                pos2(art.right() + 11.0, rect.center().y + 9.5),
-                Align2::LEFT_CENTER,
-                width,
-                &card.subtitle,
-                regular(12.0),
-                dim(),
-            );
+        if names {
+            let at = pos2(art.right() + 11.0, rect.center().y);
+            paint_playlist_names(ui, card, at, rect.right() - 9.0, playing);
+        } else if playing {
+            ui.painter()
+                .rect_stroke(art, 9.0, Stroke::new(2.0, ACCENT), StrokeKind::Outside);
         }
         if response.clicked() {
             self.open_page(&card.uri);
@@ -1776,16 +1801,19 @@ impl App {
                     (format!("Remove {}?", card.name), "Remove")
                 }
             }
+            Dialog::Shortcuts => (String::new(), ""),
         };
         let frame = egui::Frame::new()
             .fill(card_fill())
             .corner_radius(20)
             .stroke(Stroke::new(1.0, border()));
-        let modal = egui::Modal::new(Id::unique("dialog"))
-            .frame(frame)
-            .show(ctx, |ui| {
-                self.dialog_body(ui, &dialog, &title, button, &mut text)
-            });
+        let modal =
+            egui::Modal::new(Id::unique("dialog"))
+                .frame(frame)
+                .show(ctx, |ui| match dialog {
+                    Dialog::Shortcuts => self.shortcuts_body(ui),
+                    _ => self.dialog_body(ui, &dialog, &title, button, &mut text),
+                });
         let open = modal.inner;
         if open && !modal.should_close() {
             self.dialog = Some((dialog, text));
@@ -1864,6 +1892,7 @@ impl App {
                 }
                 self.send(Ask::UnfollowPlaylist(card.uri.clone()));
             }
+            Dialog::Shortcuts => {}
         }
         false
     }
@@ -2041,6 +2070,7 @@ impl App {
                 StrokeKind::Inside,
             );
         }
+        outline_focused(&ctx);
         self.toasts(ui, window);
         self.handle_resize_edges(ui, window);
     }
@@ -2081,6 +2111,20 @@ impl App {
             ease_out,
         ) * QUEUE_PANEL_WIDTH;
         let view = Rect::from_min_max(above.min, above.max - vec2(panel, 0.0));
+        let beside_queue = window.width()
+            - if self.queue_open {
+                QUEUE_PANEL_WIDTH
+            } else {
+                0.0
+            };
+        self.lyrics_fit = beside_queue >= LYRICS_MIN_WIDTH;
+        let slim = ctx.animate_bool_with_time_and_easing(
+            Id::unique("slim-sidebar"),
+            beside_queue - SIDEBAR_WIDTH < COMFORTABLE_PAGE_WIDTH,
+            0.18,
+            ease_out,
+        );
+        let sidebar = egui::lerp(SIDEBAR_WIDTH..=SLIM_SIDEBAR_WIDTH, slim);
         let t = motion::animate_opening(&ctx, self.player_open);
         let t = self.demo_morph.unwrap_or(t);
         let was_sliding = self.is_player_sliding();
@@ -2092,10 +2136,9 @@ impl App {
             self.title_bar(ui, window, true, TOP_BAR_HEIGHT);
             self.sidebar(
                 ui,
-                Rect::from_min_size(window.min, vec2(SIDEBAR_WIDTH, above.height())),
+                Rect::from_min_size(window.min, vec2(sidebar, above.height())),
             );
-            let content =
-                Rect::from_min_max(pos2(window.left() + SIDEBAR_WIDTH, window.top()), view.max);
+            let content = Rect::from_min_max(pos2(window.left() + sidebar, window.top()), view.max);
             self.show_page(ui, content);
             self.player_setup(ui, content);
         }
@@ -2144,7 +2187,7 @@ impl App {
                 ui.allocate_rect(
                     view,
                     if self.player_open {
-                        Sense::click_and_drag()
+                        Sense::CLICK | Sense::DRAG
                     } else {
                         Sense::hover()
                     },
@@ -2196,7 +2239,7 @@ impl App {
         self.covers.update(&ctx);
         self.handle_keys(&ctx);
         self.apply_theme(&ctx);
-        self.schedule_repaint(&ctx, Some(FrameRate::Full));
+        self.schedule_repaint(&ctx, Some(FrameRate::of_window(&ctx)));
         if !self.mini {
             if !self.mini_lingers || self.is_big_window_unseen() {
                 return self.hide_closed_mini(&ctx);
@@ -2248,6 +2291,7 @@ impl App {
             Rect::from_center_size(window.center(), window.size() * egui::lerp(0.88..=1.0, t)),
             shape,
         );
+        outline_focused(&ctx);
         self.handle_resize_edges(ui, window);
         self.reveal_mini(ui);
     }
@@ -2265,6 +2309,54 @@ impl Windows {
     pub fn app(&self) -> std::sync::MutexGuard<'_, App> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
+}
+/// Whether a sidebar of this width has room for more than its icons.
+fn has_room_for_names(sidebar_width: f32) -> bool {
+    sidebar_width > 150.0
+}
+fn paint_playlist_names(ui: &Ui, card: &Card, at: Pos2, end: f32, playing: bool) {
+    let two = !card.subtitle.is_empty();
+    text_line(
+        ui,
+        at - vec2(0.0, if two { 8.0 } else { 0.0 }),
+        Align2::LEFT_CENTER,
+        end - at.x,
+        &card.name,
+        medium(14.0),
+        if playing { ACCENT } else { fg() },
+    );
+    if two {
+        text_line(
+            ui,
+            at + vec2(0.0, 9.5),
+            Align2::LEFT_CENTER,
+            end - at.x,
+            &card.subtitle,
+            regular(12.0),
+            dim(),
+        );
+    }
+}
+/// Shows which button Enter would press.
+fn outline_focused(ctx: &egui::Context) {
+    if ctx.text_edit_focused() {
+        return;
+    }
+    let focused = ctx.memory(|m| m.focused());
+    let Some(rect) = focused
+        .and_then(|id| ctx.read_response(id))
+        .map(|r| r.interact_rect)
+    else {
+        return;
+    };
+    let layer = egui::LayerId::new(egui::Order::Tooltip, Id::unique("focus"));
+    let radius = (rect.height() / 2.0).min(12.0);
+    ctx.layer_painter(layer).rect_stroke(
+        rect,
+        radius,
+        Stroke::new(2.0, ACCENT),
+        StrokeKind::Outside,
+    );
 }
 /// Windows shrinks a minimized window to a stub 27 points high, where nothing fits.
 fn has_room(window: Rect) -> bool {
@@ -2521,6 +2613,10 @@ impl App {
                 self.selection = ("search:rain".into(), [3].into());
             }
             "settings" => self.open_page("settings"),
+            "shortcuts" => {
+                self.open_page("home");
+                self.open_shortcuts(ctx);
+            }
             "queue" => {
                 self.open_page("spotify:playlist:0");
                 self.queue_open = true;
@@ -2734,6 +2830,9 @@ mod tests {
         root: std::path::PathBuf,
         /// Where the window is on the screen.
         window: Option<Rect>,
+        size: Vec2,
+        focused: bool,
+        next_frame_in: Duration,
     }
     impl Bench {
         fn new() -> Self {
@@ -2780,6 +2879,9 @@ mod tests {
                 time: 0.0,
                 root,
                 window: None,
+                size: vec2(1200.0, 770.0),
+                focused: true,
+                next_frame_in: Duration::MAX,
             };
             bench.settle();
             bench
@@ -2792,13 +2894,22 @@ mod tests {
                 |drawn| matches!(&drawn.shape, egui::Shape::Text(t) if t.galley.text() == text),
             )
         }
+        /// The texts that end in dots because they don't fit.
+        fn cut_off(&mut self) -> Vec<String> {
+            let drawn = self.draw(vec![]);
+            let texts = drawn.iter().filter_map(|drawn| match &drawn.shape {
+                egui::Shape::Text(t) if t.galley.elided => Some(t.galley.text().to_owned()),
+                _ => None,
+            });
+            texts.collect()
+        }
         fn draw(&mut self, events: Vec<egui::Event>) -> Vec<egui::epaint::ClippedShape> {
             self.time += 0.05;
             let mut input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 770.0))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
                 time: Some(self.time),
                 events,
-                focused: true,
+                focused: self.focused,
                 ..Default::default()
             };
             let root = input.viewports.entry(ViewportId::ROOT).or_default();
@@ -2809,6 +2920,7 @@ mod tests {
                 .clone()
                 .run_ui(input, |ui| app.draw_main_window(ui));
             output.textures_delta.clear();
+            self.next_frame_in = output.viewport_output[&ViewportId::ROOT].repaint_delay;
             output.shapes
         }
         /// Waits for the page transition, which uses real time.
@@ -2879,6 +2991,154 @@ mod tests {
         pos2(120.0, 278.0 + 50.0 * n as f32)
     }
 
+    fn play_a_song(bench: &mut Bench) {
+        bench.app.playback.playing = true;
+        bench.app.playback.track = Some(Track {
+            uri: "spotify:track:1".into(),
+            duration_ms: 200_000,
+            ..Default::default()
+        });
+    }
+    #[test]
+    fn the_playing_bars_keep_moving_without_redrawing_the_window_too_often() {
+        let mut bench = Bench::new();
+        play_a_song(&mut bench);
+        for focused in [true, false] {
+            bench.focused = focused;
+            for _ in 0..20 {
+                bench.step(vec![]);
+            }
+            let pause = bench.next_frame_in.as_millis();
+            assert!((40..70).contains(&pause), "{pause} ms, focused: {focused}");
+        }
+    }
+    #[test]
+    fn only_the_strip_draws_at_half_rate() {
+        let mut bench = Bench::new();
+        play_a_song(&mut bench);
+        bench.app.settings.look = Look::Vinyl;
+        bench.app.mini = true;
+        let mut pause_at = |size: Vec2| {
+            let mut pause = Duration::ZERO;
+            for _ in 0..20 {
+                bench.time += 0.05;
+                bench.app.mini_visibility = 1.0;
+                let mut input = egui::RawInput {
+                    viewport_id: mini_viewport_id(),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                    time: Some(bench.time),
+                    ..Default::default()
+                };
+                input.viewports.entry(mini_viewport_id()).or_default();
+                let app = &mut bench.app;
+                let mut output = bench.ctx.run_ui(input, |ui| app.draw_mini_window(ui));
+                output.textures_delta.clear();
+                pause = output.viewport_output[&mini_viewport_id()].repaint_delay;
+            }
+            pause.as_millis()
+        };
+        let strip = pause_at(vec2(340.0, 80.0));
+        assert!((10..35).contains(&strip), "{strip} ms");
+        assert_eq!(pause_at(vec2(360.0, 520.0)), 0);
+    }
+    #[test]
+    fn nothing_is_cut_off_in_a_small_window() {
+        let mut bench = Bench::new();
+        let page = bench.app.pages.get_mut("spotify:playlist:0").unwrap();
+        page.card.name = "Late Night Drive".into();
+        bench.app.playback.track = Some(Track {
+            uri: "spotify:track:9".into(),
+            name: "Balancing Act".into(),
+            duration_ms: 200_000,
+            ..Default::default()
+        });
+        let mut problems = vec![];
+        for size in [vec2(780.0, 560.0), vec2(960.0, 600.0), vec2(1200.0, 770.0)] {
+            for queue_open in [false, true] {
+                bench.size = size;
+                bench.app.queue_open = queue_open;
+                for page in ["spotify:playlist:0", "settings", "replay:short_term"] {
+                    bench.app.open_page(page);
+                    bench.settle();
+                    for text in bench.cut_off() {
+                        problems.push(format!("{text}, {page}, {size}, queue {queue_open}"));
+                    }
+                }
+                bench.app.player_open = true;
+                bench.settle();
+                for text in bench.cut_off() {
+                    problems.push(format!("{text}, big player, {size}, queue {queue_open}"));
+                }
+                bench.app.player_open = false;
+            }
+        }
+        assert!(problems.is_empty(), "{problems:#?}");
+    }
+    #[test]
+    fn the_queue_and_the_lyrics_take_turns_in_a_small_window() {
+        let mut bench = Bench::new();
+        bench.size = vec2(780.0, 560.0);
+        bench.settle();
+        bench.press(Key::L, egui::Modifiers::COMMAND);
+        assert!(bench.app.player_open && bench.app.is_showing_lyrics());
+        bench.press(Key::U, egui::Modifiers::COMMAND);
+        bench.step(vec![]);
+        assert!(bench.app.queue_open && !bench.app.is_showing_lyrics());
+        bench.app.toggle_lyrics();
+        bench.step(vec![]);
+        assert!(!bench.app.queue_open && bench.app.is_showing_lyrics());
+    }
+    #[test]
+    fn shortcuts_work_while_a_button_has_the_focus() {
+        let mut bench = Bench::new();
+        bench.app.playback.playing = true;
+        bench.app.playback.track = Some(Track {
+            uri: "spotify:track:9".into(),
+            duration_ms: 200_000,
+            ..Default::default()
+        });
+        for _ in 0..4 {
+            bench.press(Key::Tab, egui::Modifiers::NONE);
+        }
+        bench.step(vec![]);
+        let focused = bench.ctx.memory(|m| m.focused());
+        assert!(focused.is_some() && !bench.ctx.text_edit_focused());
+        bench.asked();
+        let page = bench.app.page().to_owned();
+        bench.press(Key::Space, egui::Modifiers::NONE);
+        bench.step(vec![]);
+        let asked = bench.asked();
+        assert!(matches!(asked[..], [Ask::Player(Cmd::Pause)]), "{asked:?}");
+        assert_eq!(bench.app.page(), page, "Space pressed the button too");
+        bench.press(Key::U, egui::Modifiers::COMMAND);
+        assert!(bench.app.queue_open);
+    }
+    #[test]
+    fn tab_never_stops_at_the_empty_title_bar() {
+        let mut bench = Bench::new();
+        for _ in 0..30 {
+            bench.press(Key::Tab, egui::Modifiers::NONE);
+            bench.step(vec![]);
+            let focused = bench.ctx.memory(|m| m.focused());
+            let area = focused.and_then(|id| bench.ctx.read_response(id)).unwrap();
+            assert!(area.rect.width() < 1000.0, "{:?}", area.rect);
+        }
+    }
+    #[test]
+    fn a_question_mark_shows_the_shortcuts_unless_it_is_typed() {
+        let mut bench = Bench::new();
+        bench.press(Key::Questionmark, egui::Modifiers::SHIFT);
+        assert!(bench.shows("Keyboard shortcuts"));
+        bench.press(Key::Escape, egui::Modifiers::NONE);
+        assert!(!bench.shows("Keyboard shortcuts"));
+
+        bench.press(Key::F, egui::Modifiers::COMMAND);
+        bench.step(vec![]);
+        bench.press(Key::Questionmark, egui::Modifiers::SHIFT);
+        assert!(!bench.shows("Keyboard shortcuts"));
+        bench.press(Key::Slash, egui::Modifiers::COMMAND);
+        assert!(bench.shows("Keyboard shortcuts"));
+    }
     #[test]
     fn holding_the_button_after_a_drag_is_not_another_drag() {
         let mut bench = Bench::new();
@@ -3048,7 +3308,7 @@ mod tests {
             .app
             .handle_news(&ctx, News::MoreTracks(key.into(), vec![extra], true));
         assert_eq!(shown(&mut bench)[0], "Song 99");
-        bench.app.removed_tracks = Some((key.into(), vec!["spotify:track:99".into()]));
+        bench.app.removed_rows = Some((key.into(), vec![40]));
         bench.step(vec![]);
         assert_eq!(shown(&mut bench)[0], "Song 9");
         let mut page = bench.app.pages[key].clone();
@@ -3070,10 +3330,7 @@ mod tests {
             let ctx = bench.ctx.clone();
             let playlist = "spotify:playlist:0";
             bench.asked();
-            bench.app.removed_tracks = Some((
-                playlist.into(),
-                vec!["spotify:track:3".into(), "spotify:track:7".into()],
-            ));
+            bench.app.removed_rows = Some((playlist.into(), vec![3, 7]));
             bench.step(vec![]);
             assert_eq!(bench.songs(), ["0", "1", "2", "4", "5", "6"]);
             let asked = bench.asked();
@@ -3115,7 +3372,7 @@ mod tests {
         let page = bench.app.pages["spotify:playlist:0"].clone();
         bench.app.open_page("liked");
         bench.app.pages.insert("liked".into(), page);
-        bench.app.removed_tracks = Some(("liked".into(), vec!["spotify:track:3".into()]));
+        bench.app.removed_rows = Some(("liked".into(), vec![3]));
         bench.step(vec![]);
         assert_eq!(bench.app.liked.get("spotify:track:3"), Some(&false));
         assert_eq!(bench.app.toasts.len(), 1);
@@ -3854,6 +4111,37 @@ mod tests {
                 .any(|a| matches!(a, Ask::RemoveFromPlaylist { songs, .. }
                 if songs.len() != 1 || songs[0].1.uri != "spotify:track:2"))
         );
+    }
+    #[test]
+    fn removing_one_copy_of_a_song_leaves_the_others() {
+        let mut bench = Bench::new();
+        let key = "spotify:playlist:0";
+        let page = bench.app.pages.get_mut(key).unwrap();
+        page.tracks[5] = page.tracks[3].clone();
+        bench.asked();
+        bench.app.selection = (key.into(), [5].into());
+        bench.press(Key::Delete, Default::default());
+        assert_eq!(bench.songs(), ["0", "1", "2", "3", "4", "6"]);
+        assert_eq!(bench.app.pages[key].card.count, 39);
+        let asked = bench.asked();
+        assert!(
+            matches!(&asked[..], [Ask::RemoveFromPlaylist { songs, copies_left, .. }]
+                if songs.len() == 1 && songs[0].0 == 5
+                    && copies_left.len() == 1 && copies_left[0].0 == 3),
+            "{asked:?}"
+        );
+    }
+    #[test]
+    fn songs_stay_on_a_playlist_that_is_still_loading() {
+        let mut bench = Bench::new();
+        let key = "spotify:playlist:0";
+        bench.app.pages.get_mut(key).unwrap().done = false;
+        bench.asked();
+        bench.app.selection = (key.into(), [5].into());
+        bench.press(Key::Delete, Default::default());
+        assert_eq!(bench.app.pages[key].tracks.len(), 40);
+        assert!(bench.asked().is_empty());
+        assert_eq!(bench.app.toasts.len(), 1);
     }
     #[test]
     fn play_on_a_page_answers_at_once_and_only_names_a_song_it_knows() {

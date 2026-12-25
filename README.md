@@ -156,6 +156,8 @@ In a list, <kbd>Ctrl</kbd> or <kbd>Shift</kbd> click picks several songs, <kbd>C
 
 On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>, <kbd>Option</kbd> instead of <kbd>Alt</kbd>, and <kbd>Fn</kbd> <kbd>Delete</kbd> instead of <kbd>Delete</kbd>.
 
+Press <kbd>?</kbd> in Ghostify to see this list. <kbd>Tab</kbd> moves between the buttons, and <kbd>Enter</kbd> presses the outlined one.
+
 Paste a Spotify link into the search box to open it.
 
 ## How it works
