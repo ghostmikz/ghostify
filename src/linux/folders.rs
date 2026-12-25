@@ -23,6 +23,7 @@ pub fn dirs() -> anyhow::Result<Dirs> {
     adopt(&dirs, &join(&parents, OLD_NAME))?;
     Ok(dirs)
 }
+
 fn join(parents: &Dirs, name: &str) -> Dirs {
     Dirs {
         config: parents.config.join(name),
@@ -30,6 +31,7 @@ fn join(parents: &Dirs, name: &str) -> Dirs {
         cache: parents.cache.join(name),
     }
 }
+
 /// Takes over what the app saved under its old name.
 fn adopt(new: &Dirs, old: &Dirs) -> anyhow::Result<()> {
     if new.state.exists() || !old.state.exists() {
@@ -54,6 +56,7 @@ fn adopt(new: &Dirs, old: &Dirs) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn data_saved_under_the_old_name_is_taken_over_once() {
         let root = std::env::temp_dir().join(format!("ghostify-adopt-{}", std::process::id()));

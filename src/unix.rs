@@ -24,19 +24,24 @@ pub fn unpack_player(archive: &[u8], max_bytes: u64) -> Result<Vec<u8>> {
     }
     bail!("The player is missing from the download")
 }
+
 pub fn make_runnable(program: &Path) -> std::io::Result<()> {
     std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o700))
 }
+
 /// Windows opens a console for programs like Soloist unless told otherwise.
 pub fn hide_console(_: &mut Command) {}
+
 /// Lets the player save its things, unlike killing it.
 pub fn ask_to_stop(player: u32) {
     unsafe { libc::kill(player as i32, libc::SIGTERM) };
 }
+
 pub fn private_dir(path: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(path)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
 }
+
 /// Doesn't wait, because some desktops keep the opener running.
 pub fn open_with(opener: &str, url: &str) -> std::io::Result<()> {
     let mut child = std::process::Command::new(opener)

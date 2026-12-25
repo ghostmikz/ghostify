@@ -10,22 +10,17 @@ use std::{
 };
 
 pub static LIGHT: AtomicBool = AtomicBool::new(false);
+
+pub const ACCENT: Color32 = Color32::from_rgb(250, 45, 72);
+
 thread_local! { static COVER: Cell<bool> = const { Cell::new(false) }; }
 
-/// While alive, colours suit a cover backdrop: white on dark in either theme. `on_cover(false)`
-/// restores the theme, for menus.
-#[must_use]
-pub fn on_cover(yes: bool) -> OnCover {
-    OnCover(COVER.replace(yes))
-}
 pub struct OnCover(bool);
+
 impl Drop for OnCover {
     fn drop(&mut self) {
         COVER.set(self.0);
     }
-}
-pub fn is_light() -> bool {
-    LIGHT.load(Ordering::Relaxed) && !COVER.get()
 }
 
 macro_rules! colours {
@@ -37,6 +32,7 @@ macro_rules! colours {
         })*
     };
 }
+
 colours! {
     bg: [0, 0, 0], [255, 255, 255];
     surface: [13, 13, 15], [247, 247, 249];
@@ -51,11 +47,107 @@ colours! {
     track: [57, 57, 61], [205, 205, 211];
     faint: [90, 90, 94], [172, 172, 178];
 }
-pub const ACCENT: Color32 = Color32::from_rgb(250, 45, 72);
+
+macro_rules! icons {
+    ($($name:ident => $file:literal),* $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum Icon { $($name),* }
+        impl Icon {
+            pub fn svg(self) -> &'static [u8] {
+                match self {
+                    $(Self::$name => {
+                        include_bytes!(concat!("../../assets/icons/", $file, ".svg"))
+                    })*
+                }
+            }
+            #[cfg(test)]
+            pub const ALL: &[Icon] = &[$(Self::$name),*];
+        }
+    };
+}
+
+icons! {
+    Play => "play",
+    Pause => "pause",
+    Next => "next",
+    Previous => "previous",
+    Star => "star",
+    StarFilled => "star_filled",
+    Shuffle => "shuffle",
+    Repeat => "repeat",
+    Home => "home",
+    Library => "library",
+    Search => "search",
+    Queue => "queue",
+    Lyrics => "lyrics",
+    Back => "back",
+    Right => "right",
+    Down => "down",
+    Up => "up",
+    Close => "close",
+    Min => "min",
+    Max => "max",
+    Mini => "mini",
+    Volume => "volume",
+    Quiet => "quiet",
+    Plus => "plus",
+    Wave => "wave",
+    Settings => "settings",
+    More => "more",
+    Note => "note",
+    LogoLight => "logo_light",
+    LogoDark => "logo_dark",
+    Clock => "clock",
+    Devices => "devices",
+    Disc => "disc",
+    Replay => "replay",
+}
+
+#[derive(Default)]
+pub struct Icons(HashMap<(Icon, u32), TextureHandle>);
+
+impl Icons {
+    /// Rasterized at the exact pixel size to stay sharp.
+    pub fn paint(
+        &mut self,
+        painter: &egui::Painter,
+        icon: Icon,
+        center: egui::Pos2,
+        size: f32,
+        color: Color32,
+    ) {
+        let (rect, pixels) = snap_to_pixels(painter, center, size);
+        let texture = self.0.entry((icon, pixels)).or_insert_with(|| {
+            painter.ctx().load_texture(
+                "icon",
+                raster(icon, pixels).unwrap_or_default(),
+                TextureOptions::LINEAR,
+            )
+        });
+        painter.image(
+            texture.id(),
+            rect,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            color,
+        );
+    }
+}
+
+/// While alive, colours suit a cover backdrop: white on dark in either theme. `on_cover(false)`
+/// restores the theme, for menus.
+#[must_use]
+pub fn on_cover(yes: bool) -> OnCover {
+    OnCover(COVER.replace(yes))
+}
+
+pub fn is_light() -> bool {
+    LIGHT.load(Ordering::Relaxed) && !COVER.get()
+}
 
 pub fn white(alpha: f32) -> Color32 {
     Color32::from_white_alpha((alpha.clamp(0.0, 1.0) * 255.0) as u8)
 }
+
 pub fn overlay(alpha: f32) -> Color32 {
     // Black on white looks stronger than white on black.
     if is_light() {
@@ -66,21 +158,27 @@ pub fn overlay(alpha: f32) -> Color32 {
         white(alpha)
     }
 }
+
 pub fn regular(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
 }
+
 fn weight(size: f32, name: &'static str) -> FontId {
     FontId::new(size, FontFamily::Name(name.into()))
 }
+
 pub fn medium(size: f32) -> FontId {
     weight(size, "medium")
 }
+
 pub fn semibold(size: f32) -> FontId {
     weight(size, "semibold")
 }
+
 pub fn bold(size: f32) -> FontId {
     weight(size, "bold")
 }
+
 pub fn heavy(size: f32) -> FontId {
     weight(size, "extrabold")
 }
@@ -123,6 +221,7 @@ pub fn install(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
     style(ctx);
 }
+
 /// Styles the widgets egui draws itself.
 pub fn style(ctx: &egui::Context) {
     let _plain = on_cover(false);
@@ -183,59 +282,6 @@ pub fn style(ctx: &egui::Context) {
     });
 }
 
-macro_rules! icons {
-    ($($name:ident => $file:literal),* $(,)?) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-        pub enum Icon { $($name),* }
-        impl Icon {
-            pub fn svg(self) -> &'static [u8] {
-                match self {
-                    $(Self::$name => {
-                        include_bytes!(concat!("../../assets/icons/", $file, ".svg"))
-                    })*
-                }
-            }
-            #[cfg(test)]
-            pub const ALL: &[Icon] = &[$(Self::$name),*];
-        }
-    };
-}
-icons! {
-    Play => "play",
-    Pause => "pause",
-    Next => "next",
-    Previous => "previous",
-    Star => "star",
-    StarFilled => "star_filled",
-    Shuffle => "shuffle",
-    Repeat => "repeat",
-    Home => "home",
-    Library => "library",
-    Search => "search",
-    Queue => "queue",
-    Lyrics => "lyrics",
-    Back => "back",
-    Right => "right",
-    Down => "down",
-    Up => "up",
-    Close => "close",
-    Min => "min",
-    Max => "max",
-    Mini => "mini",
-    Volume => "volume",
-    Quiet => "quiet",
-    Plus => "plus",
-    Wave => "wave",
-    Settings => "settings",
-    More => "more",
-    Note => "note",
-    LogoLight => "logo_light",
-    LogoDark => "logo_dark",
-    Clock => "clock",
-    Devices => "devices",
-    Disc => "disc",
-    Replay => "replay",
-}
 pub fn raster(icon: Icon, pixels: u32) -> Option<egui::ColorImage> {
     use resvg::{tiny_skia, usvg};
     let tree = usvg::Tree::from_data(
@@ -256,6 +302,7 @@ pub fn raster(icon: Icon, pixels: u32) -> Option<egui::ColorImage> {
         map.data(),
     ))
 }
+
 /// RGBA bytes that aren't multiplied by their alpha, as window and tray icons need them.
 pub fn icon_bytes(image: &egui::ColorImage) -> Vec<u8> {
     image
@@ -264,6 +311,7 @@ pub fn icon_bytes(image: &egui::ColorImage) -> Vec<u8> {
         .flat_map(|pixel| pixel.to_srgba_unmultiplied())
         .collect()
 }
+
 /// The picture of the window in the taskbar.
 pub fn window_icon() -> egui::IconData {
     const SIZE: u32 = 256;
@@ -275,6 +323,7 @@ pub fn window_icon() -> egui::IconData {
         })
         .unwrap_or_default()
 }
+
 pub fn rasterize_svg(svg: &[u8], width: u32, height: u32) -> Option<egui::ColorImage> {
     use resvg::{tiny_skia, usvg};
     let tree =
@@ -290,6 +339,7 @@ pub fn rasterize_svg(svg: &[u8], width: u32, height: u32) -> Option<egui::ColorI
         map.data(),
     ))
 }
+
 /// A square on whole pixels, and its width in pixels. Pictures drawn there stay sharp.
 pub fn snap_to_pixels(painter: &egui::Painter, center: egui::Pos2, size: f32) -> (egui::Rect, u32) {
     let ppp = painter.pixels_per_point();
@@ -299,38 +349,11 @@ pub fn snap_to_pixels(painter: &egui::Painter, center: egui::Pos2, size: f32) ->
     let min = egui::pos2((min.x * ppp).round() / ppp, (min.y * ppp).round() / ppp);
     (egui::Rect::from_min_size(min, size), pixels)
 }
-#[derive(Default)]
-pub struct Icons(HashMap<(Icon, u32), TextureHandle>);
-impl Icons {
-    /// Rasterized at the exact pixel size to stay sharp.
-    pub fn paint(
-        &mut self,
-        painter: &egui::Painter,
-        icon: Icon,
-        center: egui::Pos2,
-        size: f32,
-        color: Color32,
-    ) {
-        let (rect, pixels) = snap_to_pixels(painter, center, size);
-        let texture = self.0.entry((icon, pixels)).or_insert_with(|| {
-            painter.ctx().load_texture(
-                "icon",
-                raster(icon, pixels).unwrap_or_default(),
-                TextureOptions::LINEAR,
-            )
-        });
-        painter.image(
-            texture.id(),
-            rect,
-            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            color,
-        );
-    }
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn the_arm_and_its_mount_are_valid_drawings() {
         for svg in [
@@ -348,6 +371,7 @@ mod tests {
             );
         }
     }
+
     #[test]
     fn every_icon_draws_something() {
         for icon in Icon::ALL {

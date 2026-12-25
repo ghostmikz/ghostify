@@ -1,0 +1,76 @@
+//! Moving from page to page.
+use super::*;
+
+impl App {
+    pub fn page(&self) -> &str {
+        self.back_stack.last().map(String::as_str).unwrap_or("home")
+    }
+
+    pub fn open_page(&mut self, key: &str) {
+        if key.is_empty() {
+            return;
+        }
+        if key == "settings" {
+            self.opens_at_login = self.autostart.is_on();
+        }
+        self.player_open = false;
+        if self.page() != key || self.back_stack.is_empty() {
+            self.back_stack.push(key.to_owned());
+            if self.back_stack.len() > 60 {
+                self.back_stack.remove(0);
+            }
+            self.forward_stack.clear();
+            self.reset_page_view();
+        }
+        self.reload_page(key);
+    }
+
+    pub fn reload_page(&mut self, key: &str) {
+        if matches!(key, "settings" | "search") {
+            return;
+        }
+        // Retry pages that failed.
+        if self.pages.get(key).is_some_and(|p| p.error.is_some()) {
+            self.pages.remove(key);
+        }
+        if self.pages.len() > 40 {
+            let search = format!("search:{}", self.query.trim());
+            let trail = &self.back_stack[self.back_stack.len().saturating_sub(12)..];
+            self.pages
+                .retain(|k, _| trail.contains(k) || k == "home" || k == "library" || *k == search);
+        }
+        if self.account.is_some() {
+            self.send(Ask::Load(key.to_owned()));
+        }
+        self.request_saved_state(key);
+    }
+
+    pub fn go_back(&mut self) {
+        if self.player_open {
+            self.player_open = false;
+        } else if self.back_stack.len() > 1 {
+            self.forward_stack.extend(self.back_stack.pop());
+            self.reset_page_view();
+            let key = self.page().to_owned();
+            if !self.pages.contains_key(&key) {
+                self.reload_page(&key);
+            }
+        }
+    }
+
+    pub fn go_forward(&mut self) {
+        if let Some(key) = self.forward_stack.pop() {
+            if !self.pages.contains_key(&key) {
+                self.reload_page(&key);
+            }
+            self.back_stack.push(key);
+            self.reset_page_view();
+        }
+    }
+
+    fn reset_page_view(&mut self) {
+        self.filter.clear();
+        self.sort = None;
+        self.selection = Default::default();
+    }
+}

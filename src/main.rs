@@ -1,3 +1,5 @@
+//! Starts the app, and opens its window again after it waited in the tray.
+
 // No console window next to the app on Windows.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
@@ -5,6 +7,7 @@ mod art;
 mod core;
 #[cfg(debug_assertions)]
 mod demo;
+mod lock;
 mod lyrics;
 mod model;
 mod platform;
@@ -15,6 +18,7 @@ mod store;
 mod ui;
 
 use eframe::egui;
+use lock::lock;
 use std::sync::{Arc, Mutex};
 
 fn main() -> anyhow::Result<()> {
@@ -76,7 +80,7 @@ fn run() -> anyhow::Result<()> {
         let app = ui::App::new(&Default::default(), dirs.clone(), settings.clone(), true)?;
         let app = Arc::new(Mutex::new(app));
         if ui::wait_for_tray(&app) && !ui::wait_in_tray(&app) {
-            app.lock().unwrap_or_else(|e| e.into_inner()).stop();
+            lock(&app).stop();
             return Ok(());
         }
         resting = Some(app);
@@ -84,9 +88,7 @@ fn run() -> anyhow::Result<()> {
     loop {
         let sizes = resting
             .as_ref()
-            .map_or(settings.sizes, |app| {
-                app.lock().unwrap_or_else(|e| e.into_inner()).window_sizes()
-            })
+            .map_or(settings.sizes, |app| lock(app).window_sizes())
             .sanitized();
         let app: Arc<Mutex<Option<Arc<Mutex<ui::App>>>>> = Default::default();
         let (made, dirs, settings) = (app.clone(), dirs.clone(), settings.clone());
@@ -111,7 +113,7 @@ fn run() -> anyhow::Result<()> {
             log::error!("The window failed: {error}");
         }
         if opened.is_err() || !ui::wait_in_tray(&app) {
-            app.lock().unwrap_or_else(|e| e.into_inner()).stop();
+            lock(&app).stop();
             return opened.map_err(explain);
         }
         resting = Some(app);
@@ -147,6 +149,7 @@ fn explain(error: eframe::Error) -> anyhow::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn only_graphics_problems_blame_the_graphics_driver() {
         let graphics = eframe::Error::OpenGL("too old".to_owned().into());

@@ -24,40 +24,11 @@ const SILENT_CHECKS_ALLOWED: u32 = 4;
 type CreateTap = unsafe extern "C-unwind" fn(*const AnyObject, *mut AudioObjectID) -> i32;
 type DestroyTap = unsafe extern "C-unwind" fn(AudioObjectID) -> i32;
 
-pub async fn record(tap: &Arc<AudioTap>, pid: u32) -> Result<()> {
-    let tap = tap.clone();
-    let (tell, done) = tokio::sync::oneshot::channel();
-    std::thread::Builder::new()
-        .name("recorder".into())
-        .spawn(move || {
-            let _ = tell.send(capture(&tap, pid));
-        })?;
-    done.await?
-}
-
-fn capture(tap: &Arc<AudioTap>, pid: u32) -> Result<()> {
-    let player = PlayerSound::open(tap, pid)?;
-    let (mut heard, mut silent_checks) = (0, 0);
-    while tap.wants(pid) {
-        std::thread::sleep(CHECK_EVERY);
-        let now = player.listener.deliveries.load(Ordering::Relaxed);
-        if now == heard {
-            // No data arrives while paused.
-            tap.clear();
-            silent_checks += 1;
-            ensure!(silent_checks <= SILENT_CHECKS_ALLOWED, "No sound arrives");
-        } else {
-            silent_checks = 0;
-        }
-        heard = now;
-    }
-    Ok(())
-}
-
 struct Listener {
     tap: Arc<AudioTap>,
     deliveries: AtomicU32,
 }
+
 /// A private device that hears nothing but the player. Dropping it takes it apart again.
 struct PlayerSound {
     source: AudioObjectID,
@@ -66,6 +37,7 @@ struct PlayerSound {
     reader: AudioDeviceIOProcID,
     listener: Box<Listener>,
 }
+
 impl PlayerSound {
     fn open(tap: &Arc<AudioTap>, pid: u32) -> Result<Self> {
         // Looked up while running, so that Ghostify also starts on older versions.
@@ -120,6 +92,7 @@ impl PlayerSound {
         Ok(this)
     }
 }
+
 impl Drop for PlayerSound {
     fn drop(&mut self) {
         unsafe {
@@ -137,15 +110,47 @@ impl Drop for PlayerSound {
     }
 }
 
+pub async fn record(tap: &Arc<AudioTap>, pid: u32) -> Result<()> {
+    let tap = tap.clone();
+    let (tell, done) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("recorder".into())
+        .spawn(move || {
+            let _ = tell.send(capture(&tap, pid));
+        })?;
+    done.await?
+}
+
+fn capture(tap: &Arc<AudioTap>, pid: u32) -> Result<()> {
+    let player = PlayerSound::open(tap, pid)?;
+    let (mut heard, mut silent_checks) = (0, 0);
+    while tap.wants(pid) {
+        std::thread::sleep(CHECK_EVERY);
+        let now = player.listener.deliveries.load(Ordering::Relaxed);
+        if now == heard {
+            // No data arrives while paused.
+            tap.clear();
+            silent_checks += 1;
+            ensure!(silent_checks <= SILENT_CHECKS_ALLOWED, "No sound arrives");
+        } else {
+            silent_checks = 0;
+        }
+        heard = now;
+    }
+    Ok(())
+}
+
 fn check(status: i32, what: &str) -> Result<()> {
     ensure!(status == 0, "macOS didn't give us {what}: {status}");
     Ok(())
 }
+
 fn find(function: &CStr) -> Result<*mut c_void> {
     let found = unsafe { libc::dlsym(libc::RTLD_DEFAULT, function.as_ptr()) };
     ensure!(!found.is_null(), "The visualizer needs macOS 14.2");
     Ok(found)
 }
+
 /// Core Audio has its own numbers for programs, and only for those that use sound.
 fn find_process(pid: u32) -> Result<AudioObjectID> {
     let question = AudioObjectPropertyAddress {
@@ -169,6 +174,7 @@ fn find_process(pid: u32) -> Result<AudioObjectID> {
         .then_some(process)
         .context("The player isn't making sound yet")
 }
+
 fn describe_device(tap: &NSString) -> Retained<NSDictionary<NSString, AnyObject>> {
     let key = |name: &CStr| NSString::from_str(&name.to_string_lossy());
     let yes = NSNumber::new_bool(true);
@@ -229,6 +235,7 @@ mod tests {
 
     /// macOS can take minutes to let a program listen, and the tone has to outlast that.
     const SECONDS: u32 = 600;
+
     static LAYOUT: Mutex<Option<String>> = Mutex::new(None);
 
     /// A plain, loud tone as a WAV file.
@@ -248,6 +255,7 @@ mod tests {
         }
         std::fs::write(path, file).unwrap();
     }
+
     /// Notes how the sound arrives, also when `hear` wouldn't accept it.
     unsafe extern "C-unwind" fn note_layout(
         _: AudioObjectID,
@@ -266,6 +274,7 @@ mod tests {
         ));
         0
     }
+
     /// Goes through the recording step by step, to tell a missing permission from a bug.
     fn explain_recording(song: &mut Child) {
         let ended = song.try_wait().unwrap();

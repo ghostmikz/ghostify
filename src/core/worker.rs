@@ -1,0 +1,366 @@
+//! Takes each [`Ask`] and starts the work for it.
+use super::*;
+
+struct Worker {
+    core: Core,
+    settings: Settings,
+    playback_tx: watch::Sender<Playback>,
+    audio_tap: Arc<AudioTap>,
+    remote_commands: mpsc::UnboundedSender<Cmd>,
+    /// The player went down mid-song, so playback resumes once it's back.
+    resume_when_ready: bool,
+    last_played_saved_at: Instant,
+    sign_in_task: Option<JoinHandle<()>>,
+    library_task: Option<JoinHandle<()>>,
+}
+
+impl Worker {
+    fn handle_remote_state(&mut self, state: Playback) {
+        if !self.core.is_playing_elsewhere() {
+            return;
+        }
+        self.on_playback_change(&state);
+        self.core.send_news(News::Player(Event::State(state)));
+    }
+
+    pub fn on_playback_change(&mut self, state: &Playback) {
+        on_playback_change(
+            &self.core,
+            state,
+            &self.playback_tx,
+            &mut self.last_played_saved_at,
+        );
+    }
+
+    fn handle_event(&mut self, mut event: Event) {
+        let core = self.core.clone();
+        // The window shows and saves the volume it had before the fade.
+        if let Event::State(state) = &mut event
+            && let Some(volume) = *lock(&core.sleep_fade)
+        {
+            state.volume = volume;
+        }
+        match &event {
+            Event::Pid(pid) => {
+                self.audio_tap
+                    .pid
+                    .store(pid.unwrap_or(0), Ordering::Relaxed);
+                if pid.is_none() {
+                    self.on_player_exit();
+                }
+            }
+            Event::Status(status) => {
+                *lock(&core.status) = status.clone();
+                if *status == Status::Ready
+                    && std::mem::take(&mut self.resume_when_ready)
+                    && !core.is_playing_elsewhere()
+                {
+                    log::info!("Picking up where the music stopped");
+                    tokio::spawn(resume_last_played(core.clone()));
+                }
+            }
+            Event::State(state) => {
+                if core.is_playing_elsewhere() {
+                    // Reports from just before a transfer still arrive after it.
+                    let is_stale = lock(&core.route_changed_at).elapsed() < TRANSFER_GRACE;
+                    if !state.active || !state.playing || is_stale {
+                        return;
+                    }
+                    return_to_this_computer(&core);
+                }
+                self.on_playback_change(state);
+            }
+            Event::Queue(tracks) => {
+                *lock(&core.player_queue) = Some(tracks.clone());
+                if core.is_playing_elsewhere() {
+                    return;
+                }
+            }
+            _ => {}
+        }
+        core.send_news(News::Player(event));
+    }
+
+    fn on_player_exit(&mut self) {
+        let core = &self.core;
+        *lock(&core.device_id) = None;
+        *lock(&core.player_queue) = None;
+        {
+            let mut status = lock(&core.status);
+            if *status == Status::Ready {
+                *status = Status::Restarting;
+            }
+        }
+        if core.is_playing_elsewhere() {
+            return;
+        }
+        record_position(core);
+        *lock(&core.autoplay) = Autoplay::default();
+        let previous = std::mem::take(&mut *lock(&core.state));
+        self.resume_when_ready |= previous.playing;
+        let _ = self.playback_tx.send(Playback::default());
+    }
+
+    async fn handle_ask(&mut self, ask: Ask) {
+        let core = self.core.clone();
+        stop_fade(&core, &ask);
+        match &ask {
+            Ask::Player(Cmd::Play) => *lock(&core.autoplay) = Autoplay::default(),
+            Ask::Player(Cmd::Pause | Cmd::Next | Cmd::Previous)
+            | Ask::Play { .. }
+            | Ask::UseDevice(_)
+            | Ask::SignOut => cancel_autoplay(&core),
+            _ => {}
+        }
+        if matches!(
+            ask,
+            Ask::Player(Cmd::Play | Cmd::Pause)
+                | Ask::Play { .. }
+                | Ask::UseDevice(_)
+                | Ask::SignOut
+        ) {
+            self.resume_when_ready = false;
+        }
+        match ask {
+            Ask::Quit => {}
+            Ask::SignIn(client_id) => {
+                if let Some(previous) = self.sign_in_task.take() {
+                    previous.abort();
+                    let _ = previous.await;
+                }
+                self.sign_in_task = Some(tokio::spawn(sign_in(core, client_id)));
+            }
+            Ask::SignOut => {
+                let _ = core.player.send(Cmd::Pause);
+                core.api.sign_out().await;
+                *lock(&core.account) = Account::default();
+                let _ = std::fs::remove_file(core.dirs.cache.join("account.json"));
+                core.send_news(News::SignedOut);
+            }
+            Ask::Player(cmd) => self.handle_player_command(cmd),
+            Ask::Play {
+                context,
+                from,
+                shuffle,
+                around,
+            } => {
+                tokio::spawn(play(core, context, from, shuffle, around, 0));
+            }
+            Ask::Load(key) => {
+                tokio::spawn(load_page(core, key));
+            }
+            Ask::LoadMoreResults(key, from) => {
+                tokio::spawn(load_more_results(core, key, from));
+            }
+            Ask::CheckLiked(uri) => {
+                tokio::spawn(check_liked(core, uri));
+            }
+            Ask::Queue { tracks, first } => {
+                let mut queue = lock(&core.queue);
+                let start_index = if first { 0 } else { queue.len() };
+                queue.splice(start_index..start_index, tracks);
+                core.send_news(News::Queue(queue.clone()));
+            }
+            Ask::SetQueue(tracks) => {
+                *lock(&core.queue) = tracks.clone();
+                core.send_news(News::Queue(tracks));
+            }
+            Ask::Sleep(sleep) => *lock(&core.sleep) = sleep,
+            Ask::Devices => {
+                tokio::spawn(list_devices(core));
+            }
+            Ask::OpenBackupPlayer => {
+                tokio::spawn(start_backup_player(core));
+            }
+            Ask::UseDevice(target) => {
+                tokio::spawn(transfer_playback(core, target));
+            }
+            Ask::Lyrics(track) => {
+                tokio::spawn(fetch_lyrics(core, track));
+            }
+            Ask::Settings(settings) => self.apply_settings(settings),
+            Ask::Like(..)
+            | Ask::AddToPlaylist { .. }
+            | Ask::RemoveFromPlaylist { .. }
+            | Ask::RestoreSongs { .. }
+            | Ask::MoveInPlaylist { .. }
+            | Ask::NewPlaylist { .. }
+            | Ask::RenamePlaylist { .. }
+            | Ask::UnfollowPlaylist(_) => self.edit_library(ask),
+        }
+    }
+
+    fn edit_library(&mut self, edit: Ask) {
+        let core = self.core.clone();
+        match edit {
+            Ask::Like(uris, on) => {
+                self.edit_in_turn(set_liked(core, uris, on));
+            }
+            Ask::AddToPlaylist { playlist, uris } => {
+                tokio::spawn(add_to_playlist(core, playlist, uris));
+            }
+            Ask::RemoveFromPlaylist {
+                playlist,
+                songs,
+                copies_left,
+            } => {
+                self.edit_in_turn(remove_from_playlist(core, playlist, songs, copies_left));
+            }
+            Ask::RestoreSongs { key, songs } => {
+                self.edit_in_turn(restore_songs(core, key, songs));
+            }
+            Ask::MoveInPlaylist {
+                playlist,
+                version,
+                moves,
+            } => {
+                tokio::spawn(move_in_playlist(core, playlist, version, moves));
+            }
+            Ask::NewPlaylist { name, uris } => {
+                tokio::spawn(create_playlist(core, name, uris));
+            }
+            Ask::RenamePlaylist { uri, name } => {
+                tokio::spawn(rename_playlist(core, uri, name));
+            }
+            Ask::UnfollowPlaylist(uri) => {
+                tokio::spawn(unfollow_playlist(core, uri));
+            }
+            _ => {}
+        }
+    }
+
+    /// Waits for the edit before this one, so the last press wins.
+    fn edit_in_turn(&mut self, edit: impl Future<Output = ()> + Send + 'static) {
+        let previous = self.library_task.take();
+        self.library_task = Some(tokio::spawn(async move {
+            if let Some(previous) = previous {
+                let _ = previous.await;
+            }
+            edit.await;
+        }));
+    }
+
+    fn handle_player_command(&self, cmd: Cmd) {
+        let core = self.core.clone();
+        let is_remote = core.is_playing_elsewhere();
+        let nothing_loaded = lock(&core.state).track.is_none();
+        match cmd {
+            Cmd::Play if nothing_loaded => {
+                tokio::spawn(resume_last_played(core));
+            }
+            Cmd::Seek(ms) if !is_remote && nothing_loaded => {
+                lock(&core.last_played).position_ms = ms;
+            }
+            // A song handed over while the player is down would be lost.
+            Cmd::Next if !is_remote && *lock(&core.status) != Status::Ready => {
+                let _ = core.player.send(Cmd::Retry);
+            }
+            Cmd::Next => {
+                tokio::spawn(skip_to_next(core, self.remote_commands.clone(), is_remote));
+            }
+            Cmd::SetKey(_) | Cmd::Configure(_) | Cmd::Retry | Cmd::Quit => {
+                let _ = core.player.send(cmd);
+            }
+            _ if is_remote => {
+                expect_on_remote(&core, &cmd);
+                let _ = self.remote_commands.send(cmd);
+            }
+            _ => {
+                let _ = core.player.send(cmd);
+            }
+        }
+    }
+
+    fn apply_settings(&mut self, settings: Settings) {
+        let core = &self.core;
+        core.keep_playing
+            .store(settings.keep_playing, Ordering::Relaxed);
+        let prefs = player_prefs(&settings);
+        if prefs != player_prefs(&self.settings) {
+            let _ = core.player.send(Cmd::Configure(prefs));
+        }
+        store::save_json(&core.dirs.config.join("settings.json"), &settings);
+        self.settings = settings;
+    }
+}
+
+pub fn player_prefs(settings: &Settings) -> soloist::Prefs {
+    soloist::Prefs {
+        name: soloist::device_name(),
+        volume: settings.volume,
+        quality: settings.quality,
+        normalize: settings.normalize,
+        key_saved: settings.player_key_saved,
+    }
+}
+
+pub async fn run(
+    core: Core,
+    settings: Settings,
+    mut asks: mpsc::UnboundedReceiver<Ask>,
+    mut events: mpsc::UnboundedReceiver<Event>,
+    playback_tx: watch::Sender<Playback>,
+    audio_tap: Arc<AudioTap>,
+    supervisor: soloist::Player,
+) {
+    let _ = std::fs::create_dir_all(core.dirs.cache.join("pages"));
+    let player = tokio::spawn(supervisor.run());
+    if settings.client_id.is_empty() {
+        core.send_news(News::SignedOut);
+    } else {
+        tokio::spawn(restore_sign_in(core.clone(), settings.client_id.clone()));
+    }
+    let mut ticker = tokio::time::interval(Duration::from_millis(500));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let (remote_tx, mut remote_states) = mpsc::unbounded_channel::<Playback>();
+    let mut last_polled_at = Instant::now();
+    let (remote_commands, commands_to_relay) = mpsc::unbounded_channel();
+    tokio::spawn(relay_commands(
+        core.clone(),
+        commands_to_relay,
+        remote_tx.clone(),
+    ));
+    let mut worker = Worker {
+        core: core.clone(),
+        settings,
+        playback_tx,
+        audio_tap,
+        remote_commands,
+        resume_when_ready: false,
+        last_played_saved_at: Instant::now(),
+        sign_in_task: None,
+        library_task: None,
+    };
+    loop {
+        tokio::select! {
+            _ = ticker.tick() => {
+                on_tick(&core);
+                let is_due = last_polled_at.elapsed() > remote_poll_gap(&core);
+                if core.is_playing_elsewhere() && is_due {
+                    last_polled_at = Instant::now();
+                    tokio::spawn(poll_remote_playback(core.clone(), remote_tx.clone()));
+                }
+            }
+            state = remote_states.recv() => {
+                if let Some(state) = state {
+                    worker.handle_remote_state(state);
+                }
+            }
+            event = events.recv() => match event {
+                Some(event) => worker.handle_event(event),
+                None => break,
+            },
+            ask = asks.recv() => match ask {
+                Some(Ask::Quit) | None => break,
+                Some(ask) => worker.handle_ask(ask).await,
+            },
+        }
+    }
+    record_position(&core);
+    store::save_json(
+        &core.dirs.state.join("last.json"),
+        &*lock(&core.last_played),
+    );
+    let _ = core.player.send(Cmd::Quit);
+    let _ = player.await;
+}

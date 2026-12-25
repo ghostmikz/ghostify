@@ -13,6 +13,7 @@ pub struct Dirs {
     pub state: PathBuf,
     pub cache: PathBuf,
 }
+
 impl Dirs {
     pub fn new() -> anyhow::Result<Self> {
         let dirs = platform::dirs()?;
@@ -21,50 +22,12 @@ impl Dirs {
         }
         Ok(dirs)
     }
+
     /// Two instances would fight over one player.
     pub fn lock_instance(&self) -> Option<std::fs::File> {
         let file = std::fs::File::create(self.state.join("running.lock")).ok()?;
         file.try_lock().is_ok().then_some(file)
     }
-}
-
-pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let staged = path.with_extension(format!(
-        "tmp{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let result = (|| {
-        let mut file = std::fs::File::create(&staged)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        std::fs::rename(&staged, path)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&staged);
-    }
-    result
-}
-pub fn save_json<T: Serialize>(path: &Path, value: &T) {
-    if let Err(error) = serde_json::to_vec_pretty(value)
-        .map_err(std::io::Error::from)
-        .and_then(|b| write_atomic(path, &b))
-    {
-        log::warn!("Couldn't save {}: {error}", path.display());
-    }
-}
-/// Sets an unreadable file aside instead of overwriting it.
-pub fn load_json<T: DeserializeOwned + Default>(path: &Path) -> T {
-    let Ok(bytes) = std::fs::read(path) else {
-        return T::default();
-    };
-    serde_json::from_slice(&bytes).unwrap_or_else(|error| {
-        log::warn!("{} is damaged ({error}); starting fresh", path.display());
-        let _ = std::fs::rename(path, path.with_extension("damaged"));
-        T::default()
-    })
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -75,8 +38,10 @@ pub enum Visualizer {
     Wave,
     Glow,
 }
+
 impl Visualizer {
     pub const ALL: [Self; 4] = [Self::Bars, Self::Wave, Self::Glow, Self::Off];
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Off => "Off",
@@ -94,8 +59,10 @@ pub enum Look {
     Vinyl,
     Poster,
 }
+
 impl Look {
     pub const ALL: [Self; 3] = [Self::Cover, Self::Vinyl, Self::Poster];
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Cover => "Cover",
@@ -111,8 +78,10 @@ pub enum WaxColor {
     Black,
     Cover,
 }
+
 impl WaxColor {
     pub const ALL: [Self; 2] = [Self::Black, Self::Cover];
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Black => "Black",
@@ -141,6 +110,7 @@ pub enum Finish {
     ThreeColors,
     Gold,
 }
+
 impl Finish {
     pub const ALL: [Self; 16] = [
         Self::Plain,
@@ -160,6 +130,7 @@ impl Finish {
         Self::ThreeColors,
         Self::Gold,
     ];
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Plain => "Plain",
@@ -180,10 +151,12 @@ impl Finish {
             Self::Gold => "Gold record",
         }
     }
+
     /// Gold is always gold, and a picture disc is covered by the picture.
     pub fn is_tintable(self) -> bool {
         !matches!(self, Self::Gold | Self::Picture)
     }
+
     /// Metal catches the light from one side, so its shine stays still while the record turns.
     pub fn is_turning(self) -> bool {
         !matches!(self, Self::Metallic | Self::Gold)
@@ -197,8 +170,10 @@ pub enum Theme {
     Light,
     Dark,
 }
+
 impl Theme {
     pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
+
     pub fn name(self) -> &'static str {
         match self {
             Self::System => "System",
@@ -215,6 +190,7 @@ pub struct Sizes {
     pub maximized: bool,
     pub mini: [f32; 2],
 }
+
 impl Default for Sizes {
     fn default() -> Self {
         Self {
@@ -224,9 +200,11 @@ impl Default for Sizes {
         }
     }
 }
+
 impl Sizes {
     pub const MIN_MAIN: [f32; 2] = [560.0, 560.0];
     pub const MIN_MINI: [f32; 2] = [140.0, 72.0];
+
     /// Replaces impossible sizes with the defaults.
     pub fn sanitized(self) -> Self {
         let fit = |size: [f32; 2], least: [f32; 2], normal: [f32; 2]| {
@@ -270,6 +248,7 @@ pub struct Settings {
     /// Newest first.
     pub recent_searches: Vec<String>,
 }
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -293,9 +272,51 @@ impl Default for Settings {
     }
 }
 
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let staged = path.with_extension(format!(
+        "tmp{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let result = (|| {
+        let mut file = std::fs::File::create(&staged)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&staged, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&staged);
+    }
+    result
+}
+
+pub fn save_json<T: Serialize>(path: &Path, value: &T) {
+    if let Err(error) = serde_json::to_vec_pretty(value)
+        .map_err(std::io::Error::from)
+        .and_then(|b| write_atomic(path, &b))
+    {
+        log::warn!("Couldn't save {}: {error}", path.display());
+    }
+}
+
+/// Sets an unreadable file aside instead of overwriting it.
+pub fn load_json<T: DeserializeOwned + Default>(path: &Path) -> T {
+    let Ok(bytes) = std::fs::read(path) else {
+        return T::default();
+    };
+    serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+        log::warn!("{} is damaged ({error}); starting fresh", path.display());
+        let _ = std::fs::rename(path, path.with_extension("damaged"));
+        T::default()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn odd_window_sizes_are_put_right() {
         let sizes = Sizes {
@@ -314,6 +335,7 @@ mod tests {
         );
         assert_eq!(Sizes::default().sanitized(), Sizes::default());
     }
+
     #[test]
     fn settings_survive_a_round_trip_and_damage_is_set_aside() {
         let dir = std::env::temp_dir().join(format!("ghostify-store-{}", std::process::id()));

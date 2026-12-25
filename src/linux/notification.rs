@@ -20,6 +20,7 @@ pub fn show_error(text: &str) {
         log::warn!("Couldn't show a notification: {error}");
     }
 }
+
 async fn notify(text: &str) -> zbus::Result<()> {
     let bus = zbus::Connection::session().await?;
     let notifications = zbus::Proxy::new(

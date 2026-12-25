@@ -30,11 +30,13 @@ enum Order {
     Show(Box<Playback>),
     Remove,
 }
+
 /// The icon lives on a thread of its own, because Windows sends its clicks to the thread that made it.
 struct IconThread {
     id: u32,
     orders: Sender<Order>,
 }
+
 impl tray_menu::Icon for IconThread {
     async fn create(now: Playback) -> anyhow::Result<Self> {
         let (orders, waiting) = channel();
@@ -47,15 +49,18 @@ impl tray_menu::Icon for IconThread {
             orders,
         })
     }
+
     fn show(&self, now: Playback) {
         self.send(Order::Show(Box::new(now)));
     }
 }
+
 impl Drop for IconThread {
     fn drop(&mut self) {
         self.send(Order::Remove);
     }
 }
+
 impl IconThread {
     fn send(&self, order: Order) {
         let _ = self.orders.send(order);
@@ -101,6 +106,7 @@ fn run_icon(
         }
     }
 }
+
 /// The taskbar can be light or dark, so the ghost brings its own background.
 fn build_icon(now: &Playback) -> anyhow::Result<tray_icon::TrayIcon> {
     let picture = raster(Icon::LogoDark, ICON_SIZE).ok_or_else(|| anyhow::anyhow!("no picture"))?;
@@ -115,6 +121,7 @@ fn build_icon(now: &Playback) -> anyhow::Result<tray_icon::TrayIcon> {
         .with_menu_on_left_click(false)
         .build()?)
 }
+
 pub async fn run(flags: Arc<TrayFlags>, now: watch::Receiver<Playback>, remote: Remote) {
     let clicked = remote.clone();
     TrayIconEvent::set_event_handler(Some(move |event| {

@@ -15,9 +15,11 @@ const NAME: &str = "Ghostify: Spotify sign-in";
 pub async fn read_token() -> anyhow::Result<Option<String>> {
     read(NAME)
 }
+
 pub async fn save_token(token: &str) -> anyhow::Result<()> {
     save(NAME, token)
 }
+
 pub async fn delete_token() -> anyhow::Result<()> {
     delete(NAME)
 }
@@ -39,6 +41,7 @@ fn read(name: &str) -> anyhow::Result<Option<String>> {
         Ok(Some(String::from_utf8(secret)?))
     }
 }
+
 fn save(name: &str, token: &str) -> anyhow::Result<()> {
     let mut name: Vec<u16> = name.encode_utf16().chain([0]).collect();
     let mut secret = token.as_bytes().to_vec();
@@ -53,6 +56,7 @@ fn save(name: &str, token: &str) -> anyhow::Result<()> {
     unsafe { CredWriteW(&credential, 0)? };
     Ok(())
 }
+
 fn delete(name: &str) -> anyhow::Result<()> {
     match unsafe { CredDeleteW(&HSTRING::from(name), CRED_TYPE_GENERIC, None) } {
         Err(error) if error.code() != ERROR_NOT_FOUND.to_hresult() => Err(error.into()),
@@ -63,6 +67,7 @@ fn delete(name: &str) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn a_sign_in_is_kept_until_it_is_deleted() {
         let name = format!("Ghostify test {}", std::process::id());

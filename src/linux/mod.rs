@@ -9,14 +9,13 @@ pub mod sign_in;
 pub mod spotify_app;
 pub mod tray;
 
+use super::unix;
 pub use super::unix::{
     PLAYER_FILE, ask_to_stop, hide_console, make_runnable, private_dir, unpack_player,
 };
 pub use folders::dirs;
 pub use media_keys::raise_running_instance;
 pub use notification::show_error;
-
-use super::unix;
 use tokio::process::{Child, Command};
 
 pub const PLAYER_URL: &str = "https://soloist-builds.spotifycdn.com/soloist_release_x86_64.tar.gz";
@@ -45,23 +44,31 @@ pub fn spawn_player(command: &mut Command) -> std::io::Result<Child> {
     }
     command.spawn()
 }
+
 pub fn wait_for_screen(_: bool) {}
+
 pub fn skip_window_animations() {}
+
 pub fn keep_off_screen(_: bool) {}
+
 pub fn ignore_raw_mouse_movement() {}
+
 /// Whether a minimized window can be brought back. On Wayland only the user can do that.
 pub fn can_unminimize() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_none_or(|display| display.is_empty())
 }
+
 pub fn computer_name() -> String {
     std::fs::read_to_string("/proc/sys/kernel/hostname")
         .unwrap_or_default()
         .trim()
         .to_owned()
 }
+
 pub fn open_in_browser(url: &str) -> std::io::Result<()> {
     unix::open_with("xdg-open", url)
 }
+
 /// Waits while there is no window.
 pub fn rest(time: std::time::Duration) {
     std::thread::sleep(time);

@@ -19,6 +19,7 @@ const BUTTONS: [(&str, TrayAction); 6] = [
 /// An icon in the tray, on whichever thread the system wants it. Dropping it takes it away.
 pub trait Icon: Sized + Send + Sync {
     fn create(now: Playback) -> impl Future<Output = anyhow::Result<Self>> + Send;
+
     fn show(&self, now: Playback);
 }
 
@@ -41,6 +42,7 @@ pub fn build_menu(now: &Playback) -> anyhow::Result<Menu> {
     }
     Ok(menu)
 }
+
 pub fn describe(now: &Playback) -> String {
     now.track.as_ref().map_or("Ghostify".into(), |track| {
         // Windows shows at most 127 letters.

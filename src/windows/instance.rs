@@ -22,6 +22,7 @@ pub fn raise_running_instance() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
 pub fn listen(remote: Remote) {
     std::thread::spawn(move || unsafe {
         let event = match CreateEventW(None, false, false, RAISE) {

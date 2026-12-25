@@ -4,6 +4,7 @@ use std::{path::Path, process::Stdio};
 pub fn is_installed() -> bool {
     find_command().is_some()
 }
+
 fn find_command() -> Option<Vec<String>> {
     let home = std::env::var("HOME").unwrap_or_default();
     if let Some(found) = [
@@ -28,6 +29,7 @@ fn find_command() -> Option<Vec<String>> {
             .to_vec()
     })
 }
+
 pub fn open() -> std::io::Result<()> {
     let command =
         find_command().ok_or_else(|| std::io::Error::other("Spotify's app isn't installed"))?;

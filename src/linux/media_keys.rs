@@ -114,6 +114,7 @@ async fn serve(name: &str, mut now: watch::Receiver<Playback>, remote: Remote) -
         }
     }
 }
+
 fn connect(player: &Player, now: watch::Receiver<Playback>, remote: Remote) {
     let send = |cmd: Cmd| {
         let remote = remote.clone();
@@ -176,6 +177,7 @@ fn connect(player: &Player, now: watch::Receiver<Playback>, remote: Remote) {
         remote.send_news(News::Raise);
     });
 }
+
 async fn show_track(player: &Player, track: Option<&Track>) -> zbus::Result<()> {
     let mut data = Metadata::new();
     if let Some(track) = track {
@@ -192,6 +194,7 @@ async fn show_track(player: &Player, track: Option<&Track>) -> zbus::Result<()> 
     }
     player.set_metadata(data).await
 }
+
 async fn show_state(player: &Player, state: &Playback) -> zbus::Result<()> {
     player
         .set_playback_status(match (&state.track, state.playing) {

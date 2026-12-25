@@ -37,6 +37,16 @@ const FLOAT_SAMPLES: u16 = 3;
 /// In Windows' unit of 100 nanoseconds.
 const BUFFER_LENGTH: i64 = 20 * 10_000;
 
+#[implement(IActivateAudioInterfaceCompletionHandler)]
+struct Opened(Sender<()>);
+
+impl IActivateAudioInterfaceCompletionHandler_Impl for Opened_Impl {
+    fn ActivateCompleted(&self, _: Ref<IActivateAudioInterfaceAsyncOperation>) -> Result<()> {
+        let _ = self.0.send(());
+        Ok(())
+    }
+}
+
 pub async fn record(tap: &Arc<AudioTap>, pid: u32) -> anyhow::Result<()> {
     let tap = tap.clone();
     let (tell, done) = tokio::sync::oneshot::channel();
@@ -87,6 +97,7 @@ fn capture(tap: &AudioTap, pid: u32) -> Result<()> {
         client.Stop()
     }
 }
+
 unsafe fn read_sound(tap: &AudioTap, sound: &IAudioCaptureClient) -> Result<()> {
     unsafe {
         while sound.GetNextPacketSize()? > 0 {
@@ -104,14 +115,6 @@ unsafe fn read_sound(tap: &AudioTap, sound: &IAudioCaptureClient) -> Result<()> 
     Ok(())
 }
 
-#[implement(IActivateAudioInterfaceCompletionHandler)]
-struct Opened(Sender<()>);
-impl IActivateAudioInterfaceCompletionHandler_Impl for Opened_Impl {
-    fn ActivateCompleted(&self, _: Ref<IActivateAudioInterfaceAsyncOperation>) -> Result<()> {
-        let _ = self.0.send(());
-        Ok(())
-    }
-}
 fn open_player_sound(pid: u32) -> Result<IAudioClient> {
     let mut wish = AUDIOCLIENT_ACTIVATION_PARAMS {
         ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,

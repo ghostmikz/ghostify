@@ -111,6 +111,7 @@ async fn serve(mut now: watch::Receiver<Playback>) {
         }
     }
 }
+
 async fn download(http: &reqwest::Client, url: &str) -> Option<Vec<u8>> {
     let response = http.get(url).send().await.ok()?.error_for_status().ok()?;
     Some(response.bytes().await.ok()?.to_vec())
@@ -146,6 +147,7 @@ fn show(state: Playback, cover: Vec<u8>) {
         });
     });
 }
+
 unsafe fn describe(
     track: &Track,
     state: &Playback,

@@ -12,6 +12,7 @@ pub async fn watch(wake: impl Fn() + Send + 'static) {
         }
     });
 }
+
 fn watch_registry(wake: impl Fn()) -> windows::core::Result<()> {
     let settings = CURRENT_USER
         .options()

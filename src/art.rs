@@ -1,4 +1,5 @@
 //! Loads covers off the UI thread, caches them on disk, and drops unused ones from memory.
+use crate::lock::lock;
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
 use std::{
     collections::HashMap,
@@ -16,20 +17,24 @@ pub struct Cover {
     pub backdrop: TextureHandle,
     pub tint: Color32,
 }
+
 enum Slot {
     Waiting,
     Ready(Arc<Cover>, Instant),
     Failed(Instant),
 }
+
 struct Decoded {
     url: String,
     result: Option<(ColorImage, ColorImage, Color32)>,
 }
+
 pub struct Covers {
     slots: HashMap<String, Slot>,
     asks: mpsc::Sender<String>,
     ready: mpsc::Receiver<Decoded>,
 }
+
 impl Covers {
     pub fn new(folder: PathBuf, ctx: egui::Context) -> Self {
         let (asks, rx) = mpsc::channel::<String>();
@@ -58,7 +63,7 @@ impl Covers {
             );
             std::thread::spawn(move || {
                 loop {
-                    let Ok(url) = rx.lock().unwrap_or_else(|e| e.into_inner()).recv() else {
+                    let Ok(url) = lock(&rx).recv() else {
                         return;
                     };
                     let result =
@@ -83,6 +88,7 @@ impl Covers {
             ready,
         }
     }
+
     /// Uploads only a few covers per frame to keep scrolling smooth.
     pub fn update(&mut self, ctx: &egui::Context) {
         for _ in 0..6 {
@@ -131,6 +137,7 @@ impl Covers {
             }
         }
     }
+
     pub fn get(&mut self, url: &str) -> Option<Arc<Cover>> {
         if url.is_empty() {
             return None;
@@ -162,6 +169,7 @@ fn cached_path(folder: &std::path::Path, url: &str) -> Option<PathBuf> {
     })?;
     Some(folder.join(name))
 }
+
 fn fetch(
     runtime: &tokio::runtime::Runtime,
     http: &reqwest::Client,
@@ -193,6 +201,7 @@ fn fetch(
     }
     Some(bytes.to_vec())
 }
+
 fn decode(bytes: &[u8]) -> Option<(ColorImage, ColorImage, Color32)> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
@@ -227,9 +236,11 @@ fn decode(bytes: &[u8]) -> Option<(ColorImage, ColorImage, Color32)> {
     };
     Some((image(&picture), image(&soft), tint))
 }
+
 fn luminance([r, g, b]: [u8; 3]) -> f32 {
     0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32
 }
+
 /// The average colour, weighted towards vivid pixels.
 fn background_tint(small: &image::RgbImage) -> Color32 {
     let mut sum = [0.0f32; 3];
@@ -247,6 +258,7 @@ fn background_tint(small: &image::RgbImage) -> Color32 {
     let scale = (110.0 / luminance([r as u8, g as u8, b as u8]).max(1.0)).min(1.0);
     Color32::from_rgb((r * scale) as u8, (g * scale) as u8, (b * scale) as u8)
 }
+
 /// Removes the oldest covers first.
 fn trim_cache(folder: &std::path::Path) {
     let mut files: Vec<_> = std::fs::read_dir(folder)
@@ -279,6 +291,7 @@ fn trim_cache(folder: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn bright_covers_still_give_a_dark_enough_background() {
         let white = image::RgbImage::from_pixel(300, 200, image::Rgb([255, 255, 255]));
@@ -290,6 +303,7 @@ mod tests {
         assert!(tint.r() <= 111);
         assert!(decode(b"not a picture").is_none());
     }
+
     #[test]
     fn a_broken_saved_cover_is_fetched_again() {
         let folder =

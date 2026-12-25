@@ -15,19 +15,6 @@ const RAISE: &str = "dev.ghostmikz.Ghostify.raise";
 const CORE_EVENTS: u32 = u32::from_be_bytes(*b"aevt");
 const OPEN_AGAIN: u32 = u32::from_be_bytes(*b"rapp");
 
-pub fn raise_running_instance() -> anyhow::Result<()> {
-    unsafe {
-        NSDistributedNotificationCenter::defaultCenter()
-            .postNotificationName_object_userInfo_deliverImmediately(
-                &NSString::from_str(RAISE),
-                None,
-                None,
-                true,
-            );
-    }
-    Ok(())
-}
-
 define_class!(
     /// Hears clicks on the Dock icon.
     #[unsafe(super(NSObject))]
@@ -42,11 +29,25 @@ define_class!(
         }
     }
 );
+
 impl DockListener {
     fn new(main: MainThreadMarker, remote: Remote) -> Retained<Self> {
         let this = Self::alloc(main).set_ivars(remote);
         unsafe { msg_send![super(this), init] }
     }
+}
+
+pub fn raise_running_instance() -> anyhow::Result<()> {
+    unsafe {
+        NSDistributedNotificationCenter::defaultCenter()
+            .postNotificationName_object_userInfo_deliverImmediately(
+                &NSString::from_str(RAISE),
+                None,
+                None,
+                true,
+            );
+    }
+    Ok(())
 }
 
 pub fn listen(remote: Remote) {

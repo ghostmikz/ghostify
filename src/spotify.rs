@@ -35,6 +35,7 @@ pub enum ApiError {
     Busy(u64),
     Refused(u16, String),
 }
+
 impl fmt::Display for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
@@ -45,30 +46,8 @@ impl fmt::Display for ApiError {
         }
     }
 }
-impl std::error::Error for ApiError {}
 
-/// Spotify's breaks last from a second to most of a day, so long ones are told as a time.
-fn describe_break(seconds: u64, now: &ZonedDateTime) -> String {
-    const LONGEST_COUNTED: u64 = 90;
-    if seconds <= LONGEST_COUNTED {
-        return format!("Spotify wants a short break. Try again in {seconds} s.");
-    }
-    // Rounded up, because a minute too early is still refused.
-    let rounded_up = i64::try_from(seconds)
-        .unwrap_or(i64::MAX)
-        .saturating_add(59);
-    let Ok(end) = now.checked_add(SignedDuration::from_secs(rounded_up)) else {
-        return "Spotify wants a long break. Try again another day.".into();
-    };
-    let format = if end.date() == now.date() {
-        "%-I:%M %p"
-    } else if now.tomorrow().is_ok_and(|t| t.date() == end.date()) {
-        "%-I:%M %p tomorrow"
-    } else {
-        "%-I:%M %p on %B %-d"
-    };
-    format!("Spotify wants a break until {}.", end.strftime(format))
-}
+impl std::error::Error for ApiError {}
 
 /// Exponential backoff up to a limit.
 #[derive(Clone, Debug)]
@@ -77,6 +56,7 @@ pub struct Backoff {
     max: Duration,
     failures: u32,
 }
+
 impl Backoff {
     pub fn new(first: Duration, max: Duration) -> Self {
         Self {
@@ -85,6 +65,7 @@ impl Backoff {
             failures: 0,
         }
     }
+
     pub fn next_delay(&mut self) -> Duration {
         let wait = self
             .first
@@ -93,9 +74,11 @@ impl Backoff {
         self.failures += 1;
         wait
     }
+
     pub fn failures(&self) -> u32 {
         self.failures
     }
+
     pub fn reset(&mut self) {
         self.failures = 0;
     }
@@ -136,6 +119,7 @@ impl Spotify {
             accounts: TOKEN_URL.into(),
         })
     }
+
     #[cfg(test)]
     pub fn with_address(address: &str) -> Self {
         Self {
@@ -156,6 +140,7 @@ impl Spotify {
             backoff: Backoff::new(Duration::from_secs(3), Duration::from_secs(30)),
         });
     }
+
     pub async fn sign_out(&self) {
         *self.session.lock().await = None;
         if let Err(error) = sign_in::delete_token().await {
@@ -230,6 +215,7 @@ impl Spotify {
     pub async fn get(&self, path: &str) -> Result<Value, ApiError> {
         self.call(Method::GET, path, None).await
     }
+
     pub async fn call(
         &self,
         method: Method,
@@ -376,13 +362,38 @@ impl Spotify {
     }
 }
 
+/// Spotify's breaks last from a second to most of a day, so long ones are told as a time.
+fn describe_break(seconds: u64, now: &ZonedDateTime) -> String {
+    const LONGEST_COUNTED: u64 = 90;
+    if seconds <= LONGEST_COUNTED {
+        return format!("Spotify wants a short break. Try again in {seconds} s.");
+    }
+    // Rounded up, because a minute too early is still refused.
+    let rounded_up = i64::try_from(seconds)
+        .unwrap_or(i64::MAX)
+        .saturating_add(59);
+    let Ok(end) = now.checked_add(SignedDuration::from_secs(rounded_up)) else {
+        return "Spotify wants a long break. Try again another day.".into();
+    };
+    let format = if end.date() == now.date() {
+        "%-I:%M %p"
+    } else if now.tomorrow().is_ok_and(|t| t.date() == end.date()) {
+        "%-I:%M %p tomorrow"
+    } else {
+        "%-I:%M %p on %B %-d"
+    };
+    format!("Spotify wants a break until {}.", end.strftime(format))
+}
+
 fn random_token(bytes: usize) -> String {
     let bytes: Vec<u8> = (0..bytes).map(|_| rand::random()).collect();
     URL_SAFE_NO_PAD.encode(bytes)
 }
-pub fn valid_client_id(id: &str) -> bool {
+
+pub fn is_valid_client_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
+
 pub fn open_in_browser(url: &str) {
     // The random-input test clicks every button.
     if cfg!(test) {
@@ -425,6 +436,7 @@ async fn wait_for_code(listener: TcpListener, state: &str) -> Result<String> {
         }
     }
 }
+
 /// Returns `None` for unrelated requests, such as a favicon.
 fn parse_redirect(line: &str, state: &str) -> Option<Result<String>> {
     let (path, query) = line.split_whitespace().nth(1)?.split_once('?')?;
@@ -453,6 +465,7 @@ fn parse_redirect(line: &str, state: &str) -> Option<Result<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn a_long_break_says_when_it_ends() {
         let now: ZonedDateTime = "2026-12-24T15:50:10+08:00[Asia/Ulaanbaatar]"
@@ -471,6 +484,7 @@ mod tests {
             );
         }
     }
+
     #[test]
     fn waits_grow_then_level_off() {
         let mut backoff = Backoff::new(Duration::from_secs(3), Duration::from_secs(300));
@@ -482,6 +496,7 @@ mod tests {
         backoff.reset();
         assert_eq!(backoff.next_delay().as_secs(), 3);
     }
+
     #[test]
     fn only_our_own_redirect_counts() {
         assert_eq!(
@@ -499,6 +514,7 @@ mod tests {
         assert!(parse_redirect("GET /favicon.ico HTTP/1.1", "s").is_none());
         assert!(parse_redirect("", "s").is_none());
     }
+
     #[tokio::test]
     async fn signed_out_requests_fail_at_once() {
         assert_eq!(

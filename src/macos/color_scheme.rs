@@ -10,6 +10,7 @@ fn is_light() -> bool {
         .stringForKey(ns_string!("AppleInterfaceStyle"))
         .is_none()
 }
+
 pub async fn watch(wake: impl Fn() + Send + 'static) {
     main_thread::run_later(move |_| {
         show_light(is_light(), &wake);

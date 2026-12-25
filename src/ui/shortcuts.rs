@@ -2,8 +2,6 @@
 use super::*;
 use crate::platform::{ALT_KEY, COMMAND_KEY, DELETE_KEY};
 
-type Shortcut = (&'static str, &'static [&'static str]);
-
 const PLAYING: &[Shortcut] = &[
     ("Play or pause", &["Space"]),
     ("Next song", &[COMMAND_KEY, "→"]),
@@ -33,6 +31,8 @@ const COLUMN_WIDTH: f32 = 300.0;
 const ROW_HEIGHT: f32 = 31.0;
 const HEADING_HEIGHT: f32 = 34.0;
 
+type Shortcut = (&'static str, &'static [&'static str]);
+
 impl App {
     /// The mini player has no room for them.
     pub fn open_shortcuts(&mut self, ctx: &egui::Context) {
@@ -41,6 +41,7 @@ impl App {
             self.dialog = Some((Dialog::Shortcuts, String::new()));
         }
     }
+
     /// Returns whether the window stays open.
     pub fn shortcuts_body(&mut self, ui: &mut Ui) -> bool {
         let size = vec2(
@@ -69,10 +70,12 @@ impl App {
         !closed
     }
 }
+
 fn column_height(lists: &[&[Shortcut]]) -> f32 {
     let list_height = |list: &&[Shortcut]| HEADING_HEIGHT + list.len() as f32 * ROW_HEIGHT;
     lists.iter().map(list_height).sum()
 }
+
 /// Returns where the next list starts.
 fn draw_shortcut_list(ui: &Ui, at: Pos2, heading: &str, shortcuts: &[Shortcut]) -> f32 {
     text_line(
@@ -104,6 +107,7 @@ fn draw_shortcut_list(ui: &Ui, at: Pos2, heading: &str, shortcuts: &[Shortcut]) 
     }
     y
 }
+
 /// Returns its left edge.
 fn paint_key_cap(ui: &Ui, right: Pos2, name: &str) -> f32 {
     let galley = ui

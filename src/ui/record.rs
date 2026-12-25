@@ -22,6 +22,7 @@ pub struct RecordLayout {
     pub radius: f32,
     pivot: Pos2,
 }
+
 impl RecordLayout {
     pub fn new(area: Rect) -> Self {
         let (center, radius) = (area.center(), area.size().min_elem() / 2.0);
@@ -31,13 +32,16 @@ impl RecordLayout {
             pivot: center + vec2(1.11, -0.62) * radius,
         }
     }
+
     pub fn area_for_label(label: Rect) -> Rect {
         let radius = label.width() / 2.0 / LABEL_RATIO;
         Rect::from_center_size(label.center(), Vec2::splat(radius * 2.0))
     }
+
     pub fn label(&self) -> Rect {
         Rect::from_center_size(self.center, Vec2::splat(self.radius * LABEL_RATIO * 2.0))
     }
+
     /// The arm's angle when `part` of the song has played.
     fn arm_angle(&self, part: f32) -> f32 {
         let groove = self.radius * egui::lerp(0.952..=0.565, part.clamp(ARM_AT_REST, 1.0));
@@ -46,9 +50,11 @@ impl RecordLayout {
             / (2.0 * reach * to.length()).max(1.0);
         to.angle() - cosine.clamp(-1.0, 1.0).acos()
     }
+
     fn needle_position(&self, part: f32) -> Pos2 {
         self.pivot + Vec2::angled(self.arm_angle(part)) * self.radius * ARM_LENGTH
     }
+
     fn song_fraction_at(&self, at: Pos2) -> f32 {
         ((0.952 - at.distance(self.center) / self.radius) / (0.952 - 0.565)).clamp(0.0, 1.0)
     }
@@ -97,6 +103,7 @@ impl App {
         self.needle(ui, id, place, track);
         self.paint_arm(ui, place, raised, mount, arm);
     }
+
     /// Turns the record and moves the arm. Returns whether the arm has far to go, and whether it is
     /// off the record.
     fn advance_record(&mut self, track: &Track) -> (bool, bool) {
@@ -127,6 +134,7 @@ impl App {
             };
         (far, is_arm_away)
     }
+
     /// Dragging the needle seeks.
     fn needle(&mut self, ui: &mut Ui, id: &str, place: RecordLayout, track: &Track) {
         let RecordLayout { radius, pivot, .. } = place;
@@ -157,6 +165,7 @@ impl App {
             }
         }
     }
+
     fn paint_arm(
         &self,
         ui: &Ui,
@@ -217,6 +226,7 @@ impl App {
         self.record_swap
             .update(&track.album.uri, is_visible, || wax.current());
     }
+
     fn paint_records(&mut self, ui: &Ui, place: RecordLayout, track: &Track, grooves: TextureId) {
         let cover = self.covers.get(&track.art.large);
         let wax = self.wax.texture(
@@ -234,6 +244,7 @@ impl App {
         self.paint_disc(ui, place, slide, cover.as_ref(), wax, grooves);
         self.record_swap.remember_cover(cover);
     }
+
     fn paint_disc(
         &self,
         ui: &Ui,
@@ -349,6 +360,7 @@ impl App {
         swatches_height(area.width())
     }
 }
+
 fn swatch_columns(width: f32) -> usize {
     // Rows of 16, 8 or 4 have no gap at the end.
     [16, 8]
@@ -356,6 +368,7 @@ fn swatch_columns(width: f32) -> usize {
         .find(|n| *n as f32 * SWATCH_STEP <= width)
         .unwrap_or(4)
 }
+
 pub fn swatches_height(width: f32) -> f32 {
     Finish::ALL.len().div_ceil(swatch_columns(width)) as f32 * SWATCH_STEP
 }
@@ -387,6 +400,7 @@ fn rotated_mesh(
     mesh.add_triangle(1, 2, 3);
     mesh
 }
+
 /// Cuts a circle out of a square texture.
 fn disc_mesh(center: Pos2, radius: f32, texture: TextureId, angle: f32, tint: Color32) -> Mesh {
     const N: u32 = 128;
@@ -424,6 +438,7 @@ fn interpolate_stops(stops: &[(f32, f32)], at: f32) -> f32 {
     let ((a, x), (b, y)) = (stops[i - 1], stops[i]);
     x + (y - x) * ((at - a) / (b - a).max(1e-6)).clamp(0.0, 1.0)
 }
+
 /// The shine and shadows of the grooves, transparent so any wax can go below. Values below zero are
 /// shadow, above are highlight.
 fn render_grooves(pixels: usize) -> ColorImage {
@@ -492,6 +507,7 @@ fn render_grooves(pixels: usize) -> ColorImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn the_needle_crosses_the_grooves_from_edge_to_label() {
         let place = RecordLayout::new(Rect::from_min_size(pos2(10.0, 20.0), vec2(700.0, 500.0)));

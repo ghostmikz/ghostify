@@ -22,6 +22,7 @@ thread_local! {
 
 /// Stands for the real icon, which can't leave the main thread.
 struct MenuBarIcon;
+
 impl tray_menu::Icon for MenuBarIcon {
     async fn create(now: Playback) -> anyhow::Result<Self> {
         main_thread::run(move |_| {
@@ -31,6 +32,7 @@ impl tray_menu::Icon for MenuBarIcon {
         })
         .await?
     }
+
     fn show(&self, now: Playback) {
         main_thread::run_later(move |_| {
             ICON.with_borrow(|icon| {
@@ -44,6 +46,7 @@ impl tray_menu::Icon for MenuBarIcon {
         });
     }
 }
+
 impl Drop for MenuBarIcon {
     fn drop(&mut self) {
         main_thread::run_later(|_| ICON.set(None));

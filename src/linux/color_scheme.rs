@@ -14,11 +14,13 @@ fn parse_is_light(value: &Variant) -> Option<bool> {
         _ => None,
     }
 }
+
 pub async fn watch(wake: impl Fn()) {
     if let Err(error) = watch_portal(wake).await {
         log::warn!("Can't tell if the desktop is light or dark: {error}");
     }
 }
+
 async fn watch_portal(wake: impl Fn()) -> zbus::Result<()> {
     let bus = zbus::Connection::session().await?;
     let portal = zbus::Proxy::new(
@@ -64,6 +66,7 @@ mod tests {
         assert_eq!(parse_is_light(&Variant::U32(2)), Some(true));
         assert_eq!(parse_is_light(&Variant::Bool(true)), None);
     }
+
     #[tokio::test]
     #[ignore = "asks the desktop"]
     async fn real_desktop_says_light_or_dark() {

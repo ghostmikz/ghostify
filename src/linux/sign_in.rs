@@ -19,6 +19,7 @@ pub async fn read_token() -> anyhow::Result<Option<String>> {
     oo7::Keyring::new().await?.delete(&old_attributes).await?;
     Ok(Some(token))
 }
+
 async fn find_token(attributes: &[(&str, &str); 2]) -> anyhow::Result<Option<String>> {
     let keyring = oo7::Keyring::new().await?;
     keyring.unlock().await?;
@@ -29,6 +30,7 @@ async fn find_token(attributes: &[(&str, &str); 2]) -> anyhow::Result<Option<Str
         item.secret().await?.as_bytes().to_vec(),
     )?))
 }
+
 pub async fn save_token(token: &str) -> anyhow::Result<()> {
     let keyring = oo7::Keyring::new().await?;
     keyring.unlock().await?;
@@ -37,6 +39,7 @@ pub async fn save_token(token: &str) -> anyhow::Result<()> {
         .await?;
     Ok(())
 }
+
 pub async fn delete_token() -> anyhow::Result<()> {
     oo7::Keyring::new().await?.delete(&ATTRIBUTES).await?;
     Ok(())
@@ -45,6 +48,7 @@ pub async fn delete_token() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[tokio::test]
     #[ignore = "needs a throwaway keyring on a bus of its own"]
     async fn a_sign_in_saved_under_the_old_name_still_works() {

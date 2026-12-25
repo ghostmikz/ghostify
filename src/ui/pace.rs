@@ -3,6 +3,15 @@ use super::*;
 use eframe::egui_glow;
 use std::sync::mpsc;
 
+const HALF_RATE: Duration = Duration::from_millis(33);
+const QUARTER_RATE: Duration = Duration::from_millis(66);
+/// The big window wakes the mini player after a slide. This is for when it is hidden before that.
+const LONGEST_REST: Duration = Duration::from_millis(500);
+const BEAT: Duration = Duration::from_micros(1_000_000 / 30);
+const DRAGGED_BEAT: Duration = Duration::from_micros(1_000_000 / 24);
+/// For the other window during a drag. Drawing it holds up the dragged one as well.
+const BEAT_BESIDE_DRAG: Duration = Duration::from_micros(1_000_000 / 12);
+
 /// Redraw rate while music plays. Small things run at a lower rate to save battery.
 #[derive(Clone, Copy)]
 pub enum FrameRate {
@@ -11,6 +20,7 @@ pub enum FrameRate {
     /// For what moves less than a pixel between two frames even so.
     Quarter,
 }
+
 impl FrameRate {
     /// The rate for big things. In the strip, everything is small.
     pub fn of_window(ctx: &egui::Context) -> Self {
@@ -19,24 +29,31 @@ impl FrameRate {
         if is_strip { Self::Half } else { Self::Full }
     }
 }
-const HALF_RATE: Duration = Duration::from_millis(33);
-const QUARTER_RATE: Duration = Duration::from_millis(66);
-/// The big window wakes the mini player after a slide. This is for when it is hidden before that.
-const LONGEST_REST: Duration = Duration::from_millis(500);
-
-const BEAT: Duration = Duration::from_micros(1_000_000 / 30);
-const DRAGGED_BEAT: Duration = Duration::from_micros(1_000_000 / 24);
-/// For the other window during a drag. Drawing it holds up the dragged one as well.
-const BEAT_BESIDE_DRAG: Duration = Duration::from_micros(1_000_000 / 12);
 
 /// Wakes every window from a thread of its own, because the timer of the window library stands
 /// still while Windows drags a window.
 #[derive(Default)]
 pub struct Pacer(HashMap<ViewportId, Beat>);
+
+impl Pacer {
+    /// Asks for one more frame of this window. Asking again before it comes changes nothing.
+    fn request_frame(&mut self, ctx: &egui::Context, interval: Duration) {
+        let window = ctx.viewport_id();
+        let beat = self.0.entry(window).or_insert_with(|| Beat::new(window));
+        let now = Instant::now();
+        if beat.next_at > now {
+            return;
+        }
+        beat.next_at = next_beat(beat.next_at, now, interval);
+        let _ = beat.alarm.send((beat.next_at, ctx.clone()));
+    }
+}
+
 struct Beat {
     next_at: Instant,
     alarm: mpsc::Sender<(Instant, egui::Context)>,
 }
+
 impl Beat {
     fn new(window: ViewportId) -> Self {
         let (alarm, alarms) = mpsc::channel::<(Instant, egui::Context)>();
@@ -52,24 +69,6 @@ impl Beat {
             alarm,
         }
     }
-}
-impl Pacer {
-    /// Asks for one more frame of this window. Asking again before it comes changes nothing.
-    fn request_frame(&mut self, ctx: &egui::Context, interval: Duration) {
-        let window = ctx.viewport_id();
-        let beat = self.0.entry(window).or_insert_with(|| Beat::new(window));
-        let now = Instant::now();
-        if beat.next_at > now {
-            return;
-        }
-        beat.next_at = next_beat(beat.next_at, now, interval);
-        let _ = beat.alarm.send((beat.next_at, ctx.clone()));
-    }
-}
-/// Counts from the last beat, so that a late frame doesn't delay all that follow.
-fn next_beat(last: Instant, now: Instant, interval: Duration) -> Instant {
-    let next = last + interval;
-    if next > now { next } else { now + interval }
 }
 
 impl App {
@@ -92,11 +91,13 @@ impl App {
             FrameRate::Quarter => ctx.request_repaint_after(QUARTER_RATE),
         }
     }
+
     /// A window hidden halfway draws no more frames, so an old one doesn't count.
     pub fn is_player_sliding(&self) -> bool {
         self.slid_at
             .is_some_and(|at| at.elapsed() < Duration::from_millis(100))
     }
+
     fn beat_length(&mut self, ctx: &egui::Context) -> Duration {
         match self.current_drag(ctx) {
             None => BEAT,
@@ -104,12 +105,14 @@ impl App {
             Some(_) => BEAT_BESIDE_DRAG,
         }
     }
+
     /// Forgets the drag once the button is up.
     fn current_drag(&mut self, ctx: &egui::Context) -> Option<ViewportId> {
         self.dragged_window
             .take_if(|window| !ctx.input_for(*window, |i| i.pointer.primary_down()));
         self.dragged_window
     }
+
     /// Waiting for the screen after each drawing would hold up the dragged window as well.
     pub fn stop_waiting_during_drag(&mut self, ui: &Ui) {
         let waits = self.current_drag(ui.ctx()).is_none();
@@ -131,6 +134,12 @@ impl App {
             })),
         });
     }
+}
+
+/// Counts from the last beat, so that a late frame doesn't delay all that follow.
+fn next_beat(last: Instant, now: Instant, interval: Duration) -> Instant {
+    let next = last + interval;
+    if next > now { next } else { now + interval }
 }
 
 #[cfg(test)]

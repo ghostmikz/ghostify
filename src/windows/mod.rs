@@ -8,10 +8,9 @@ pub mod sign_in;
 pub mod spotify_app;
 pub mod tray;
 
-pub use instance::raise_running_instance;
-
 use crate::store::Dirs;
 use anyhow::{Context, Result, ensure};
+pub use instance::raise_running_instance;
 use std::{
     io::{Cursor, Read},
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
@@ -87,13 +86,16 @@ pub fn unpack_player(archive: &[u8], max_bytes: u64) -> Result<Vec<u8>> {
     program.by_ref().take(max_bytes).read_to_end(&mut content)?;
     Ok(content)
 }
+
 pub fn make_runnable(_: &Path) -> std::io::Result<()> {
     Ok(())
 }
+
 /// Windows opens a console for programs like Soloist unless told otherwise.
 pub fn hide_console(command: &mut Command) {
     command.creation_flags(CREATE_NO_WINDOW.0);
 }
+
 /// Starts the player so that it stops when Ghostify dies, however that happens.
 pub fn spawn_player(command: &mut Command) -> std::io::Result<Child> {
     hide_console(command);
@@ -108,6 +110,7 @@ pub fn spawn_player(command: &mut Command) -> std::io::Result<Child> {
     }
     Ok(child)
 }
+
 /// Windows closes this when Ghostify ends, which stops every process in it.
 fn player_job() -> Option<&'static OwnedHandle> {
     static JOB: OnceLock<Option<OwnedHandle>> = OnceLock::new();
@@ -127,9 +130,9 @@ fn player_job() -> Option<&'static OwnedHandle> {
     })
     .as_ref()
 }
-/// Lets the player save its things, unlike killing it. Windows has no signals, so this presses
-/// Ctrl+Break in the player's hidden console.
-/// Presses Ctrl+C in the player's hidden console, so that it can sign off from Spotify first.
+
+/// Lets the player save its things and sign off from Spotify, unlike killing it. Windows has no
+/// signals, so this presses Ctrl+C in the player's hidden console.
 pub fn ask_to_stop(player: u32) {
     const EVERYONE_THERE: u32 = 0;
     static ARRIVED: AtomicBool = AtomicBool::new(false);
@@ -172,6 +175,7 @@ pub fn ask_to_stop(player: u32) {
 pub fn private_dir(path: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(path)
 }
+
 pub fn dirs() -> Result<Dirs> {
     let folder = |name: &str| {
         std::env::var_os(name)
@@ -185,10 +189,12 @@ pub fn dirs() -> Result<Dirs> {
         cache: local.join("Cache"),
     })
 }
+
 /// Waits while there is no window.
 pub fn rest(time: Duration) {
     std::thread::sleep(time);
 }
+
 /// Sets whether drawings of the current window wait until the screen can show them. Windows can't
 /// move or resize the window meanwhile.
 pub fn wait_for_screen(waits: bool) {
@@ -200,14 +206,17 @@ pub fn wait_for_screen(waits: bool) {
     let set_swap_interval = unsafe { std::mem::transmute::<AnyFunction, SwapInterval>(function) };
     let _ = unsafe { set_swap_interval(i32::from(waits)) };
 }
+
 /// Windows would play its own animation, with an empty window, when the current one opens or closes.
 pub fn skip_window_animations() {
     set_window_option(DWMWA_TRANSITIONS_FORCEDISABLED, true);
 }
+
 /// The current window stays open and keeps drawing, but can't be seen.
 pub fn keep_off_screen(off: bool) {
     set_window_option(DWMWA_CLOAK, off);
 }
+
 fn set_window_option(option: DWMWINDOWATTRIBUTE, on: bool) {
     let window = unsafe { WindowFromDC(wglGetCurrentDC()) };
     let on = BOOL::from(on);
@@ -223,6 +232,7 @@ fn set_window_option(option: DWMWINDOWATTRIBUTE, on: bool) {
         log::warn!("The mini player may flash when it opens or closes: {error}");
     }
 }
+
 /// The window library asks Windows for every movement of the mouse, and draws a frame for each one
 /// while a window is dragged. The pointer's position comes separately.
 pub fn ignore_raw_mouse_movement() {
@@ -239,13 +249,16 @@ pub fn ignore_raw_mouse_movement() {
         log::warn!("Dragging a window may be slow: {error}");
     }
 }
+
 /// Whether a minimized window can be brought back.
 pub fn can_unminimize() -> bool {
     true
 }
+
 pub fn computer_name() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_default()
 }
+
 /// Tells the user why there is no window.
 pub fn show_error(text: &str) {
     unsafe {
@@ -257,6 +270,7 @@ pub fn show_error(text: &str) {
         )
     };
 }
+
 pub fn open_in_browser(url: &str) -> std::io::Result<()> {
     let nothing = PCWSTR::null();
     let result = unsafe {

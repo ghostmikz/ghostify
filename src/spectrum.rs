@@ -1,5 +1,5 @@
 //! Turns the player's own sound into the visualizer's bars. Playback never depends on it.
-use crate::platform::recorder;
+use crate::{lock::lock, platform::recorder};
 use rustfft::{Fft, FftPlanner, num_complex::Complex};
 use std::{
     f32::consts::PI,
@@ -23,6 +23,7 @@ pub struct AudioTap {
     last_watched_at: Mutex<Instant>,
     pub pid: AtomicU32,
 }
+
 impl Default for AudioTap {
     fn default() -> Self {
         Self {
@@ -33,6 +34,7 @@ impl Default for AudioTap {
         }
     }
 }
+
 impl AudioTap {
     pub fn push(&self, bytes: &[u8]) {
         let mono: Vec<f32> = bytes
@@ -44,66 +46,36 @@ impl AudioTap {
                 (at(0) + at(4)) / 2.0
             })
             .collect();
-        let mut ring = self.ring.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ring = lock(&self.ring);
         let new = mono.len().min(FFT_SIZE);
         ring.drain(..new);
         ring.extend_from_slice(&mono[mono.len() - new..]);
     }
+
     /// Called on every drawn frame, so recording stops when the window is hidden.
     pub fn set_watched(&self, on: bool) {
         self.wanted.store(on, Ordering::Relaxed);
         if on {
-            *self
-                .last_watched_at
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()) = Instant::now();
+            *lock(&self.last_watched_at) = Instant::now();
         }
     }
+
     /// Whether to go on recording this player.
     pub fn wants(&self, pid: u32) -> bool {
         self.is_watched() && self.pid.load(Ordering::Relaxed) == pid
     }
+
     fn is_watched(&self) -> bool {
         self.wanted.load(Ordering::Relaxed)
-            && self
-                .last_watched_at
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .elapsed()
-                < Duration::from_secs(2)
+            && lock(&self.last_watched_at).elapsed() < Duration::from_secs(2)
     }
-    pub fn clear(&self) {
-        self.ring
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .fill(0.0);
-    }
-    pub fn latest(&self) -> Vec<f32> {
-        self.ring.lock().unwrap_or_else(|e| e.into_inner()).clone()
-    }
-}
 
-/// Listens to the player whenever someone can see the visualizer.
-pub async fn record_while_watched(tap: Arc<AudioTap>) {
-    let mut wait = Duration::from_secs(1);
-    loop {
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        let pid = tap.pid.load(Ordering::Relaxed);
-        if pid == 0 || !tap.is_watched() {
-            continue;
-        }
-        let started_at = Instant::now();
-        if let Err(error) = recorder::record(&tap, pid).await {
-            log::debug!("Visualizer: {error}");
-        }
-        tap.clear();
-        if started_at.elapsed() > Duration::from_secs(5) {
-            wait = Duration::from_secs(1);
-        } else if tap.is_watched() {
-            // The player may not be making sound yet.
-            tokio::time::sleep(wait).await;
-            wait = (wait * 2).min(Duration::from_secs(8));
-        }
+    pub fn clear(&self) {
+        lock(&self.ring).fill(0.0);
+    }
+
+    pub fn latest(&self) -> Vec<f32> {
+        lock(&self.ring).clone()
     }
 }
 
@@ -113,6 +85,7 @@ pub struct Analyzer {
     window: Vec<f32>,
     pub shown: [f32; BANDS],
 }
+
 impl Default for Analyzer {
     fn default() -> Self {
         Self {
@@ -124,6 +97,7 @@ impl Default for Analyzer {
         }
     }
 }
+
 impl Analyzer {
     /// Returns whether anything is still moving.
     pub fn update(&mut self, tap: &AudioTap, playing: bool, dt: f32) -> bool {
@@ -134,6 +108,7 @@ impl Analyzer {
         };
         self.ease_towards(&target, dt)
     }
+
     pub fn ease_towards(&mut self, target: &[f32; BANDS], dt: f32) -> bool {
         for (shown, target) in self.shown.iter_mut().zip(target) {
             let speed = if target > shown { 28.0 } else { 7.0 };
@@ -141,6 +116,7 @@ impl Analyzer {
         }
         self.shown.iter().any(|v| *v > 0.003)
     }
+
     fn band_levels(&self, samples: &[f32]) -> [f32; BANDS] {
         let mut data: Vec<_> = samples
             .iter()
@@ -174,9 +150,34 @@ impl Analyzer {
     }
 }
 
+/// Listens to the player whenever someone can see the visualizer.
+pub async fn record_while_watched(tap: Arc<AudioTap>) {
+    let mut wait = Duration::from_secs(1);
+    loop {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let pid = tap.pid.load(Ordering::Relaxed);
+        if pid == 0 || !tap.is_watched() {
+            continue;
+        }
+        let started_at = Instant::now();
+        if let Err(error) = recorder::record(&tap, pid).await {
+            log::debug!("Visualizer: {error}");
+        }
+        tap.clear();
+        if started_at.elapsed() > Duration::from_secs(5) {
+            wait = Duration::from_secs(1);
+        } else if tap.is_watched() {
+            // The player may not be making sound yet.
+            tokio::time::sleep(wait).await;
+            wait = (wait * 2).min(Duration::from_secs(8));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn a_tone_lights_up_its_own_band_and_silence_lights_none() {
         let tap = AudioTap::default();

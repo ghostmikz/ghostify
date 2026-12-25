@@ -7,6 +7,7 @@ const FILE_NAME: &str = "dev.ghostmikz.Ghostify.desktop";
 pub struct Autostart {
     file: PathBuf,
 }
+
 impl Autostart {
     /// `config` is Ghostify's own settings folder, which sits next to the desktop's.
     pub fn new(config: &Path) -> Self {
@@ -14,6 +15,7 @@ impl Autostart {
             file: config.with_file_name("autostart").join(FILE_NAME),
         }
     }
+
     /// Read from the file each time, since the desktop's own settings can change it too.
     pub fn is_on(&self) -> bool {
         std::fs::read_to_string(&self.file).is_ok_and(|entry| {
@@ -22,6 +24,7 @@ impl Autostart {
                 .any(|line| matches!(line, "Hidden=true" | "X-GNOME-Autostart-enabled=false"))
         })
     }
+
     pub fn turn_on(&self) -> std::io::Result<()> {
         if let Some(folder) = self.file.parent() {
             std::fs::create_dir_all(folder)?;
@@ -29,6 +32,7 @@ impl Autostart {
         let entry = desktop_entry(&std::env::current_exe()?);
         crate::store::write_atomic(&self.file, entry.as_bytes())
     }
+
     pub fn turn_off(&self) -> std::io::Result<()> {
         match std::fs::remove_file(&self.file) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),

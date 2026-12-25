@@ -16,6 +16,10 @@ pub const BLACK_WAX: Color32 = Color32::from_rgb(23, 24, 26);
 const RADIUS: f32 = 1000.0;
 /// Enough slices for a sweep of colours to look smooth.
 const SWEEP_SLICES: usize = 360;
+const SMOOTH: egui::TextureOptions = egui::TextureOptions {
+    mipmap_mode: Some(egui::TextureFilter::Linear),
+    ..egui::TextureOptions::LINEAR
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Inks {
@@ -24,6 +28,7 @@ struct Inks {
     dark: Color32,
     accent: Color32,
 }
+
 impl Inks {
     fn new(finish: Finish, color: WaxColor, cover: Color32) -> Self {
         if finish == Finish::Gold {
@@ -54,14 +59,6 @@ impl Inks {
     }
 }
 
-/// The cover's colour is dark enough for a background, and a record has to stand out from it.
-fn brighten(color: Color32) -> Color32 {
-    let [r, g, b, _] = color.to_array();
-    let scale = (200.0 / r.max(g).max(b).max(1) as f32).clamp(1.0, 1.7);
-    let [r, g, b] = [r, g, b].map(|v| (v as f32 * scale) as u8);
-    Color32::from_rgb(r, g, b)
-}
-
 type Key = (Finish, Inks, u64);
 
 /// The wax of the record being shown. Some finishes take too long to draw between two frames, so
@@ -71,6 +68,7 @@ pub struct Wax {
     shown: Option<(Key, TextureHandle)>,
     drawing: Option<(Key, mpsc::Receiver<ColorImage>)>,
 }
+
 impl Wax {
     /// `cover` is the cover's colour, once it has loaded.
     pub fn texture(
@@ -88,10 +86,12 @@ impl Wax {
         }
         self.shown.as_ref().map(|(_, texture)| texture.id())
     }
+
     /// The finish on screen now, even if a new one is still being drawn.
     pub fn current(&self) -> Option<TextureHandle> {
         self.shown.as_ref().map(|(_, texture)| texture.clone())
     }
+
     fn prepare(&mut self, ctx: &egui::Context, key: Key) {
         if let Some((drawn, picture)) = &self.drawing
             && let Ok(picture) = picture.try_recv()
@@ -117,45 +117,11 @@ impl Wax {
     }
 }
 
-const SMOOTH: egui::TextureOptions = egui::TextureOptions {
-    mipmap_mode: Some(egui::TextureFilter::Linear),
-    ..egui::TextureOptions::LINEAR
-};
-
-/// A small picture of a finish, for choosing one.
-pub fn swatch(finish: Finish, color: WaxColor) -> ColorImage {
-    let sample_cover = Color32::from_rgb(138, 88, 62);
-    let inks = Inks::new(finish, color, sample_cover);
-    render(finish, &inks, seed_for(finish, "swatch"), 128)
-}
-
-/// The same album always gets the same pattern.
-fn seed_for(finish: Finish, album: &str) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    (finish.name(), album).hash(&mut hasher);
-    hasher.finish()
-}
-fn render(finish: Finish, inks: &Inks, seed: u64, pixels: u32) -> ColorImage {
-    let drawing = Drawing::new(finish, inks, seed);
-    rasterize_svg(drawing.into_svg().as_bytes(), pixels, pixels).unwrap_or_default()
-}
-
-fn polar(radius: f32, angle: f32) -> Pos2 {
-    pos2(radius * angle.cos(), radius * angle.sin())
-}
-/// Interpolates between (position, colour) pairs.
-fn sweep_color(stops: &[(f32, Color32)], at: f32) -> Color32 {
-    let next = stops
-        .partition_point(|s| s.0 <= at)
-        .clamp(1, stops.len() - 1);
-    let ((from, before), (to, after)) = (stops[next - 1], stops[next]);
-    mix_colors(before, after, (at - from) / (to - from))
-}
-
 struct Drawing {
     svg: String,
     gradients: usize,
 }
+
 impl Drawing {
     fn new(finish: Finish, inks: &Inks, seed: u64) -> Self {
         let mut drawing = Self {
@@ -175,6 +141,7 @@ impl Drawing {
         drawing.pattern(finish, inks, &mut StdRng::seed_from_u64(seed));
         drawing
     }
+
     fn into_svg(mut self) -> String {
         self.svg.push_str("</svg>");
         self.svg
@@ -298,6 +265,7 @@ impl Drawing {
             (1.0, inks.base, 0.78),
         ]);
     }
+
     fn clouds(&mut self, random: &mut StdRng, opacity: f32, color: impl Fn(usize) -> Color32) {
         for i in 0..11 {
             let at = polar(
@@ -312,6 +280,7 @@ impl Drawing {
             let _ = write!(self.svg, "<circle {place} {fill}/>");
         }
     }
+
     fn veins(&mut self, finish: Finish, inks: &Inks, random: &mut StdRng) {
         let marbled = finish == Finish::Marbled;
         for i in 0..if marbled { 22 } else { 14 } {
@@ -357,6 +326,7 @@ impl Drawing {
             }
         }
     }
+
     fn splashes(&mut self, inks: &Inks, random: &mut StdRng) {
         for (at, amount) in specks(random, 110) {
             let ink = if amount > 0.75 {
@@ -381,6 +351,7 @@ impl Drawing {
             RADIUS * 2.0
         );
     }
+
     fn dot(&mut self, at: Pos2, radius: f32, color: Color32, opacity: f32) {
         let fill = paint("fill", color, opacity);
         let _ = write!(
@@ -389,6 +360,7 @@ impl Drawing {
             at.x, at.y
         );
     }
+
     fn line(&mut self, from: Pos2, to: Pos2, width: f32, color: Color32, opacity: f32) {
         let ink = paint("stroke", color, opacity);
         let _ = write!(
@@ -397,6 +369,7 @@ impl Drawing {
             from.x, from.y, to.x, to.y
         );
     }
+
     /// Angles are in degrees, clockwise from the right. `wide` is at most 180.
     fn slice(&mut self, from: f32, wide: f32, color: Color32) {
         let far = RADIUS * 1.5;
@@ -411,6 +384,7 @@ impl Drawing {
             start.x, start.y, end.x, end.y
         );
     }
+
     /// SVG has no sweep gradient, so this lays slices over each other.
     fn sweep(&mut self, stops: &[(f32, Color32)]) {
         let wide = 360.0 / SWEEP_SLICES as f32;
@@ -419,12 +393,14 @@ impl Drawing {
             self.slice(i as f32 * wide, wide * 1.6, color);
         }
     }
+
     /// Stops are (distance from the centre, colour, opacity).
     fn rings(&mut self, stops: &[(f32, Color32, f32)]) {
         let place = format!(r#"cx="0" cy="0" r="{RADIUS}""#);
         let fill = self.gradient("radialGradient", &place, stops);
         self.flood(&fill);
     }
+
     fn diagonal(&mut self, colors: &[(Color32, f32)]) {
         let last = (colors.len() - 1) as f32;
         let stops: Vec<_> = colors
@@ -436,6 +412,7 @@ impl Drawing {
         let fill = self.gradient("linearGradient", &place, &stops);
         self.flood(&fill);
     }
+
     /// Returns the fill that uses it.
     #[must_use]
     fn gradient(&mut self, kind: &str, place: &str, stops: &[(f32, Color32, f32)]) -> String {
@@ -457,11 +434,52 @@ impl Drawing {
     }
 }
 
+/// The cover's colour is dark enough for a background, and a record has to stand out from it.
+fn brighten(color: Color32) -> Color32 {
+    let [r, g, b, _] = color.to_array();
+    let scale = (200.0 / r.max(g).max(b).max(1) as f32).clamp(1.0, 1.7);
+    let [r, g, b] = [r, g, b].map(|v| (v as f32 * scale) as u8);
+    Color32::from_rgb(r, g, b)
+}
+
+/// A small picture of a finish, for choosing one.
+pub fn swatch(finish: Finish, color: WaxColor) -> ColorImage {
+    let sample_cover = Color32::from_rgb(138, 88, 62);
+    let inks = Inks::new(finish, color, sample_cover);
+    render(finish, &inks, seed_for(finish, "swatch"), 128)
+}
+
+/// The same album always gets the same pattern.
+fn seed_for(finish: Finish, album: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (finish.name(), album).hash(&mut hasher);
+    hasher.finish()
+}
+
+fn render(finish: Finish, inks: &Inks, seed: u64, pixels: u32) -> ColorImage {
+    let drawing = Drawing::new(finish, inks, seed);
+    rasterize_svg(drawing.into_svg().as_bytes(), pixels, pixels).unwrap_or_default()
+}
+
+fn polar(radius: f32, angle: f32) -> Pos2 {
+    pos2(radius * angle.cos(), radius * angle.sin())
+}
+
+/// Interpolates between (position, colour) pairs.
+fn sweep_color(stops: &[(f32, Color32)], at: f32) -> Color32 {
+    let next = stops
+        .partition_point(|s| s.0 <= at)
+        .clamp(1, stops.len() - 1);
+    let ((from, before), (to, after)) = (stops[next - 1], stops[next]);
+    mix_colors(before, after, (at - from) / (to - from))
+}
+
 /// `what` is `fill` or `stroke`.
 fn paint(what: &str, color: Color32, opacity: f32) -> String {
     let [r, g, b, _] = color.to_array();
     format!(r#"{what}="rgb({r},{g},{b})" {what}-opacity="{opacity}""#)
 }
+
 /// Places in the grooves, each with a strength.
 fn specks(random: &mut StdRng, count: usize) -> Vec<(Pos2, f32)> {
     (0..count)
@@ -476,6 +494,7 @@ fn specks(random: &mut StdRng, count: usize) -> Vec<(Pos2, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn every_finish_looks_different_from_the_others() {
         let mut seen: Vec<ColorImage> = vec![];
@@ -493,6 +512,7 @@ mod tests {
             }
         }
     }
+
     #[test]
     fn every_gradient_is_painted() {
         for finish in Finish::ALL {
@@ -502,6 +522,7 @@ mod tests {
             assert_eq!(painted, drawing.gradients, "{finish:?}");
         }
     }
+
     #[test]
     fn an_album_keeps_its_pattern() {
         let inks = Inks::new(Finish::Splatter, WaxColor::Black, Color32::RED);
@@ -516,6 +537,7 @@ mod tests {
         assert_eq!(of("one"), of("one"));
         assert_ne!(of("one"), of("two"));
     }
+
     #[test]
     fn the_last_record_stays_until_the_next_is_drawn() {
         let ctx = egui::Context::default();
@@ -539,6 +561,7 @@ mod tests {
         assert!(two.is_some());
         assert_eq!(get(None, "three"), two);
     }
+
     #[test]
     #[ignore = "measures time"]
     fn real_time_to_draw_each_finish() {

@@ -96,6 +96,7 @@ async fn serve(mut now: watch::Receiver<Playback>, remote: Remote) -> Result<()>
         }
     }
 }
+
 fn connect(controls: &SystemMediaTransportControls, remote: Remote) -> Result<()> {
     let keys = remote.clone();
     controls.ButtonPressed(&TypedEventHandler::new(
@@ -155,6 +156,7 @@ fn connect(controls: &SystemMediaTransportControls, remote: Remote) -> Result<()
     )?;
     Ok(())
 }
+
 fn show_track(controls: &SystemMediaTransportControls, track: Option<&Track>) -> Result<()> {
     let display = controls.DisplayUpdater()?;
     display.ClearAll()?;
@@ -171,6 +173,7 @@ fn show_track(controls: &SystemMediaTransportControls, track: Option<&Track>) ->
     }
     display.Update()
 }
+
 fn show_position(
     controls: &SystemMediaTransportControls,
     state: &Playback,

@@ -11,94 +11,6 @@ pub const UV: Rect = Rect {
     max: Pos2::new(1.0, 1.0),
 };
 
-/// Truncates with an ellipsis when the text doesn't fit.
-pub fn text_line(
-    ui: &Ui,
-    at: Pos2,
-    align: Align2,
-    width: f32,
-    text: &str,
-    font: FontId,
-    color: Color32,
-) -> Rect {
-    let mut job = egui::text::LayoutJob::simple_singleline(text.replace('\n', " "), font, color);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(1.0));
-    let galley = ui.painter().layout_job(job);
-    let rect = align.anchor_size(at, galley.size());
-    ui.painter().galley(rect.min, galley, color);
-    rect
-}
-pub fn text_link(
-    ui: &mut Ui,
-    id: Id,
-    at: Pos2,
-    width: f32,
-    text: &str,
-    font: FontId,
-    color: Color32,
-) -> Response {
-    let mut job =
-        egui::text::LayoutJob::simple_singleline(text.to_owned(), font, Color32::PLACEHOLDER);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(1.0));
-    let galley = ui.painter().layout_job(job);
-    let rect = Rect::from_min_size(at, galley.size());
-    let response = ui
-        .interact(rect, id, Sense::click())
-        .on_hover_cursor(CursorIcon::PointingHand);
-    let color = if response.hovered() { fg() } else { color };
-    ui.painter().galley(at, galley, color);
-    if response.hovered() {
-        ui.painter()
-            .hline(rect.x_range(), rect.bottom() - 1.0, Stroke::new(1.0, color));
-    }
-    response
-}
-/// The largest size up to `max` that fits the text in `width`. Below `min` it gets cut off instead.
-pub fn fitting_size(
-    ui: &Ui,
-    text: &str,
-    font: fn(f32) -> FontId,
-    (min, max): (f32, f32),
-    width: f32,
-) -> f32 {
-    let full = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), font(max), fg());
-    // Half steps, as every size of a letter takes up memory.
-    let size = (max * width / full.size().x.max(1.0) * 2.0).floor() / 2.0;
-    size.min(max).max(min)
-}
-pub fn fade(color: Color32, alpha: f32) -> Color32 {
-    color.gamma_multiply(alpha.clamp(0.0, 1.0))
-}
-pub fn mix_colors(a: Color32, b: Color32, t: f32) -> Color32 {
-    a.lerp_to_gamma(b, t.clamp(0.0, 1.0))
-}
-pub fn ease_out(t: f32) -> f32 {
-    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
-}
-pub fn ease_in_out(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    if t < 0.5 {
-        4.0 * t * t * t
-    } else {
-        1.0 - (2.0 - 2.0 * t).powi(3) / 2.0
-    }
-}
-pub fn lerp_rect(a: Rect, b: Rect, t: f32) -> Rect {
-    Rect::from_min_max(a.min.lerp(b.min, t), a.max.lerp(b.max, t))
-}
-pub fn paint_texture(
-    ui: &Ui,
-    rect: Rect,
-    radius: impl Into<CornerRadius>,
-    texture: egui::TextureId,
-    tint: Color32,
-) {
-    ui.painter()
-        .add(RectShape::filled(rect, radius, tint).with_texture(texture, UV));
-}
-
 impl App {
     pub fn icon_button(
         &mut self,
@@ -137,6 +49,7 @@ impl App {
         );
         response
     }
+
     pub fn round_button(
         &mut self,
         ui: &mut Ui,
@@ -162,6 +75,7 @@ impl App {
             .paint(ui.painter(), icon, center, radius * 1.05, fg());
         response
     }
+
     /// A round one only has room for the icon.
     pub fn pill(
         &mut self,
@@ -232,6 +146,7 @@ impl App {
             );
         response
     }
+
     /// Returns the newly selected index.
     pub fn segmented_control(
         &mut self,
@@ -281,6 +196,7 @@ impl App {
         }
         choice
     }
+
     pub fn toggle(
         &mut self,
         ui: &mut Ui,
@@ -307,6 +223,7 @@ impl App {
         );
         response.clicked()
     }
+
     /// Returns the value while dragging, and whether the pointer was released.
     pub fn slider(
         &mut self,
@@ -348,6 +265,7 @@ impl App {
         (held || done).then_some(())?;
         Some((at.unwrap_or(shown), done))
     }
+
     pub fn cover(&mut self, ui: &Ui, rect: Rect, url: &str, radius: f32) {
         ui.painter().rect_filled(rect, radius, card_fill());
         match self.covers.get(url) {
@@ -369,6 +287,7 @@ impl App {
             ),
         }
     }
+
     pub fn text_field(
         &mut self,
         ui: &mut Ui,
@@ -395,4 +314,106 @@ impl App {
                 .desired_width(rect.width() - 28.0),
         )
     }
+}
+
+/// Truncates with an ellipsis when the text doesn't fit.
+pub fn text_line(
+    ui: &Ui,
+    at: Pos2,
+    align: Align2,
+    width: f32,
+    text: &str,
+    font: FontId,
+    color: Color32,
+) -> Rect {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.replace('\n', " "), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(1.0));
+    let galley = ui.painter().layout_job(job);
+    let rect = align.anchor_size(at, galley.size());
+    ui.painter().galley(rect.min, galley, color);
+    rect
+}
+
+pub fn text_link(
+    ui: &mut Ui,
+    id: Id,
+    at: Pos2,
+    width: f32,
+    text: &str,
+    font: FontId,
+    color: Color32,
+) -> Response {
+    let mut job =
+        egui::text::LayoutJob::simple_singleline(text.to_owned(), font, Color32::PLACEHOLDER);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(1.0));
+    let galley = ui.painter().layout_job(job);
+    let rect = Rect::from_min_size(at, galley.size());
+    let response = ui
+        .interact(rect, id, Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let color = if response.hovered() { fg() } else { color };
+    ui.painter().galley(at, galley, color);
+    if response.hovered() {
+        ui.painter()
+            .hline(rect.x_range(), rect.bottom() - 1.0, Stroke::new(1.0, color));
+    }
+    response
+}
+
+/// The part of a square picture that fills a place of this size without stretching.
+pub fn filling_part(size: Vec2) -> Rect {
+    let ratio = size.x / size.y;
+    Rect::from_center_size(pos2(0.5, 0.5), vec2(ratio.min(1.0), (1.0 / ratio).min(1.0)))
+}
+
+/// The largest size up to `max` that fits the text in `width`. Below `min` it gets cut off instead.
+pub fn fitting_size(
+    ui: &Ui,
+    text: &str,
+    font: fn(f32) -> FontId,
+    (min, max): (f32, f32),
+    width: f32,
+) -> f32 {
+    let full = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font(max), fg());
+    // Half steps, as every size of a letter takes up memory.
+    let size = (max * width / full.size().x.max(1.0) * 2.0).floor() / 2.0;
+    size.min(max).max(min)
+}
+
+pub fn fade(color: Color32, alpha: f32) -> Color32 {
+    color.gamma_multiply(alpha.clamp(0.0, 1.0))
+}
+
+pub fn mix_colors(a: Color32, b: Color32, t: f32) -> Color32 {
+    a.lerp_to_gamma(b, t.clamp(0.0, 1.0))
+}
+
+pub fn ease_out(t: f32) -> f32 {
+    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
+}
+
+pub fn ease_in_out(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    if t < 0.5 {
+        4.0 * t * t * t
+    } else {
+        1.0 - (2.0 - 2.0 * t).powi(3) / 2.0
+    }
+}
+
+pub fn lerp_rect(a: Rect, b: Rect, t: f32) -> Rect {
+    Rect::from_min_max(a.min.lerp(b.min, t), a.max.lerp(b.max, t))
+}
+
+pub fn paint_texture(
+    ui: &Ui,
+    rect: Rect,
+    radius: impl Into<CornerRadius>,
+    texture: egui::TextureId,
+    tint: Color32,
+) {
+    ui.painter()
+        .add(RectShape::filled(rect, radius, tint).with_texture(texture, UV));
 }

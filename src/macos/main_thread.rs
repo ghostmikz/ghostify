@@ -12,6 +12,7 @@ pub fn run_later(work: impl FnOnce(MainThreadMarker) + Send + 'static) {
         }
     });
 }
+
 pub async fn run<T: Send + 'static>(
     work: impl FnOnce(MainThreadMarker) -> T + Send + 'static,
 ) -> anyhow::Result<T> {

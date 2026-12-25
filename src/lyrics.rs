@@ -11,6 +11,7 @@ pub struct Lyrics {
     pub synced: bool,
     pub instrumental: bool,
 }
+
 impl Lyrics {
     pub fn line_at(&self, ms: u64) -> Option<usize> {
         self.synced
@@ -43,6 +44,7 @@ pub fn parse(text: &str) -> Vec<(u64, String)> {
     lines.sort_by_key(|(t, _)| *t);
     lines
 }
+
 fn parse_timestamp(tag: &str) -> Option<u64> {
     let (minutes, seconds) = tag.split_once(':')?;
     let seconds: f64 = seconds.replace(':', ".").parse().ok()?;
@@ -50,6 +52,7 @@ fn parse_timestamp(tag: &str) -> Option<u64> {
     (seconds.is_finite() && seconds >= 0.0)
         .then_some(minutes.saturating_add((seconds * 1000.0).round() as u64))
 }
+
 fn parse_result(value: &Value) -> Option<Lyrics> {
     if value["instrumental"] == true {
         return Some(Lyrics {
@@ -76,6 +79,7 @@ fn parse_result(value: &Value) -> Option<Lyrics> {
         ..Default::default()
     })
 }
+
 /// Prefers synced lyrics whose length is close to the song's.
 fn best_match(results: &Value, seconds: u64) -> Option<Lyrics> {
     let close = results.as_array()?.iter().filter(|r| {
@@ -158,6 +162,7 @@ pub async fn fetch(
 mod tests {
     use super::*;
     use serde_json::json;
+
     #[test]
     fn synced_lines_are_read_sorted_and_found_by_time() {
         let lines = parse(
@@ -187,6 +192,7 @@ mod tests {
             (None, Some(0), Some(1), Some(3))
         );
     }
+
     #[test]
     fn broken_lyrics_never_panic() {
         for text in [
@@ -204,6 +210,7 @@ mod tests {
             parse(text);
         }
     }
+
     #[test]
     fn search_prefers_synced_lyrics_of_the_right_length() {
         let results = json!([

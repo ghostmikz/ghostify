@@ -16,100 +16,6 @@ pub struct Art {
     pub large: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Track {
-    pub uri: String,
-    pub name: String,
-    pub artists: Vec<Named>,
-    pub album: Named,
-    pub duration_ms: u64,
-    pub explicit: bool,
-    pub art: Art,
-}
-
-/// A playlist, album or artist shown as a cover with two lines of text.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Card {
-    pub uri: String,
-    pub name: String,
-    pub subtitle: String,
-    pub art: Art,
-    /// Spotify's snapshot ID, which changes with the playlist's songs.
-    pub version: String,
-    pub count: u32,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub enum Repeat {
-    #[default]
-    Off,
-    Context,
-    Track,
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Playback {
-    pub track: Option<Track>,
-    pub playing: bool,
-    pub active: bool,
-    pub position_ms: u64,
-    pub volume: u8,
-    pub shuffle: bool,
-    pub repeat: Repeat,
-    pub context: String,
-}
-
-pub fn uri_kind(uri: &str) -> &str {
-    if uri.ends_with(":collection") {
-        return "collection";
-    }
-    uri.split(':').nth(1).unwrap_or_default()
-}
-pub fn uri_id(uri: &str) -> &str {
-    uri.rsplit(':').next().unwrap_or_default()
-}
-/// Spotify's mix of songs like the given song, album, artist or playlist.
-pub fn radio_uri(seed: &str) -> Option<String> {
-    let kind = uri_kind(seed);
-    let has_radio = matches!(kind, "track" | "album" | "artist" | "playlist");
-    has_radio.then(|| format!("spotify:station:{kind}:{}", uri_id(seed)))
-}
-pub fn is_radio(uri: &str) -> bool {
-    uri_kind(uri) == "station"
-}
-/// Turns a pasted Spotify link or URI into the key of its page, or a song's URI.
-pub fn parse_link(text: &str) -> Option<String> {
-    let text = text.trim();
-    let parts: Vec<&str> = if let Some(uri) = text.strip_prefix("spotify:") {
-        uri.split(':').collect()
-    } else {
-        let address = text
-            .trim_start_matches("https://")
-            .trim_start_matches("http://");
-        let path = address.strip_prefix("open.spotify.com/")?;
-        path.split(['?', '#']).next()?.split('/').collect()
-    };
-    if parts.starts_with(&["collection", "tracks"]) {
-        return Some("liked".into());
-    }
-    // Links can carry a language or an old user name before the part that matters.
-    let (kind, id) = parts
-        .windows(2)
-        .map(|pair| (pair[0], pair[1]))
-        .find(|(kind, _)| matches!(*kind, "track" | "album" | "artist" | "playlist"))?;
-    let is_id = id.len() == 22 && id.bytes().all(|b| b.is_ascii_alphanumeric());
-    is_id.then(|| format!("spotify:{kind}:{id}"))
-}
-fn string_or_empty(value: &Value) -> String {
-    value.as_str().unwrap_or_default().to_owned()
-}
-fn parse_named(value: &Value) -> Named {
-    Named {
-        name: string_or_empty(&value["name"]),
-        uri: string_or_empty(&value["uri"]),
-    }
-}
-
 impl Art {
     pub fn from_images(images: &Value) -> Self {
         let mut sizes: Vec<(u64, String)> = images
@@ -141,6 +47,17 @@ impl Art {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Track {
+    pub uri: String,
+    pub name: String,
+    pub artists: Vec<Named>,
+    pub album: Named,
+    pub duration_ms: u64,
+    pub explicit: bool,
+    pub art: Art,
+}
+
 impl Track {
     pub fn artist_names(&self) -> String {
         self.artists
@@ -149,6 +66,7 @@ impl Track {
             .collect::<Vec<_>>()
             .join(", ")
     }
+
     /// Album pages omit the album from each track, so it can be passed in.
     pub fn from_api(value: &Value, album: Option<&Card>) -> Option<Self> {
         let uri = value["uri"].as_str().filter(|u| !u.is_empty())?;
@@ -179,6 +97,7 @@ impl Track {
         }
         Some(track)
     }
+
     pub fn from_soloist(value: &Value) -> Option<Self> {
         let uri = value["uri"].as_str().filter(|u| !u.is_empty())?;
         let entity = |v: &Value| Named {
@@ -216,6 +135,18 @@ impl Track {
             },
         })
     }
+}
+
+/// A playlist, album or artist shown as a cover with two lines of text.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Card {
+    pub uri: String,
+    pub name: String,
+    pub subtitle: String,
+    pub art: Art,
+    /// Spotify's snapshot ID, which changes with the playlist's songs.
+    pub version: String,
+    pub count: u32,
 }
 
 impl Card {
@@ -257,22 +188,24 @@ impl Card {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Device {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub active: bool,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Repeat {
+    #[default]
+    Off,
+    Context,
+    Track,
 }
-impl Device {
-    pub fn from_api(value: &Value) -> Option<Self> {
-        Some(Self {
-            id: value["id"].as_str()?.to_owned(),
-            name: string_or_empty(&value["name"]),
-            kind: string_or_empty(&value["type"]),
-            active: value["is_active"].as_bool().unwrap_or(false),
-        })
-    }
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Playback {
+    pub track: Option<Track>,
+    pub playing: bool,
+    pub active: bool,
+    pub position_ms: u64,
+    pub volume: u8,
+    pub shuffle: bool,
+    pub repeat: Repeat,
+    pub context: String,
 }
 
 impl Playback {
@@ -295,6 +228,7 @@ impl Playback {
             context: string_or_empty(&state["context"]["uri"]),
         }
     }
+
     pub fn from_soloist(state: &Value, now_ms: u64) -> Self {
         let position = &state["position"];
         let speed = position["speed"].as_f64().unwrap_or(0.0).clamp(0.0, 4.0);
@@ -329,6 +263,82 @@ impl Playback {
             },
             context: string_or_empty(&state["context"]["uri"]),
         }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub active: bool,
+}
+
+impl Device {
+    pub fn from_api(value: &Value) -> Option<Self> {
+        Some(Self {
+            id: value["id"].as_str()?.to_owned(),
+            name: string_or_empty(&value["name"]),
+            kind: string_or_empty(&value["type"]),
+            active: value["is_active"].as_bool().unwrap_or(false),
+        })
+    }
+}
+
+pub fn uri_kind(uri: &str) -> &str {
+    if uri.ends_with(":collection") {
+        return "collection";
+    }
+    uri.split(':').nth(1).unwrap_or_default()
+}
+
+pub fn uri_id(uri: &str) -> &str {
+    uri.rsplit(':').next().unwrap_or_default()
+}
+
+/// Spotify's mix of songs like the given song, album, artist or playlist.
+pub fn radio_uri(seed: &str) -> Option<String> {
+    let kind = uri_kind(seed);
+    let has_radio = matches!(kind, "track" | "album" | "artist" | "playlist");
+    has_radio.then(|| format!("spotify:station:{kind}:{}", uri_id(seed)))
+}
+
+pub fn is_radio(uri: &str) -> bool {
+    uri_kind(uri) == "station"
+}
+
+/// Turns a pasted Spotify link or URI into the key of its page, or a song's URI.
+pub fn parse_link(text: &str) -> Option<String> {
+    let text = text.trim();
+    let parts: Vec<&str> = if let Some(uri) = text.strip_prefix("spotify:") {
+        uri.split(':').collect()
+    } else {
+        let address = text
+            .trim_start_matches("https://")
+            .trim_start_matches("http://");
+        let path = address.strip_prefix("open.spotify.com/")?;
+        path.split(['?', '#']).next()?.split('/').collect()
+    };
+    if parts.starts_with(&["collection", "tracks"]) {
+        return Some("liked".into());
+    }
+    // Links can carry a language or an old user name before the part that matters.
+    let (kind, id) = parts
+        .windows(2)
+        .map(|pair| (pair[0], pair[1]))
+        .find(|(kind, _)| matches!(*kind, "track" | "album" | "artist" | "playlist"))?;
+    let is_id = id.len() == 22 && id.bytes().all(|b| b.is_ascii_alphanumeric());
+    is_id.then(|| format!("spotify:{kind}:{id}"))
+}
+
+fn string_or_empty(value: &Value) -> String {
+    value.as_str().unwrap_or_default().to_owned()
+}
+
+fn parse_named(value: &Value) -> Named {
+    Named {
+        name: string_or_empty(&value["name"]),
+        uri: string_or_empty(&value["uri"]),
     }
 }
 
@@ -375,6 +385,7 @@ mod tests {
         state["position"]["speed"] = json!(0);
         assert_eq!(Playback::from_soloist(&state, 99_000).position_ms, 1000);
     }
+
     #[test]
     fn odd_responses_become_blanks_instead_of_failures() {
         assert!(Track::from_api(&json!(null), None).is_none());
@@ -383,6 +394,7 @@ mod tests {
         assert!(track.art == Art::default());
         assert!(Playback::from_soloist(&json!({}), 5).track.is_none());
     }
+
     #[test]
     fn covers_pick_the_smallest_that_is_big_enough() {
         let art = Art::from_images(

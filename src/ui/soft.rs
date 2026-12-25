@@ -55,6 +55,7 @@ pub fn wave_mesh(
     }
     mesh
 }
+
 /// How much of a blurred edge has begun `away` from it: from 0 above to 1 below.
 fn part_below(away: f32) -> f32 {
     1.0 / (1.0 + (-1.7 * away).exp())
@@ -95,6 +96,7 @@ pub fn bars_mesh(
     }
     mesh
 }
+
 /// The light of a blurred bar from its left to its right, brightest in the middle.
 pub fn side_blur_texture(ctx: &egui::Context, id: &str, bar_width: f32, blur: u8) -> TextureId {
     const PIXELS: usize = 64;
@@ -118,6 +120,7 @@ pub fn side_blur_texture(ctx: &egui::Context, id: &str, bar_width: f32, blur: u8
     ctx.data_mut(|d| d.insert_temp::<Kept>(id, (made_for, texture)));
     shown
 }
+
 /// The light of a blurred bar this far from its middle. Both are parts of the blur's spread.
 fn light_across(from_middle: f32, width: f32) -> f32 {
     part_below(from_middle + width / 2.0) - part_below(from_middle - width / 2.0)
@@ -126,6 +129,7 @@ fn light_across(from_middle: f32, width: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn a_blurred_wave_is_brightest_at_its_line_and_dark_above_it() {
         let points = [pos2(0.0, 50.0), pos2(10.0, 50.0), pos2(20.0, 50.0)];
@@ -136,6 +140,7 @@ mod tests {
         assert_eq!(light(13), white(0.1).a());
         assert!(mesh.is_valid());
     }
+
     #[test]
     fn a_blurred_bar_fades_in_at_its_top_and_ends_at_its_bottom() {
         let bar = Rect::from_min_max(pos2(20.0, 30.0), pos2(40.0, 100.0));
@@ -147,6 +152,7 @@ mod tests {
         assert_eq!(mesh.calc_bounds().bottom(), bar.bottom());
         assert!(mesh.is_valid());
     }
+
     #[test]
     fn blur_spreads_the_light_of_a_bar_without_losing_any() {
         for width in [0.3, 1.0, 4.0] {

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 pub fn is_installed() -> bool {
     find_program().is_some()
 }
+
 /// The normal installer and the Microsoft Store put it in different places.
 fn find_program() -> Option<PathBuf> {
     [
@@ -15,6 +16,7 @@ fn find_program() -> Option<PathBuf> {
     // The Store's file is a link that `exists` can't follow.
     .find(|path| path.symlink_metadata().is_ok())
 }
+
 pub fn open() -> std::io::Result<()> {
     let program =
         find_program().ok_or_else(|| std::io::Error::other("Spotify's app isn't installed"))?;

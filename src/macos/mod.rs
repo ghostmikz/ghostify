@@ -9,15 +9,14 @@ pub mod sign_in;
 pub mod spotify_app;
 pub mod tray;
 
+use super::unix;
 pub use super::unix::{
     PLAYER_FILE, ask_to_stop, hide_console, make_runnable, private_dir, unpack_player,
 };
-pub use instance::raise_running_instance;
-pub use main_thread::rest;
-
-use super::unix;
 use crate::store::Dirs;
 use anyhow::Context;
+pub use instance::raise_running_instance;
+pub use main_thread::rest;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSAlert, NSApplication};
 use objc2_foundation::{NSString, ns_string};
@@ -57,6 +56,7 @@ pub fn spawn_player(command: &mut Command) -> std::io::Result<Child> {
     }
     Ok(child)
 }
+
 fn guard(player: u32) -> std::io::Result<()> {
     static GUARD: Mutex<Option<std::process::Child>> = Mutex::new(None);
     let guard = start_guard(player)?;
@@ -70,6 +70,7 @@ fn guard(player: u32) -> std::io::Result<()> {
     }
     Ok(())
 }
+
 /// macOS doesn't tell programs that their parent died, so a tiny script waits for it: its input ends
 /// when Ghostify does.
 fn start_guard(player: u32) -> std::io::Result<std::process::Child> {
@@ -92,14 +93,20 @@ pub fn dirs() -> anyhow::Result<Dirs> {
         cache: library.join("Caches/Ghostify"),
     })
 }
+
 pub fn wait_for_screen(_: bool) {}
+
 pub fn skip_window_animations() {}
+
 pub fn keep_off_screen(_: bool) {}
+
 pub fn ignore_raw_mouse_movement() {}
+
 /// Whether a minimized window can be brought back.
 pub fn can_unminimize() -> bool {
     true
 }
+
 pub fn computer_name() -> String {
     let mut name = [0u8; 256];
     unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len() - 1) };
@@ -108,6 +115,7 @@ pub fn computer_name() -> String {
         .trim_end_matches(".local")
         .to_owned()
 }
+
 /// Tells the user why there is no window.
 pub fn show_error(text: &str) {
     let Some(main_thread) = MainThreadMarker::new() else {
@@ -120,6 +128,7 @@ pub fn show_error(text: &str) {
     alert.setInformativeText(&NSString::from_str(text));
     alert.runModal();
 }
+
 pub fn open_in_browser(url: &str) -> std::io::Result<()> {
     unix::open_with("open", url)
 }

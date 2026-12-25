@@ -11,12 +11,14 @@ const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Star
 pub struct Autostart {
     name: String,
 }
+
 impl Autostart {
     pub fn new(_config: &Path) -> Self {
         Self {
             name: "Ghostify".into(),
         }
     }
+
     /// Read each time, since Windows' own settings can change it too.
     pub fn is_on(&self) -> bool {
         let is_listed = CURRENT_USER
@@ -30,6 +32,7 @@ impl Autostart {
             .is_ok_and(|value| value.first().is_some_and(|first| first % 2 == 1));
         is_listed && !is_blocked
     }
+
     pub fn turn_on(&self) -> std::io::Result<()> {
         let program = std::env::current_exe()?;
         CURRENT_USER
@@ -37,9 +40,11 @@ impl Autostart {
             .set_string(&self.name, format!("\"{}\" {IN_TRAY}", program.display()))?;
         self.forget(APPROVED)
     }
+
     pub fn turn_off(&self) -> std::io::Result<()> {
         self.forget(STARTUP_APPS)
     }
+
     fn forget(&self, list: &str) -> std::io::Result<()> {
         let removed = CURRENT_USER
             .options()
@@ -57,6 +62,7 @@ impl Autostart {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn opening_at_login_can_be_switched_on_and_off() {
         let autostart = Autostart {

@@ -80,6 +80,7 @@ impl App {
         y += 12.0;
         self.dashboard_hint(ui, pos2(center.x, y));
     }
+
     fn waiting_for_browser(&mut self, ui: &mut Ui, at: Pos2) {
         text_line(
             ui,
@@ -107,9 +108,10 @@ impl App {
             self.sign_in_delay = None;
         }
     }
+
     fn submit_client_id(&mut self) {
         let id = self.client_id.trim().to_lowercase();
-        if spotify::valid_client_id(&id) {
+        if spotify::is_valid_client_id(&id) {
             self.settings.client_id = id.clone();
             self.save_settings();
             self.sign_in_error = None;
@@ -121,6 +123,7 @@ impl App {
                 Some("A Client ID is 32 letters and numbers. Copy it from your app's page.".into());
         }
     }
+
     fn dashboard_hint(&mut self, ui: &mut Ui, at: Pos2) {
         text_line(
             ui,

@@ -4,6 +4,11 @@ use serde_json::Value;
 use std::{process::Stdio, time::Duration};
 use tokio::{io::AsyncReadExt, process::Command};
 
+/// `Internal` keeps the desktop from showing its microphone icon.
+const RECORDER_PROPERTIES: &str = "{ media.class=Stream/Input/Audio/Internal \
+    node.name=ghostify-visualizer node.passive=true node.dont-reconnect=true \
+    node.dont-fallback=true }";
+
 async fn find_stream(pid: u32) -> Option<u64> {
     let output = tokio::time::timeout(
         Duration::from_secs(4),
@@ -14,6 +19,7 @@ async fn find_stream(pid: u32) -> Option<u64> {
     .ok()?;
     stream_serial(&serde_json::from_slice(&output.stdout).ok()?, pid)
 }
+
 fn stream_serial(dump: &Value, pid: u32) -> Option<u64> {
     let same = |v: &Value| {
         v.as_u64() == Some(pid.into()) || v.as_str().and_then(|s| s.parse().ok()) == Some(pid)
@@ -43,10 +49,6 @@ fn stream_serial(dump: &Value, pid: u32) -> Option<u64> {
             .then(|| properties["object.serial"].as_u64())?
     })
 }
-/// `Internal` keeps the desktop from showing its microphone icon.
-const RECORDER_PROPERTIES: &str = "{ media.class=Stream/Input/Audio/Internal \
-    node.name=ghostify-visualizer node.passive=true node.dont-reconnect=true \
-    node.dont-fallback=true }";
 
 pub async fn record(tap: &AudioTap, pid: u32) -> anyhow::Result<()> {
     let serial = find_stream(pid)

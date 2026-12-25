@@ -17,22 +17,28 @@ struct TrayIcon {
     flags: Arc<TrayFlags>,
     pixmap: Vec<ksni::Icon>,
 }
+
 impl ksni::Tray for TrayIcon {
     fn id(&self) -> String {
         "dev.ghostmikz.Ghostify".into()
     }
+
     fn title(&self) -> String {
         "Ghostify".into()
     }
+
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
         self.pixmap.clone()
     }
+
     fn activate(&mut self, _: i32, _: i32) {
         self.remote.act(TrayAction::Open);
     }
+
     fn watcher_online(&self) {
         self.flags.visible.store(true, Ordering::Relaxed);
     }
+
     fn watcher_offline(&self, _: ksni::OfflineReason) -> bool {
         // Reopen a hidden window, since the user can't reach it any more.
         if self.flags.visible.swap(false, Ordering::Relaxed) {
@@ -40,6 +46,7 @@ impl ksni::Tray for TrayIcon {
         }
         true
     }
+
     fn menu(&self) -> Vec<MenuItem<Self>> {
         let item = |label: &str, action: Option<TrayAction>| {
             MenuItem::from(StandardItem {
@@ -127,23 +134,29 @@ mod tests {
     use std::time::Duration;
 
     struct Watcher;
+
     #[zbus::interface(name = "org.kde.StatusNotifierWatcher", crate = "mpris_server::zbus")]
     impl Watcher {
         fn register_status_notifier_item(&self, _service: String) {}
+
         fn register_status_notifier_host(&self, _service: String) {}
+
         #[zbus(property)]
         fn registered_status_notifier_items(&self) -> Vec<String> {
             vec![]
         }
+
         #[zbus(property)]
         fn is_status_notifier_host_registered(&self) -> bool {
             true
         }
+
         #[zbus(property)]
         fn protocol_version(&self) -> i32 {
             0
         }
     }
+
     /// Run on a bus of its own: dbus-run-session -- cargo test tray_that -- --ignored
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs an empty session bus"]

@@ -42,10 +42,42 @@ const SONGS: [(&str, &str, &str, usize); 8] = [
         1,
     ),
 ];
+/// How long a scene runs before its picture is taken.
+pub const SHOT_DELAY: Duration = Duration::from_millis(1500);
+const SCENES: [&str; 26] = [
+    "home",
+    "playlist",
+    "library",
+    "search",
+    "settings",
+    "player",
+    "lyrics",
+    "queue",
+    "lyricsqueue",
+    "wave",
+    "glow",
+    "mini",
+    "setup",
+    "signin",
+    "vinyl",
+    "vinylwords",
+    "poster",
+    "posterwords",
+    "select",
+    "dialog",
+    "failed",
+    "replay",
+    "album",
+    "artist",
+    "drag",
+    "dragto",
+];
+
 pub struct Pretend {
     pub tracks: Vec<Track>,
     pub cards: Vec<Card>,
 }
+
 impl Pretend {
     fn new(folder: &str) -> Self {
         let art = |n: usize| {
@@ -94,6 +126,7 @@ impl Pretend {
             .collect();
         Self { tracks, cards }
     }
+
     /// The pages a scene shows, by their keys.
     fn pages(&self, name: &str, playlists: &[Card]) -> Vec<(String, Content)> {
         let Self { tracks, cards } = self;
@@ -182,36 +215,6 @@ struct Demo {
     done: Arc<AtomicUsize>,
     scenes: Vec<String>,
 }
-/// How long a scene runs before its picture is taken.
-pub const SHOT_DELAY: Duration = Duration::from_millis(1500);
-const SCENES: [&str; 26] = [
-    "home",
-    "playlist",
-    "library",
-    "search",
-    "settings",
-    "player",
-    "lyrics",
-    "queue",
-    "lyricsqueue",
-    "wave",
-    "glow",
-    "mini",
-    "setup",
-    "signin",
-    "vinyl",
-    "vinylwords",
-    "poster",
-    "posterwords",
-    "select",
-    "dialog",
-    "failed",
-    "replay",
-    "album",
-    "artist",
-    "drag",
-    "dragto",
-];
 
 impl Demo {
     fn set(&mut self, ctx: &egui::Context) {
@@ -261,72 +264,12 @@ impl Demo {
         );
     }
 }
-/// Checks that windows keep the size they are given and that the mini player remembers its own.
-fn check_sizes(windows: Windows, ctx: egui::Context) {
-    std::thread::spawn(move || {
-        let nap = |ms| std::thread::sleep(Duration::from_millis(ms));
-        let resize = |id, size: [f32; 2]| {
-            ctx.send_viewport_cmd_to(id, ViewportCommand::InnerSize(size.into()));
-            ctx.request_repaint_of(id);
-            nap(900);
-        };
-        nap(1500);
-        resize(egui::ViewportId::ROOT, [1000.0, 700.0]);
-        println!(
-            "main after asking for 1000 x 700: {:?}",
-            windows.app().window_sizes().main
-        );
-        for size in [[220.0, 220.0], [340.0, 80.0], [340.0, 452.0], [300.0, 90.0]] {
-            resize(crate::ui::mini_viewport_id(), size);
-            println!(
-                "mini after asking for {size:?}: {:?}",
-                windows.app().window_sizes().mini
-            );
-        }
-        windows.app().demo_mini(&ctx, false);
-        nap(900);
-        println!("closed: {}", !windows.app().mini_open());
-        windows.app().demo_mini(&ctx, true);
-        nap(1500);
-        println!("mini opened again: {:?}", windows.app().window_sizes().mini);
-        std::process::exit(0);
-    });
-}
-fn check_windows(windows: Windows, ctx: egui::Context) {
-    std::thread::spawn(move || {
-        let age = || windows.app().frame_age();
-        let nap = |ms| std::thread::sleep(Duration::from_millis(ms));
-        windows.app().demo_spinning_record();
-        nap(1500);
-        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::Minimized(true));
-        ctx.request_repaint_of(egui::ViewportId::ROOT);
-        nap(1500);
-        let ages: Vec<f32> = (0..60)
-            .map(|_| {
-                nap(33);
-                age()
-            })
-            .collect();
-        println!(
-            "big window hidden: mini frames are {:.0} ms old on average, {:.0} ms at worst",
-            ages.iter().sum::<f32>() / ages.len() as f32 * 1000.0,
-            ages.iter().copied().fold(0.0, f32::max) * 1000.0
-        );
-        ctx.send_viewport_cmd_to(crate::ui::mini_viewport_id(), ViewportCommand::Close);
-        ctx.request_repaint_of(crate::ui::mini_viewport_id());
-        nap(2500);
-        let open = windows.app().mini_open();
-        println!(
-            "after closing: mini open {open}, last frame {:.1} s ago",
-            age()
-        );
-        std::process::exit(0);
-    });
-}
+
 impl eframe::App for Demo {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.windows.logic(ctx, frame);
     }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if self.done.load(Ordering::SeqCst) > self.scene {
@@ -377,6 +320,71 @@ impl eframe::App for Demo {
         }
     }
 }
+
+/// Checks that windows keep the size they are given and that the mini player remembers its own.
+fn check_sizes(windows: Windows, ctx: egui::Context) {
+    std::thread::spawn(move || {
+        let nap = |ms| std::thread::sleep(Duration::from_millis(ms));
+        let resize = |id, size: [f32; 2]| {
+            ctx.send_viewport_cmd_to(id, ViewportCommand::InnerSize(size.into()));
+            ctx.request_repaint_of(id);
+            nap(900);
+        };
+        nap(1500);
+        resize(egui::ViewportId::ROOT, [1000.0, 700.0]);
+        println!(
+            "main after asking for 1000 x 700: {:?}",
+            windows.app().window_sizes().main
+        );
+        for size in [[220.0, 220.0], [340.0, 80.0], [340.0, 452.0], [300.0, 90.0]] {
+            resize(crate::ui::mini_viewport_id(), size);
+            println!(
+                "mini after asking for {size:?}: {:?}",
+                windows.app().window_sizes().mini
+            );
+        }
+        windows.app().demo_mini(&ctx, false);
+        nap(900);
+        println!("closed: {}", !windows.app().mini_open());
+        windows.app().demo_mini(&ctx, true);
+        nap(1500);
+        println!("mini opened again: {:?}", windows.app().window_sizes().mini);
+        std::process::exit(0);
+    });
+}
+
+fn check_windows(windows: Windows, ctx: egui::Context) {
+    std::thread::spawn(move || {
+        let age = || windows.app().frame_age();
+        let nap = |ms| std::thread::sleep(Duration::from_millis(ms));
+        windows.app().demo_spinning_record();
+        nap(1500);
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::Minimized(true));
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+        nap(1500);
+        let ages: Vec<f32> = (0..60)
+            .map(|_| {
+                nap(33);
+                age()
+            })
+            .collect();
+        println!(
+            "big window hidden: mini frames are {:.0} ms old on average, {:.0} ms at worst",
+            ages.iter().sum::<f32>() / ages.len() as f32 * 1000.0,
+            ages.iter().copied().fold(0.0, f32::max) * 1000.0
+        );
+        ctx.send_viewport_cmd_to(crate::ui::mini_viewport_id(), ViewportCommand::Close);
+        ctx.request_repaint_of(crate::ui::mini_viewport_id());
+        nap(2500);
+        let open = windows.app().mini_open();
+        println!(
+            "after closing: mini open {open}, last frame {:.1} s ago",
+            age()
+        );
+        std::process::exit(0);
+    });
+}
+
 pub fn run(dirs: Dirs, options: eframe::NativeOptions) -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let (covers, out) = (args[2].clone(), PathBuf::from(&args[3]));

@@ -7,69 +7,37 @@ use super::{
 use eframe::egui::{Painter, TextureHandle};
 use std::f32::consts::TAU;
 
-/// The part of an animation between `start` and `end`, stretched to 0..1.
-fn stretch(t: f32, start: f32, end: f32) -> f32 {
-    ((t - start) / (end - start)).clamp(0.0, 1.0)
-}
-
 const OPENING_SECONDS: f32 = 0.42;
 /// After a late frame the player goes on from where it was, instead of skipping the animation.
 const LONGEST_STEP: f32 = 0.05;
-
-/// How far the full player has opened, from 0 to 1.
-pub fn animate_opening(ctx: &egui::Context, is_open: bool) -> f32 {
-    let (now, dt) = ctx.input(|i| (i.time, i.stable_dt));
-    let end = if is_open { 1.0 } else { 0.0 };
-    let id = Id::unique("open");
-    let (mut part, drawn_at) = ctx
-        .data(|d| d.get_temp::<(f32, f64)>(id))
-        .unwrap_or((end, now));
-    let step = ((now - drawn_at) as f32).min(dt).min(LONGEST_STEP) / OPENING_SECONDS;
-    part = if is_open { part + step } else { part - step }.clamp(0.0, 1.0);
-    ctx.data_mut(|d| d.insert_temp(id, (part, now)));
-    if part != end {
-        ctx.request_repaint();
-    }
-    ease_in_out(part)
-}
-
 const SWAP_SECONDS: f32 = 1.5;
 /// The arm waits beside the record until this part of the swap.
 const ARM_RETURNS: f32 = 0.74;
+const BURST_SECONDS: f32 = 0.7;
+const SPARKS: u8 = 10;
+const FLIGHT_SECONDS: f32 = 0.42;
+/// How long nothing may play before the ghost falls asleep.
+const SLEEPS_AFTER: Duration = Duration::from_secs(60);
+const EYE_STEPS: f32 = 16.0;
+const OPEN_EYES: [&str; 2] = [
+    " M45.5,56.5 a3.1,4.6 0 1,0 6.2,0 a3.1,4.6 0 1,0 -6.2,0 Z",
+    " M59,56.5 a3.1,4.6 0 1,0 6.2,0 a3.1,4.6 0 1,0 -6.2,0 Z",
+];
+const EYE_CENTERS: [f32; 2] = [48.6, 62.1];
 
 /// What a record looked like, kept while it slides away.
 pub struct OldRecord {
     pub wax: Option<TextureHandle>,
     pub cover: Option<Arc<Cover>>,
 }
+
 #[derive(Default)]
 pub struct RecordSwap {
     album: String,
     last_cover: Option<Arc<Cover>>,
     old: Option<(OldRecord, Instant)>,
 }
-/// Where a sliding record is. Distances are in record radii.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Slide {
-    pub offset: f32,
-    pub turn: f32,
-    pub opacity: f32,
-}
-impl Slide {
-    const RESTING: Self = Self {
-        offset: 0.0,
-        turn: 0.0,
-        opacity: 1.0,
-    };
-    /// `away` is 0 on the turntable and 1 when gone. `side` is -1 for left and 1 for right.
-    fn new(away: f32, side: f32) -> Self {
-        Self {
-            offset: side * away * 2.6,
-            turn: side * away * 2.6,
-            opacity: 1.0 - stretch(away, 0.45, 1.0),
-        }
-    }
-}
+
 impl RecordSwap {
     /// `is_visible` says whether the last record was on screen just before this one.
     pub fn update(
@@ -98,24 +66,30 @@ impl RecordSwap {
             self.old = Some((old, Instant::now()));
         }
     }
+
     pub fn remember_cover(&mut self, cover: Option<Arc<Cover>>) {
         self.last_cover = cover;
     }
+
     fn progress(&self) -> Option<f32> {
         let (_, at) = self.old.as_ref()?;
         Some((at.elapsed().as_secs_f32() / SWAP_SECONDS).min(1.0))
     }
+
     pub fn is_running(&self) -> bool {
         self.old.is_some()
     }
+
     pub fn is_arm_away(&self) -> bool {
         self.progress().is_some_and(|t| t < ARM_RETURNS)
     }
+
     pub fn outgoing(&self) -> Option<(&OldRecord, Slide)> {
         let away = stretch(self.progress()?, 0.15, 0.57).powi(2);
         let (record, _) = self.old.as_ref()?;
         (away < 1.0).then(|| (record, Slide::new(away, -1.0)))
     }
+
     pub fn incoming(&self) -> Slide {
         self.progress().map_or(Slide::RESTING, |t| {
             Slide::new(1.0 - ease_out(stretch(t, 0.27, 0.77)), 1.0)
@@ -123,49 +97,43 @@ impl RecordSwap {
     }
 }
 
-const BURST_SECONDS: f32 = 0.7;
-const SPARKS: u8 = 10;
+/// Where a sliding record is. Distances are in record radii.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Slide {
+    pub offset: f32,
+    pub turn: f32,
+    pub opacity: f32,
+}
+
+impl Slide {
+    const RESTING: Self = Self {
+        offset: 0.0,
+        turn: 0.0,
+        opacity: 1.0,
+    };
+
+    /// `away` is 0 on the turntable and 1 when gone. `side` is -1 for left and 1 for right.
+    fn new(away: f32, side: f32) -> Self {
+        Self {
+            offset: side * away * 2.6,
+            turn: side * away * 2.6,
+            opacity: 1.0 - stretch(away, 0.45, 1.0),
+        }
+    }
+}
 
 /// The song that was just liked, and when.
 pub struct LikeBurst {
     pub uri: String,
     pub started_at: Instant,
 }
+
 impl LikeBurst {
     pub fn progress(&self, uri: &str) -> Option<f32> {
         let t = self.started_at.elapsed().as_secs_f32() / BURST_SECONDS;
         (self.uri == uri && t < 1.0).then_some(t)
     }
 }
-/// The star shrinks, pops past its size and settles.
-pub fn star_scale(t: f32) -> f32 {
-    if t < 0.32 {
-        egui::lerp(0.6..=1.28, ease_out(t / 0.32))
-    } else {
-        egui::lerp(1.28..=1.0, ease_out(stretch(t, 0.32, 0.8)))
-    }
-}
-pub fn paint_sparks(painter: &Painter, center: Pos2, star: f32, t: f32) {
-    // Sparks around a small star would be too tiny to see.
-    let unit = star.max(20.0);
-    for i in 0..SPARKS {
-        let is_red = i % 2 == 1;
-        let (reach, size, color) = if is_red {
-            (1.3, 0.11, ACCENT)
-        } else {
-            (1.0, 0.085, fg())
-        };
-        let distance = unit * egui::lerp(0.35..=reach, ease_out(t));
-        let direction = Vec2::angled(f32::from(i) / f32::from(SPARKS) * TAU);
-        painter.circle_filled(
-            center + direction * distance,
-            unit * size * (1.0 - t * t),
-            color,
-        );
-    }
-}
-
-const FLIGHT_SECONDS: f32 = 0.42;
 
 /// A cover on its way from the tile that was clicked to the top of its page.
 pub struct CoverFlight {
@@ -176,11 +144,13 @@ pub struct CoverFlight {
     /// Where the page wants its cover, once the page has loaded.
     pub target: Option<Rect>,
 }
+
 impl CoverFlight {
     fn progress(&self) -> f32 {
         (self.started_at.elapsed().as_secs_f32() / FLIGHT_SECONDS).min(1.0)
     }
 }
+
 impl App {
     pub fn start_cover_flight(&mut self, card: &Card, from: Rect) {
         self.cover_flight = self
@@ -195,6 +165,7 @@ impl App {
                 target: None,
             });
     }
+
     /// Tells the flying cover where to land. Returns whether it is still drawn instead of the
     /// page's own cover, which may take longer to load.
     pub fn guide_cover_flight(&mut self, page: &str, target: Rect, own_cover: &str) -> bool {
@@ -208,6 +179,7 @@ impl App {
         }
         self.cover_flight.is_some()
     }
+
     /// `landing` is used until the page has loaded.
     pub fn paint_cover_flight(&mut self, ui: &Ui, page: &str, landing: Rect) {
         let has_failed = self.pages.get(page).is_some_and(|p| p.error.is_some());
@@ -233,24 +205,6 @@ impl App {
         }
     }
 }
-/// The shadow under the cover at the top of a page.
-pub fn cover_shadow(strength: f32) -> egui::Shadow {
-    egui::Shadow {
-        offset: [0, 10],
-        blur: 34,
-        spread: 0,
-        color: Color32::from_black_alpha((120.0 * strength) as u8),
-    }
-}
-
-/// How long nothing may play before the ghost falls asleep.
-const SLEEPS_AFTER: Duration = Duration::from_secs(60);
-const EYE_STEPS: f32 = 16.0;
-const OPEN_EYES: [&str; 2] = [
-    " M45.5,56.5 a3.1,4.6 0 1,0 6.2,0 a3.1,4.6 0 1,0 -6.2,0 Z",
-    " M59,56.5 a3.1,4.6 0 1,0 6.2,0 a3.1,4.6 0 1,0 -6.2,0 Z",
-];
-const EYE_CENTERS: [f32; 2] = [48.6, 62.1];
 
 pub struct SleepyGhost {
     pub last_played_at: Instant,
@@ -258,6 +212,7 @@ pub struct SleepyGhost {
     /// 0 is open and 1 is closed.
     eyelids: f32,
 }
+
 impl Default for SleepyGhost {
     fn default() -> Self {
         Self {
@@ -267,12 +222,14 @@ impl Default for SleepyGhost {
         }
     }
 }
+
 impl SleepyGhost {
     /// `None` while awake.
     fn sleeping_for(&self) -> Option<f32> {
         let quiet = self.last_played_at.elapsed();
         (quiet >= SLEEPS_AFTER).then(|| (quiet - SLEEPS_AFTER).as_secs_f32())
     }
+
     fn update(&mut self) {
         let dt = self.updated_at.elapsed().as_secs_f32().min(0.1);
         self.updated_at = Instant::now();
@@ -281,6 +238,7 @@ impl SleepyGhost {
             None => (self.eyelids - dt / 0.22).max(0.0),
         };
     }
+
     /// `None` when fast asleep, so a quiet app uses no battery.
     fn next_repaint(&self) -> Option<Duration> {
         let is_awake = self.sleeping_for().is_none();
@@ -291,45 +249,7 @@ impl SleepyGhost {
         (is_awake || self.eyelids < 1.0).then_some(Duration::ZERO)
     }
 }
-/// One slow, drowsy blink, and then the eyes gently close.
-fn eyelids_after(seconds: f32) -> f32 {
-    if seconds >= 2.5 {
-        return 1.0;
-    }
-    let blink = ease_in_out(stretch(seconds, 0.0, 0.5)) * 0.9;
-    let reopened = ease_in_out(stretch(seconds, 0.5, 1.1)) * 0.75;
-    let closed = ease_in_out(stretch(seconds, 1.5, 2.5)) * 0.85;
-    blink - reopened + closed
-}
-/// The open eyes are holes, so closing ones replace them.
-fn sleepy_svg(logo: &str, eyelids: f32, tile_color: &str) -> String {
-    let mut svg = logo.to_owned();
-    for eye in OPEN_EYES {
-        svg = svg.replace(eye, "");
-    }
-    // The upper lid comes down until it meets the lower one in a small smile.
-    let half_width = egui::lerp(3.1..=3.6, eyelids);
-    let upper = egui::lerp(-6.13..=4.4, eyelids);
-    let lower = egui::lerp(6.13..=4.4, eyelids);
-    let thickness = 2.4 * eyelids;
-    let eyes: String = EYE_CENTERS
-        .iter()
-        .map(|x| {
-            let (left, right) = (x - half_width, x + half_width);
-            format!(
-                "<path d=\"M{left},56.5 C{left},{} {right},{} {right},56.5 \
-                 C{right},{} {left},{} {left},56.5 Z\" fill=\"{tile_color}\" \
-                 stroke=\"{tile_color}\" stroke-width=\"{thickness}\" \
-                 stroke-linejoin=\"round\"/>",
-                56.5 + upper,
-                56.5 + upper,
-                56.5 + lower,
-                56.5 + lower,
-            )
-        })
-        .collect();
-    svg.replace("</g></g></svg>", &format!("{eyes}</g></g></svg>"))
-}
+
 impl App {
     pub fn logo(&mut self, ui: &Ui, center: Pos2, size: f32) {
         self.ghost.update();
@@ -394,6 +314,108 @@ impl App {
             self.ghost.last_played_at = Instant::now() - SLEEPS_AFTER - Duration::from_secs(5);
         }
     }
+}
+
+/// The part of an animation between `start` and `end`, stretched to 0..1.
+fn stretch(t: f32, start: f32, end: f32) -> f32 {
+    ((t - start) / (end - start)).clamp(0.0, 1.0)
+}
+
+/// How far the full player has opened, from 0 to 1.
+pub fn animate_opening(ctx: &egui::Context, is_open: bool) -> f32 {
+    let (now, dt) = ctx.input(|i| (i.time, i.stable_dt));
+    let end = if is_open { 1.0 } else { 0.0 };
+    let id = Id::unique("open");
+    let (mut part, drawn_at) = ctx
+        .data(|d| d.get_temp::<(f32, f64)>(id))
+        .unwrap_or((end, now));
+    let step = ((now - drawn_at) as f32).min(dt).min(LONGEST_STEP) / OPENING_SECONDS;
+    part = if is_open { part + step } else { part - step }.clamp(0.0, 1.0);
+    ctx.data_mut(|d| d.insert_temp(id, (part, now)));
+    if part != end {
+        ctx.request_repaint();
+    }
+    ease_in_out(part)
+}
+
+/// The star shrinks, pops past its size and settles.
+pub fn star_scale(t: f32) -> f32 {
+    if t < 0.32 {
+        egui::lerp(0.6..=1.28, ease_out(t / 0.32))
+    } else {
+        egui::lerp(1.28..=1.0, ease_out(stretch(t, 0.32, 0.8)))
+    }
+}
+
+pub fn paint_sparks(painter: &Painter, center: Pos2, star: f32, t: f32) {
+    // Sparks around a small star would be too tiny to see.
+    let unit = star.max(20.0);
+    for i in 0..SPARKS {
+        let is_red = i % 2 == 1;
+        let (reach, size, color) = if is_red {
+            (1.3, 0.11, ACCENT)
+        } else {
+            (1.0, 0.085, fg())
+        };
+        let distance = unit * egui::lerp(0.35..=reach, ease_out(t));
+        let direction = Vec2::angled(f32::from(i) / f32::from(SPARKS) * TAU);
+        painter.circle_filled(
+            center + direction * distance,
+            unit * size * (1.0 - t * t),
+            color,
+        );
+    }
+}
+
+/// The shadow under the cover at the top of a page.
+pub fn cover_shadow(strength: f32) -> egui::Shadow {
+    egui::Shadow {
+        offset: [0, 10],
+        blur: 34,
+        spread: 0,
+        color: Color32::from_black_alpha((120.0 * strength) as u8),
+    }
+}
+
+/// One slow, drowsy blink, and then the eyes gently close.
+fn eyelids_after(seconds: f32) -> f32 {
+    if seconds >= 2.5 {
+        return 1.0;
+    }
+    let blink = ease_in_out(stretch(seconds, 0.0, 0.5)) * 0.9;
+    let reopened = ease_in_out(stretch(seconds, 0.5, 1.1)) * 0.75;
+    let closed = ease_in_out(stretch(seconds, 1.5, 2.5)) * 0.85;
+    blink - reopened + closed
+}
+
+/// The open eyes are holes, so closing ones replace them.
+fn sleepy_svg(logo: &str, eyelids: f32, tile_color: &str) -> String {
+    let mut svg = logo.to_owned();
+    for eye in OPEN_EYES {
+        svg = svg.replace(eye, "");
+    }
+    // The upper lid comes down until it meets the lower one in a small smile.
+    let half_width = egui::lerp(3.1..=3.6, eyelids);
+    let upper = egui::lerp(-6.13..=4.4, eyelids);
+    let lower = egui::lerp(6.13..=4.4, eyelids);
+    let thickness = 2.4 * eyelids;
+    let eyes: String = EYE_CENTERS
+        .iter()
+        .map(|x| {
+            let (left, right) = (x - half_width, x + half_width);
+            format!(
+                "<path d=\"M{left},56.5 C{left},{} {right},{} {right},56.5 \
+                 C{right},{} {left},{} {left},56.5 Z\" fill=\"{tile_color}\" \
+                 stroke=\"{tile_color}\" stroke-width=\"{thickness}\" \
+                 stroke-linejoin=\"round\"/>",
+                56.5 + upper,
+                56.5 + upper,
+                56.5 + lower,
+                56.5 + lower,
+            )
+        })
+        .collect();
+    svg.replace("</g></g></svg>", &format!("{eyes}</g></g></svg>"))
 }
 
 #[cfg(test)]

@@ -7,6 +7,7 @@ const NAME: &str = "dev.ghostmikz.Ghostify";
 pub struct Autostart {
     file: PathBuf,
 }
+
 impl Autostart {
     /// `config` is Ghostify's own folder in the user's `Library/Application Support`.
     pub fn new(config: &Path) -> Self {
@@ -15,9 +16,11 @@ impl Autostart {
             file: library.join("LaunchAgents").join(format!("{NAME}.plist")),
         }
     }
+
     pub fn is_on(&self) -> bool {
         self.file.exists()
     }
+
     pub fn turn_on(&self) -> std::io::Result<()> {
         if let Some(folder) = self.file.parent() {
             std::fs::create_dir_all(folder)?;
@@ -25,6 +28,7 @@ impl Autostart {
         let agent = launch_agent(&std::env::current_exe()?);
         crate::store::write_atomic(&self.file, agent.as_bytes())
     }
+
     pub fn turn_off(&self) -> std::io::Result<()> {
         match std::fs::remove_file(&self.file) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
@@ -58,6 +62,7 @@ fn launch_agent(program: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn opening_at_login_can_be_switched_on_and_off() {
         let library = std::env::temp_dir().join(format!("ghostify-login-{}", std::process::id()));
@@ -73,6 +78,7 @@ mod tests {
         assert!(!autostart.is_on());
         std::fs::remove_dir_all(library).unwrap();
     }
+
     #[test]
     fn a_folder_with_odd_letters_is_written_correctly() {
         assert!(launch_agent(Path::new("/A & <B>/ghostify")).contains("/A &amp; &lt;B>/ghostify"));
