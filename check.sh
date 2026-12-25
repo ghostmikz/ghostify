@@ -1,8 +1,9 @@
 #!/bin/sh
-# Checks formatting, lints and tests. Run it before every commit.
+# Checks formatting, lints, tests and that CHANGELOG.md has this version. Run it before every commit.
 set -e
 WINDOWS=x86_64-pc-windows-gnu
 cd "$(dirname "$0")"
+./make-release-notes.sh > /dev/null
 cargo fmt --check
 cargo clippy --all-targets ${JOBS:+-j "$JOBS"} -- -D warnings
 # The Windows half doesn't compile here otherwise, so mistakes in it would go unseen.

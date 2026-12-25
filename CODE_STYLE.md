@@ -1,6 +1,6 @@
 # Code style
 
-Run `./check.sh` before every commit. It must pass: formatting, lints and tests.
+Run `./check.sh` before every commit. It must pass: formatting, lints, tests and a part in `CHANGELOG.md` for the current version.
 
 ## Formatting
 
@@ -41,7 +41,7 @@ Run `./check.sh` before every commit. It must pass: formatting, lints and tests.
 - Code that talks to the operating system goes in `src/linux/`, `src/macos/` and `src/windows/`. All three offer the same functions, and the rest of the app calls them through `crate::platform`.
 - Add a function to all three folders at once. What all of them share goes in `src/platform.rs`, what Linux and macOS share in `src/unix.rs`, and the tray menu of macOS and Windows in `src/tray_menu.rs`.
 - Don't use `#[cfg(windows)]` or `#[cfg(target_os)]` anywhere else, except in tests and for compiler settings.
-- `check.sh` checks Linux and Windows. The Mac version is checked on GitHub.
+- `check.sh` checks Linux and Windows. GitHub checks the Mac version, and installs the Windows setup on a real Windows.
 
 ## Behaviour
 
@@ -54,3 +54,10 @@ Run `./check.sh` before every commit. It must pass: formatting, lints and tests.
 - Reproduce a bug with a failing test before fixing it.
 - Test names are sentences: `the_library_lists_every_followed_artist`.
 - Tests that need the internet, PipeWire or a session bus are marked `#[ignore]` with the reason.
+
+## Releases
+
+- To release, raise the version in `Cargo.toml`, run `cargo update --offline -p ghostify`, and add a part for it at the top of `CHANGELOG.md`. Commit those as `Version 0.1.X` and push. GitHub does the rest once every check has passed.
+- Write the changelog for people who use the app: what they notice, not what changed in the code.
+- What every release says, such as how to install it, is in `docs/release.md`.
+- If GitHub had no Mac free, start that part again: `gh run rerun --failed`.
