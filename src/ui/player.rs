@@ -2141,7 +2141,7 @@ impl App {
             ((rect.width() / if rect.width() > 500.0 { 9.0 } else { 6.5 }) as usize / 2 * 2).max(8);
         let slot = rect.width() / count as f32;
         let wide = slot * 0.5;
-        let mut soft = (blur > 0).then(|| soft::SoftCanvas::new(rect, blur));
+        let mut blurred = vec![];
         for (i, level) in mirrored_bars(&levels, count).into_iter().enumerate() {
             let height = (level * rect.height() * 0.88).max(wide * level.min(0.02) * 50.0);
             if height < 1.0 {
@@ -2152,11 +2152,8 @@ impl App {
                 pos2(x - wide / 2.0, rect.bottom() - height),
                 pos2(x + wide / 2.0, rect.bottom()),
             );
-            if let Some(soft) = &mut soft {
-                soft.fill_strip(bar.left(), bar.right(), bar.top(), |y| {
-                    strength / 1.6
-                        * egui::lerp(0.48..=0.05, ((y - bar.top()) / height).clamp(0.0, 1.0))
-                });
+            if blur > 0 {
+                blurred.push(bar);
                 continue;
             }
             let radius = (wide / 2.0).min(height / 2.0).round() as u8;
@@ -2175,8 +2172,14 @@ impl App {
                 .with_texture(texture, UV),
             );
         }
-        if let Some(soft) = soft {
-            soft.paint(ui, id);
+        if !blurred.is_empty() {
+            let side_blur = soft::side_blur_texture(ui.ctx(), id, wide, blur);
+            let light = |bar: &Rect, y: f32| {
+                let down = ((y - bar.top()) / bar.height()).clamp(0.0, 1.0);
+                strength / 1.6 * egui::lerp(0.48..=0.05, down)
+            };
+            ui.painter()
+                .add(soft::bars_mesh(&blurred, blur, side_blur, light));
         }
     }
     fn draw_wave(&self, ui: &Ui, rect: Rect, strength: f32) {

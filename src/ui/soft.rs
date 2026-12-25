@@ -1,19 +1,22 @@
-//! The blurred visualizer. The bars are drawn small in memory and scaled up.
+//! The blurred visualizer. It is made of triangles that get dimmer away from the shape, which takes
+//! far less time than blurring an image.
 use super::theme::white;
-use eframe::egui;
 use eframe::egui::{
-    Color32, ColorImage, Mesh, Pos2, Rect, TextureHandle, TextureOptions, epaint::RectShape, pos2,
-    vec2,
+    self, Color32, ColorImage, Mesh, Pos2, Rect, TextureHandle, TextureId, TextureOptions, pos2,
 };
 use std::f32::consts::TAU;
+
+/// Where the light of a blurred edge is worked out, as parts of the blur's spread.
+const ROWS: [f32; 13] = [
+    -3.0, -2.2, -1.6, -1.1, -0.7, -0.35, 0.0, 0.35, 0.7, 1.1, 1.6, 2.2, 3.0,
+];
 
 /// How far the blur spreads, on the scale of Ghostly for Android.
 fn spread(blur: u8) -> f32 {
     blur as f32 * 0.577 + 0.5
 }
 
-/// A blurred wave, made of triangles that get dimmer away from the line. That takes far less time
-/// than blurring an image. `line` and `fill` give the light at a height.
+/// `line` and `fill` give the light at a height.
 pub fn wave_mesh(
     points: &[Pos2],
     bottom: f32,
@@ -22,9 +25,6 @@ pub fn wave_mesh(
     line: impl Fn(f32) -> f32,
     fill: impl Fn(f32) -> f32,
 ) -> Mesh {
-    const ROWS: [f32; 13] = [
-        -3.0, -2.2, -1.6, -1.1, -0.7, -0.35, 0.0, 0.35, 0.7, 1.1, 1.6, 2.2, 3.0,
-    ];
     let sigma = spread(blur);
     let mut mesh = Mesh::default();
     for (i, point) in points.iter().enumerate() {
@@ -60,136 +60,67 @@ fn part_below(away: f32) -> f32 {
     1.0 / (1.0 + (-1.7 * away).exp())
 }
 
-/// A white image covering `area`, with `step` points per pixel.
-pub struct SoftCanvas {
-    area: Rect,
-    step: f32,
-    sigma: f32,
-    width: usize,
-    height: usize,
-    light: Vec<f32>,
-    /// Rows above this one are still blank.
-    first_lit_row: usize,
+/// `light` gives the light of a bar at a height. The bars are equally wide, and `side_blur` comes
+/// from `side_blur_texture`.
+pub fn bars_mesh(
+    bars: &[Rect],
+    blur: u8,
+    side_blur: TextureId,
+    light: impl Fn(&Rect, f32) -> f32,
+) -> Mesh {
+    let sigma = spread(blur);
+    let mut mesh = Mesh::with_texture(side_blur);
+    for bar in bars {
+        let sides = bar.expand2(egui::vec2(sigma * 3.0, 0.0)).x_range();
+        let middle = light_across(0.0, bar.width() / sigma);
+        let first = mesh.vertices.len() as u32;
+        let rows = ROWS
+            .iter()
+            .map(|row| (bar.top() + row * sigma).min(bar.bottom()));
+        for (row, y) in (0..).zip(rows.chain([bar.bottom()])) {
+            let light = light(bar, y) * part_below((y - bar.top()) / sigma) * middle;
+            for (x, u) in [(sides.min, 0.0), (sides.max, 1.0)] {
+                mesh.vertices.push(egui::epaint::Vertex {
+                    pos: pos2(x, y),
+                    uv: pos2(u, 0.5),
+                    color: white(light.clamp(0.0, 1.0)),
+                });
+            }
+            if row > 0 {
+                let i = first + row * 2;
+                mesh.add_triangle(i - 2, i - 1, i);
+                mesh.add_triangle(i - 1, i, i + 1);
+            }
+        }
+    }
+    mesh
 }
-impl SoftCanvas {
-    /// The image extends past `rect` to leave room for the blur.
-    pub fn new(rect: Rect, blur: u8) -> Self {
-        let sigma = spread(blur);
-        let step = (sigma / 1.8).max(1.0);
-        let area = rect.expand(sigma * 3.0);
-        let (width, height) = (
-            (area.width() / step).ceil() as usize,
-            (area.height() / step).ceil() as usize,
-        );
-        Self {
-            area: Rect::from_min_size(area.min, vec2(width as f32, height as f32) * step),
-            step,
-            sigma: sigma / step,
-            width,
-            height,
-            light: vec![0.0; width * height],
-            first_lit_row: height,
-        }
+/// The light of a blurred bar from its left to its right, brightest in the middle.
+pub fn side_blur_texture(ctx: &egui::Context, id: &str, bar_width: f32, blur: u8) -> TextureId {
+    const PIXELS: usize = 64;
+    let id = egui::Id::unique(("side-blur", id));
+    let made_for = (blur, bar_width);
+    type Kept = ((u8, f32), TextureHandle);
+    if let Some((settings, texture)) = ctx.data(|d| d.get_temp::<Kept>(id))
+        && settings == made_for
+    {
+        return texture.id();
     }
-    pub fn fill_strip(&mut self, left: f32, right: f32, top: f32, shade: impl Fn(f32) -> f32) {
-        let covered = |i: usize, start: f32, end: f32| {
-            (end.min(i as f32 + 1.0) - start.max(i as f32)).clamp(0.0, 1.0)
-        };
-        let (left, right) = (
-            ((left - self.area.left()) / self.step).max(0.0),
-            ((right - self.area.left()) / self.step).min(self.width as f32),
-        );
-        let first = ((top - self.area.top()) / self.step).max(0.0);
-        self.first_lit_row = self.first_lit_row.min(first as usize);
-        for row in first as usize..self.height {
-            let light = shade(self.area.top() + (row as f32 + 0.5) * self.step)
-                * covered(row, first, f32::MAX);
-            for column in left as usize..(right.max(0.0).ceil() as usize) {
-                self.light[row * self.width + column] += light * covered(column, left, right);
-            }
-        }
-    }
-    fn blur(&mut self) {
-        let reach = (self.sigma * 3.0).ceil() as usize;
-        let mut kernel: Vec<f32> = (0..=reach)
-            .map(|i| (-((i * i) as f32) / (2.0 * self.sigma * self.sigma)).exp())
-            .collect();
-        let sum = kernel[0] + 2.0 * kernel[1..].iter().sum::<f32>();
-        kernel.iter_mut().for_each(|k| *k /= sum);
-        let (width, height) = (self.width, self.height);
-        let add_pair = |to: &mut [f32], a: &[f32], b: &[f32], k: f32| {
-            for ((to, a), b) in to.iter_mut().zip(a).zip(b) {
-                *to += (a + b) * k;
-            }
-        };
-        let mut half = vec![0.0f32; width * height];
-        for y in self.first_lit_row..height {
-            let to = &mut half[y * width..][..width];
-            let from = &self.light[y * width..][..width];
-            for (to, from) in to.iter_mut().zip(from) {
-                *to = from * kernel[0];
-            }
-            for (i, &k) in kernel.iter().enumerate().skip(1) {
-                if i * 2 >= width {
-                    break;
-                }
-                for x in 0..i {
-                    to[x] += from[x + i] * k;
-                    to[width - 1 - x] += from[width - 1 - x - i] * k;
-                }
-                add_pair(&mut to[i..width - i], from, &from[i * 2..], k);
-            }
-        }
-        self.light.fill(0.0);
-        for y in self.first_lit_row.saturating_sub(reach)..height {
-            let to = &mut self.light[y * width..][..width];
-            let row = |y: usize| &half[y * width..][..width];
-            for (to, from) in to.iter_mut().zip(row(y)) {
-                *to = from * kernel[0];
-            }
-            for (i, &k) in kernel.iter().enumerate().skip(1) {
-                // Extend past the bottom edge so it doesn't darken.
-                let below = row((y + i).min(height - 1));
-                if y >= i {
-                    add_pair(to, row(y - i), below, k);
-                } else {
-                    to.iter_mut().zip(below).for_each(|(to, b)| *to += b * k);
-                }
-            }
-        }
-    }
-    pub fn paint(mut self, ui: &egui::Ui, id: &str) {
-        self.blur();
-        let image = ColorImage::new(
-            [self.width, self.height],
-            self.light
-                .iter()
-                .map(|v| Color32::from_white_alpha((v.clamp(0.0, 1.0) * 255.0).round() as u8))
-                .collect(),
-        );
-        // Reuse one texture per visualizer.
-        let id = egui::Id::unique(("soft", id));
-        let kept = ui.ctx().data(|d| d.get_temp::<TextureHandle>(id));
-        let texture = match kept {
-            Some(mut texture) => {
-                texture.set(image, TextureOptions::LINEAR);
-                texture
-            }
-            None => {
-                let texture = ui.ctx().load_texture("soft", image, TextureOptions::LINEAR);
-                ui.ctx().data_mut(|d| d.insert_temp(id, texture.clone()));
-                texture
-            }
-        };
-        ui.painter().add(
-            RectShape::filled(self.area, 0.0, Color32::WHITE)
-                .with_round_to_pixels(false)
-                .with_texture(
-                    texture.id(),
-                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                ),
-        );
-    }
+    let width = bar_width / spread(blur);
+    let pixels = (0..PIXELS).map(|i| {
+        let from_middle = ((i as f32 + 0.5) / PIXELS as f32 - 0.5) * (width + 6.0);
+        let light = light_across(from_middle, width) / light_across(0.0, width);
+        Color32::from_white_alpha((light * 255.0).round() as u8)
+    });
+    let image = ColorImage::new([PIXELS, 1], pixels.collect());
+    let texture = ctx.load_texture("side-blur", image, TextureOptions::LINEAR);
+    let shown = texture.id();
+    ctx.data_mut(|d| d.insert_temp::<Kept>(id, (made_for, texture)));
+    shown
+}
+/// The light of a blurred bar this far from its middle. Both are parts of the blur's spread.
+fn light_across(from_middle: f32, width: f32) -> f32 {
+    part_below(from_middle + width / 2.0) - part_below(from_middle - width / 2.0)
 }
 
 #[cfg(test)]
@@ -206,83 +137,24 @@ mod tests {
         assert!(mesh.is_valid());
     }
     #[test]
-    fn blur_spreads_the_light_without_losing_any() {
-        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 100.0));
-        for blur in [1, 6, 24] {
-            let mut soft = SoftCanvas::new(rect, blur);
-            soft.fill_strip(140.0, 160.0, 40.0, |y| if y < 60.0 { 0.5 } else { 0.0 });
-            let (before, peak) = (
-                soft.light.iter().sum::<f32>(),
-                soft.light.iter().copied().fold(0.0, f32::max),
-            );
-            soft.blur();
-            let (after, softer) = (
-                soft.light.iter().sum::<f32>(),
-                soft.light.iter().copied().fold(0.0, f32::max),
-            );
-            assert!(
-                (before - after).abs() < before * 0.02,
-                "{blur}: {before} {after}"
-            );
-            assert!(softer <= peak + 1e-4);
-        }
+    fn a_blurred_bar_fades_in_at_its_top_and_ends_at_its_bottom() {
+        let bar = Rect::from_min_max(pos2(20.0, 30.0), pos2(40.0, 100.0));
+        let mesh = bars_mesh(&[bar, bar], 2, TextureId::default(), |_, _| 0.5);
+        let light = |row: usize| mesh.vertices[row * 2].color.a();
+        assert!(light(0) <= 1);
+        assert!(light(6).abs_diff(white(0.25).a()) <= 1, "half at the edge");
+        assert!(light(13).abs_diff(white(0.5).a()) <= 1);
+        assert_eq!(mesh.calc_bounds().bottom(), bar.bottom());
+        assert!(mesh.is_valid());
     }
     #[test]
-    fn the_fast_blur_matches_a_plain_one() {
-        for (blur, size) in [
-            (1, vec2(90.0, 40.0)),
-            (6, vec2(200.0, 60.0)),
-            (24, vec2(30.0, 90.0)),
-        ] {
-            let rect = Rect::from_min_size(pos2(0.0, 0.0), size);
-            let mut soft = SoftCanvas::new(rect, blur);
-            soft.fill_strip(2.0, 9.0, 25.0, |y| y / 90.0);
-            soft.fill_strip(size.x - 6.0, size.x, 31.0, |_| 0.7);
-            let (width, height) = (soft.width as isize, soft.height as isize);
-            let light = soft.light.clone();
-            let sigma = soft.sigma;
-            let reach = (sigma * 3.0).ceil() as isize;
-            let weight = |i: isize| (-((i * i) as f32) / (2.0 * sigma * sigma)).exp();
-            let sum: f32 = (-reach..=reach).map(weight).sum();
-            soft.blur();
-            for y in 0..height {
-                for x in 0..width {
-                    let mut plain = 0.0;
-                    for j in (-reach..=reach).filter(|j| y + j >= 0) {
-                        for i in (-reach..=reach).filter(|i| (0..width).contains(&(x + i))) {
-                            let at = (y + j).min(height - 1) * width + x + i;
-                            plain += light[at as usize] * weight(i) * weight(j) / (sum * sum);
-                        }
-                    }
-                    let fast = soft.light[(y * width + x) as usize];
-                    assert!(
-                        (plain - fast).abs() < 1e-3,
-                        "{blur} at {x},{y}: {plain} {fast}"
-                    );
-                }
-            }
-        }
-    }
-    #[test]
-    #[ignore = "a stopwatch, for a release build"]
-    fn real_time_for_a_wide_window() {
-        for blur in [1, 4, 24] {
-            let start = std::time::Instant::now();
-            for _ in 0..50 {
-                let mut soft = SoftCanvas::new(
-                    Rect::from_min_size(pos2(0.0, 0.0), vec2(1536.0, 180.0)),
-                    blur,
-                );
-                for i in 0..170 {
-                    soft.fill_strip(i as f32 * 9.0, i as f32 * 9.0 + 4.5, 60.0, |_| 0.4);
-                }
-                soft.blur();
-                std::hint::black_box(&soft.light);
-            }
-            println!(
-                "blur {blur}: {:.2} ms a frame",
-                start.elapsed().as_secs_f32() * 20.0
-            );
+    fn blur_spreads_the_light_of_a_bar_without_losing_any() {
+        for width in [0.3, 1.0, 4.0] {
+            let step = 0.01;
+            let steps = ((width + 6.0) / step) as i32;
+            let places = (0..steps).map(|i| (i - steps / 2) as f32 * step);
+            let sum: f32 = places.map(|x| light_across(x, width) * step).sum();
+            assert!((sum / width - 1.0).abs() < 0.03, "{width}: {sum}");
         }
     }
 }
