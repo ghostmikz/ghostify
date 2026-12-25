@@ -181,14 +181,14 @@ The sound comes from Soloist, Spotify's own player. Ghostify downloads it, start
 
 | File | What it does |
 | :-- | :-- |
-| `src/soloist.rs` | Runs the player |
+| `src/soloist/` | Runs the player |
 | `src/spotify.rs` | Signs in and talks to Spotify's Web API |
-| `src/core.rs` | Connects those to the window |
+| `src/core/` | Connects those to the window: playing, playlists, other devices and what the pages load |
 | `src/spectrum.rs` | Turns the sound into the visualizer |
 | `src/lyrics.rs` | Finds and times the lyrics |
 | `src/linux/`, `src/macos/`, `src/windows/` | What differs between the three: tray icon, media keys, saved sign-in, sound for the visualizer |
 | `src/platform.rs` | Picks one of those, and holds what they share |
-| `src/ui/` | The window, drawn with [egui](https://github.com/emilk/egui) |
+| `src/ui/` | The window, drawn with [egui](https://github.com/emilk/egui). `pages/` has the pages, and `player/` the player bar, the full player and the mini player |
 
 ```sh
 ./check.sh
