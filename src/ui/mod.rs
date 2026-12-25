@@ -217,6 +217,8 @@ pub struct App {
     mini_hidden_frames: u32,
     /// It is closed, but keeps its picture until the big window has drawn what comes after it.
     mini_lingers: bool,
+    /// When a minimized big window is back on the screen, and the full player can unfold.
+    unfolds_at: Option<Instant>,
     mini_visibility: f32,
     mini_closing_at: Option<Instant>,
     mini_frame_at: Instant,
@@ -364,6 +366,7 @@ impl App {
             mini_opening: false,
             mini_hidden_frames: 0,
             mini_lingers: false,
+            unfolds_at: None,
             mini_visibility: 0.0,
             mini_closing_at: None,
             mini_frame_at: Instant::now(),
@@ -1383,7 +1386,13 @@ impl App {
     fn is_big_window_unseen(&self) -> bool {
         self.passes_without_drawing > MISSED_DRAWS_ALLOWED
     }
+    fn waits_to_unfold(&self) -> bool {
+        self.unfolds_at.is_some_and(|at| Instant::now() < at)
+    }
     fn expand_from_mini(&mut self, ctx: &egui::Context) {
+        let is_minimized =
+            ctx.input_for(ViewportId::ROOT, |i| i.viewport().minimized == Some(true));
+        self.unfolds_at = is_minimized.then(|| Instant::now() + platform::RESTORING_TAKES);
         self.set_mini(ctx, false);
         self.folding_to_mini = true;
         self.player_open = true;
@@ -2070,12 +2079,7 @@ impl App {
             ease_out,
         ) * QUEUE_PANEL_WIDTH;
         let view = Rect::from_min_max(above.min, above.max - vec2(panel, 0.0));
-        let t = ctx.animate_bool_with_time_and_easing(
-            Id::unique("open"),
-            self.player_open,
-            0.42,
-            ease_in_out,
-        );
+        let t = motion::animate_opening(&ctx, self.player_open, self.waits_to_unfold());
         let t = self.demo_morph.unwrap_or(t);
         if t < 1.0 {
             self.title_bar(ui, window, true, TOP_BAR_HEIGHT);
@@ -2209,7 +2213,8 @@ impl App {
         self.apply_theme(&ctx);
         self.schedule_repaint(&ctx, Some(FrameRate::Full));
         if !self.mini {
-            if !self.mini_lingers || self.is_big_window_unseen() {
+            let is_unseen = self.is_big_window_unseen() && !self.waits_to_unfold();
+            if !self.mini_lingers || is_unseen {
                 return self.hide_closed_mini(&ctx);
             }
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -2296,14 +2301,16 @@ impl eframe::App for Windows {
     }
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         self.app().draw_main_window(ui);
-        let is_leaving = std::mem::take(&mut self.app().mini_lingers);
+        let lingers = self.app().mini_lingers;
+        let is_leaving = lingers && !self.app().waits_to_unfold();
         if is_leaving {
+            self.app().mini_lingers = false;
             // An empty window would show for a moment if it were removed right away.
             ui.ctx()
                 .send_viewport_cmd_to(mini_viewport_id(), ViewportCommand::Visible(false));
             ui.ctx().request_repaint();
         }
-        if self.app().mini || is_leaving {
+        if self.app().mini || lingers {
             let app = self.0.clone();
             let (size, position) = {
                 let app = self.app();

@@ -1,5 +1,5 @@
-//! Four small animations: the record swap, the like burst, the cover that flies to its page and
-//! the sleepy ghost.
+//! Small animations: the player that opens, the record swap, the like burst, the cover that flies
+//! to its page and the sleepy ghost.
 use super::{
     pages::{HEADER_RADIUS, TILE_RADIUS},
     *,
@@ -10,6 +10,29 @@ use std::f32::consts::TAU;
 /// The part of an animation between `start` and `end`, stretched to 0..1.
 fn stretch(t: f32, start: f32, end: f32) -> f32 {
     ((t - start) / (end - start)).clamp(0.0, 1.0)
+}
+
+const OPENING_SECONDS: f32 = 0.42;
+/// After a late frame the player goes on from where it was, instead of skipping the animation.
+const LONGEST_STEP: f32 = 0.05;
+
+/// How far the full player has opened, from 0 to 1. It stays where it is while `is_held`.
+pub fn animate_opening(ctx: &egui::Context, is_open: bool, is_held: bool) -> f32 {
+    let (now, dt) = ctx.input(|i| (i.time, i.stable_dt));
+    let end = if is_open { 1.0 } else { 0.0 };
+    let id = Id::unique("open");
+    let (mut part, drawn_at) = ctx
+        .data(|d| d.get_temp::<(f32, f64)>(id))
+        .unwrap_or((end, now));
+    let step = ((now - drawn_at) as f32).min(dt).min(LONGEST_STEP) / OPENING_SECONDS;
+    if !is_held {
+        part = if is_open { part + step } else { part - step }.clamp(0.0, 1.0);
+    }
+    ctx.data_mut(|d| d.insert_temp(id, (part, now)));
+    if part != end {
+        ctx.request_repaint();
+    }
+    ease_in_out(part)
 }
 
 const SWAP_SECONDS: f32 = 1.5;
@@ -378,6 +401,38 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_late_frame_does_not_skip_the_opening_of_the_player() {
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut draw = |wait: f64, is_open, is_held| {
+            time += wait;
+            let input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut t = 0.0;
+            let mut out = ctx.run_ui(input, |ui| t = animate_opening(ui.ctx(), is_open, is_held));
+            out.textures_delta.clear();
+            t
+        };
+        assert_eq!(draw(0.0, false, false), 0.0);
+        for _ in 0..3 {
+            assert_eq!(draw(0.1, true, true), 0.0);
+        }
+        let mut last = 0.0;
+        for _ in 0..4 {
+            let t = draw(0.6, true, false);
+            assert!(t > last && t < 1.0, "{last} {t}");
+            last = t;
+        }
+        for _ in 0..10 {
+            last = draw(0.6, true, false);
+        }
+        assert_eq!(last, 1.0);
+        assert!(draw(0.6, false, false) > 0.8);
+    }
 
     #[test]
     fn a_new_album_swaps_the_record_only_when_it_is_on_screen() {
