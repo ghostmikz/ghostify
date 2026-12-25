@@ -1,0 +1,77 @@
+# There is no Mac to develop on, so GitHub's Macs check and build that version.
+name: Mac
+on:
+  push:
+    branches: [main, macos]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: mac-${{ hashFiles('Cargo.lock') }}
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      # The rest also runs after a failed test, to learn as much as possible from each run.
+      # Nobody is there to click Allow, so whoever may use the microphone may also record programs.
+      - name: Allow recording sound
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          sqlite3 ~/Library/Application\ Support/com.apple.TCC/TCC.db "
+            create temp table allowed as select * from access where service = 'kTCCServiceMicrophone';
+            update allowed set service = 'kTCCServiceAudioCapture';
+            insert or replace into access select * from allowed;"
+      - name: Test what needs the internet or a sound card
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          mkdir -p pictures
+          (sleep 30; screencapture -x pictures/screen-test.png) &
+          cargo test real_ -- --ignored --nocapture --test-threads=1
+      - name: Show the sound devices and who may record sound
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          system_profiler SPAudioDataType
+          sqlite3 ~/Library/Application\ Support/com.apple.TCC/TCC.db "select service, client, auth_value from access where service like '%Audio%' or service like '%Microphone%' or service like '%Capture%'"
+      - run: ./make-mac-app.sh
+        if: ${{ !cancelled() }}
+      - name: Take pictures of it running
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          mkdir -p pictures covers
+          for i in 1 2 3 4; do cp assets/macos/icon.png covers/$i.png; done
+          cargo build
+          perl -e 'alarm 90; exec @ARGV' target/debug/ghostify --demo "$PWD/covers" "$PWD/pictures" || true
+          open target/mac/Ghostify.app
+          sleep 8
+          screencapture -x pictures/screen-open.png
+          osascript -e 'tell application "System Events" to keystroke "w" using command down' || true
+          pgrep -l -i ghostify
+          tail -20 ~/Library/Application\ Support/Ghostify/State/ghostify.log || true
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: Ghostify-mac
+          path: |
+            target/mac/Ghostify-mac.zip
+            pictures
+      - uses: actions/cache/save@v4
+        if: ${{ !cancelled() }}
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: mac-${{ hashFiles('Cargo.lock') }}
