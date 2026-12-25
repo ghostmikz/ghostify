@@ -135,7 +135,7 @@ impl App {
         if head.dragged()
             && let Some(at) = head.interact_pointer_pos()
         {
-            self.seeking = Some(place.song_fraction_at(at));
+            self.start_seeking(ui, place.song_fraction_at(at));
             self.needle_held = true;
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
         }

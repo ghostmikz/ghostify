@@ -155,6 +155,8 @@ pub struct App {
     playback: Playback,
     playback_updated_at: Instant,
     seeking: Option<f32>,
+    /// The window the user drags in to move through the song.
+    seeking_in: ViewportId,
     volume_hold: Option<Instant>,
     queue: Vec<Track>,
     liked: HashMap<String, bool>,
@@ -315,6 +317,7 @@ impl App {
             },
             playback_updated_at: Instant::now(),
             seeking: None,
+            seeking_in: ViewportId::ROOT,
             volume_hold: None,
             queue: vec![],
             liked: HashMap::new(),
@@ -2831,6 +2834,66 @@ mod tests {
         bench.button(elsewhere, true);
         bench.step(vec![]);
         assert_eq!(bench.app.dragged_window, None);
+    }
+    #[test]
+    fn dragging_through_the_song_is_not_undone_by_the_other_window() {
+        let mut bench = Bench::new();
+        bench.app.playback.track = Some(Track {
+            uri: "spotify:track:1".into(),
+            duration_ms: 200_000,
+            ..Default::default()
+        });
+        let ctx = bench.ctx.clone();
+        bench.app.open_mini(&ctx);
+        bench.app.mini_hidden_frames = 0;
+        bench.step(vec![]);
+        let seek_bar = pos2(600.0, 770.0 - PLAYER_BAR_HEIGHT / 2.0 + 23.0);
+        bench.step(vec![egui::Event::PointerMoved(seek_bar)]);
+        bench.button(seek_bar, true);
+        for x in [610.0, 630.0, 650.0] {
+            bench.step(vec![egui::Event::PointerMoved(pos2(x, seek_bar.y))]);
+            let held = bench.app.seeking;
+            assert!(held.is_some());
+            draw_mini_beside_big(&mut bench);
+            assert_eq!(bench.app.seeking, held);
+        }
+        bench.button(pos2(650.0, seek_bar.y), false);
+        assert_eq!(bench.app.seeking, None);
+        assert!(
+            bench
+                .asked()
+                .iter()
+                .any(|a| matches!(a, Ask::Player(Cmd::Seek(_))))
+        );
+    }
+    #[test]
+    fn a_drag_whose_window_closed_is_forgotten() {
+        let mut bench = Bench::new();
+        let ctx = bench.ctx.clone();
+        bench.app.playback.track = Some(Track::default());
+        bench.app.open_mini(&ctx);
+        bench.app.seeking = Some(0.5);
+        bench.app.seeking_in = mini_viewport_id();
+        bench.step(vec![]);
+        assert_eq!(bench.app.seeking, None);
+    }
+    fn draw_mini_beside_big(bench: &mut Bench) {
+        let mut input = egui::RawInput {
+            viewport_id: mini_viewport_id(),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(340.0, 452.0))),
+            time: Some(bench.time),
+            ..Default::default()
+        };
+        input
+            .viewports
+            .insert(mini_viewport_id(), Default::default());
+        let app = &mut bench.app;
+        bench
+            .ctx
+            .clone()
+            .run_ui(input, |ui| app.draw_mini_window(ui))
+            .textures_delta
+            .clear();
     }
     #[test]
     fn the_mini_player_opens_in_the_corner_above_the_player_bar() {

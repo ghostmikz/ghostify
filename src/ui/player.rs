@@ -87,15 +87,27 @@ impl App {
                     self.seek((at as f64 * length as f64) as u64);
                 }
             }
-            Some((at, false)) => self.seeking = Some(at),
+            Some((at, false)) => self.start_seeking(ui, at),
             None => {
-                if !self.needle_held {
+                if !self.needle_held && !self.is_seeking_elsewhere(ui) {
                     self.seeking = None
                 }
             }
         }
         self.seeking
             .map_or(position, |at| (at as f64 * length as f64) as u64)
+    }
+    pub fn start_seeking(&mut self, ui: &Ui, at: f32) {
+        self.seeking = Some(at);
+        self.seeking_in = ui.ctx().viewport_id();
+    }
+    /// Both windows show the position, but only the one being dragged in may end the drag. A window
+    /// that closes during a drag never ends it, so check the button too.
+    fn is_seeking_elsewhere(&self, ui: &Ui) -> bool {
+        self.seeking_in != ui.ctx().viewport_id()
+            && ui
+                .ctx()
+                .input_for(self.seeking_in, |i| i.pointer.primary_down())
     }
     fn volume_bar(&mut self, ui: &mut Ui, id: &str, rect: Rect) {
         if let Some((at, done)) =
@@ -1713,7 +1725,8 @@ impl App {
                     Rect::from_min_max(pos2(0.5 - u, 0.5 - v), pos2(0.5 + u, 0.5 + v)),
                 ));
         }
-        let over = ui.rect_contains_pointer(window) || self.seeking.is_some() || self.demo_hover;
+        let is_seeking_here = self.seeking.is_some() && self.seeking_in == ui.ctx().viewport_id();
+        let over = ui.rect_contains_pointer(window) || is_seeking_here || self.demo_hover;
         let t = ui
             .ctx()
             .animate_bool_with_time(Id::unique("mini-over"), over, 0.15);
