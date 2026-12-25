@@ -57,36 +57,11 @@ impl RecordLayout {
 impl App {
     pub fn record(&mut self, ui: &mut Ui, id: &str, area: Rect, track: &Track) {
         let place = RecordLayout::new(area);
-        let RecordLayout { radius, pivot, .. } = place;
-        if radius < 8.0 {
+        if place.radius < 8.0 {
             return;
         }
         self.update_record_swap(ui, id, track);
-        // Both windows may draw the record, so advance time only once.
-        let dt = self.record_updated_at.elapsed().as_secs_f32().min(0.1);
-        self.record_updated_at = Instant::now();
-        self.record_speed += (if self.playback.playing { 1.0 } else { 0.0 } - self.record_speed)
-            * (dt * 3.5).min(1.0);
-        self.record_angle = (self.record_angle
-            + dt * DEGREES_PER_SECOND.to_radians() * self.record_speed)
-            % std::f32::consts::TAU;
-        let is_arm_away = self.record_swap.is_arm_away();
-        let along = self.seeking.unwrap_or_else(|| {
-            if is_arm_away {
-                ARM_AT_REST
-            } else if track.duration_ms == 0 {
-                0.0
-            } else {
-                self.position() as f32 / track.duration_ms as f32
-            }
-        });
-        let far = (along - self.arm_position).abs() > 0.012;
-        self.arm_position += (along - self.arm_position)
-            * if self.seeking.is_some() {
-                1.0
-            } else {
-                (dt * if is_arm_away { 10.0 } else { 5.0 }).min(1.0)
-            };
+        let (far, is_arm_away) = self.advance_record(track);
         let raised = ui.ctx().animate_bool_with_time(
             Id::unique((id, "raised")),
             !self.playback.playing || far || is_arm_away,
@@ -119,7 +94,42 @@ impl App {
         if press.clicked() {
             self.play_pause();
         }
-        // Dragging the needle seeks.
+        self.needle(ui, id, place, track);
+        self.paint_arm(ui, place, raised, mount, arm);
+    }
+    /// Turns the record and moves the arm. Returns whether the arm has far to go, and whether it is
+    /// off the record.
+    fn advance_record(&mut self, track: &Track) -> (bool, bool) {
+        // Both windows may draw the record, so advance time only once.
+        let dt = self.record_updated_at.elapsed().as_secs_f32().min(0.1);
+        self.record_updated_at = Instant::now();
+        self.record_speed += (if self.playback.playing { 1.0 } else { 0.0 } - self.record_speed)
+            * (dt * 3.5).min(1.0);
+        self.record_angle = (self.record_angle
+            + dt * DEGREES_PER_SECOND.to_radians() * self.record_speed)
+            % std::f32::consts::TAU;
+        let is_arm_away = self.record_swap.is_arm_away();
+        let along = self.seeking.unwrap_or_else(|| {
+            if is_arm_away {
+                ARM_AT_REST
+            } else if track.duration_ms == 0 {
+                0.0
+            } else {
+                self.position() as f32 / track.duration_ms as f32
+            }
+        });
+        let far = (along - self.arm_position).abs() > 0.012;
+        self.arm_position += (along - self.arm_position)
+            * if self.seeking.is_some() {
+                1.0
+            } else {
+                (dt * if is_arm_away { 10.0 } else { 5.0 }).min(1.0)
+            };
+        (far, is_arm_away)
+    }
+    /// Dragging the needle seeks.
+    fn needle(&mut self, ui: &mut Ui, id: &str, place: RecordLayout, track: &Track) {
+        let RecordLayout { radius, pivot, .. } = place;
         let tip = place.needle_position(self.arm_position);
         let head = ui
             .interact(
@@ -146,7 +156,16 @@ impl App {
                 self.seek((at as f64 * track.duration_ms as f64) as u64);
             }
         }
-
+    }
+    fn paint_arm(
+        &self,
+        ui: &Ui,
+        place: RecordLayout,
+        raised: f32,
+        mount: TextureId,
+        arm: TextureId,
+    ) {
+        let RecordLayout { radius, pivot, .. } = place;
         // The arm artwork uses 1000 units, the scale used on Android.
         let unit = radius / 0.703 / 1000.0;
         let angle = place.arm_angle(self.arm_position);

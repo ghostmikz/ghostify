@@ -37,17 +37,7 @@ fn run() -> anyhow::Result<()> {
     if !demo {
         let _ = std::fs::rename(&log, dirs.state.join("ghostify.previous.log"));
     }
-    let mut logger = env_logger::Builder::new();
-    logger
-        .filter_level(log::LevelFilter::Warn)
-        .filter_module("ghostify", log::LevelFilter::Info)
-        .parse_default_env();
-    if !cfg!(debug_assertions)
-        && let Ok(file) = std::fs::File::create(&log)
-    {
-        logger.target(env_logger::Target::Pipe(Box::new(file)));
-    }
-    logger.init();
+    start_logging(&log);
 
     let options = |sizes: store::Sizes| eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -126,6 +116,20 @@ fn run() -> anyhow::Result<()> {
         }
         resting = Some(app);
     }
+}
+
+fn start_logging(file: &std::path::Path) {
+    let mut logger = env_logger::Builder::new();
+    logger
+        .filter_level(log::LevelFilter::Warn)
+        .filter_module("ghostify", log::LevelFilter::Info)
+        .parse_default_env();
+    if !cfg!(debug_assertions)
+        && let Ok(file) = std::fs::File::create(file)
+    {
+        logger.target(env_logger::Target::Pipe(Box::new(file)));
+    }
+    logger.init();
 }
 
 fn explain(error: eframe::Error) -> anyhow::Error {

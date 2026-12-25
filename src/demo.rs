@@ -94,6 +94,82 @@ impl Pretend {
             .collect();
         Self { tracks, cards }
     }
+    /// The pages a scene shows, by their keys.
+    fn pages(&self, name: &str, playlists: &[Card]) -> Vec<(String, Content)> {
+        let Self { tracks, cards } = self;
+        let page = |card: Card, tracks: &[Track], shelves: Vec<(&str, Vec<Card>)>| Content {
+            card,
+            tracks: tracks.to_vec(),
+            shelves: shelves
+                .into_iter()
+                .map(|(n, c)| (n.to_owned(), c))
+                .collect(),
+            done: true,
+            ..Default::default()
+        };
+        let artists: Vec<Card> = cards
+            .iter()
+            .map(|c| Card {
+                uri: c.uri.replace("album", "artist"),
+                name: c.subtitle.clone(),
+                subtitle: "Artist".into(),
+                ..c.clone()
+            })
+            .collect();
+        match name {
+            "home" | "dialog" | "failed" => vec![(
+                "home".into(),
+                page(
+                    Card::default(),
+                    tracks,
+                    vec![
+                        ("Recently Played", cards.clone()),
+                        ("Your Artists", artists.clone()),
+                    ],
+                ),
+            )],
+            "playlist" | "select" | "queue" | "drag" | "dragto" => vec![(
+                playlists[0].uri.clone(),
+                page(
+                    Card {
+                        count: tracks.len() as u32,
+                        ..playlists[0].clone()
+                    },
+                    tracks,
+                    vec![],
+                ),
+            )],
+            name if name.starts_with("album") => vec![(
+                cards[0].uri.clone(),
+                page(cards[0].clone(), &tracks[..12], vec![]),
+            )],
+            "artist" => vec![(
+                artists[0].uri.clone(),
+                page(artists[0].clone(), tracks, vec![("Albums", cards.clone())]),
+            )],
+            "replay" => vec![(
+                "replay:short_term".into(),
+                page(
+                    Card::default(),
+                    tracks,
+                    vec![("Top Artists", artists), ("Top Albums", cards.clone())],
+                ),
+            )],
+            "library" => vec![(
+                "library".into(),
+                page(
+                    Card::default(),
+                    &[],
+                    vec![("Albums", cards.clone()), ("Artists", artists)],
+                ),
+            )],
+            "search" => vec![(
+                "search:rain".into(),
+                page(Card::default(), tracks, vec![("Artists", artists)]),
+            )],
+            _ => vec![],
+        }
+    }
 }
 
 struct Demo {
@@ -140,25 +216,6 @@ const SCENES: [&str; 26] = [
 impl Demo {
     fn set(&mut self, ctx: &egui::Context) {
         let Pretend { tracks, cards } = &self.pretend;
-        let page = |card: Card, tracks: &[Track], shelves: Vec<(&str, Vec<Card>)>| Content {
-            card,
-            tracks: tracks.to_vec(),
-            shelves: shelves
-                .into_iter()
-                .map(|(n, c)| (n.to_owned(), c))
-                .collect(),
-            done: true,
-            ..Default::default()
-        };
-        let artists: Vec<Card> = cards
-            .iter()
-            .map(|c| Card {
-                uri: c.uri.replace("album", "artist"),
-                name: c.subtitle.clone(),
-                subtitle: "Artist".into(),
-                ..c.clone()
-            })
-            .collect();
         let playlists: Vec<Card> = cards
             .iter()
             .enumerate()
@@ -200,59 +257,7 @@ impl Demo {
             },
             playlists.clone(),
             tracks.clone(),
-            match name {
-                "home" | "dialog" | "failed" => vec![(
-                    "home".into(),
-                    page(
-                        Card::default(),
-                        tracks,
-                        vec![
-                            ("Recently Played", cards.clone()),
-                            ("Your Artists", artists.clone()),
-                        ],
-                    ),
-                )],
-                "playlist" | "select" | "queue" | "drag" | "dragto" => vec![(
-                    playlists[0].uri.clone(),
-                    page(
-                        Card {
-                            count: tracks.len() as u32,
-                            ..playlists[0].clone()
-                        },
-                        tracks,
-                        vec![],
-                    ),
-                )],
-                name if name.starts_with("album") => vec![(
-                    cards[0].uri.clone(),
-                    page(cards[0].clone(), &tracks[..12], vec![]),
-                )],
-                "artist" => vec![(
-                    artists[0].uri.clone(),
-                    page(artists[0].clone(), tracks, vec![("Albums", cards.clone())]),
-                )],
-                "replay" => vec![(
-                    "replay:short_term".into(),
-                    page(
-                        Card::default(),
-                        tracks,
-                        vec![("Top Artists", artists), ("Top Albums", cards.clone())],
-                    ),
-                )],
-                "library" => vec![(
-                    "library".into(),
-                    page(
-                        Card::default(),
-                        &[],
-                        vec![("Albums", cards.clone()), ("Artists", artists)],
-                    ),
-                )],
-                "search" => vec![(
-                    "search:rain".into(),
-                    page(Card::default(), tracks, vec![("Artists", artists)]),
-                )],
-                _ => vec![],
-            },
+            self.pretend.pages(name, &playlists),
         );
     }
 }

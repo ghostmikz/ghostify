@@ -17,6 +17,15 @@ enum RecentAction {
     Forget,
 }
 
+/// One of the big cards at the top of Home.
+struct Pick<'a> {
+    small: &'a str,
+    big: &'a str,
+    about: &'a str,
+    uri: &'a str,
+    art: &'a str,
+}
+
 fn header_cover_rect(page_corner: Pos2) -> Rect {
     Rect::from_min_size(
         page_corner + vec2(PAGE_PADDING, 14.0),
@@ -229,35 +238,7 @@ impl App {
     fn top_bar(&mut self, ui: &mut Ui, area: Rect) {
         let y = area.top() + 26.0;
         let x = area.left() + PAGE_PADDING;
-        let ink = |on: bool| if on { fg() } else { faint() };
-        if self
-            .icon_button(
-                ui,
-                "back",
-                Icon::Back,
-                pos2(x + 6.0, y),
-                16.0,
-                ink(self.back_stack.len() > 1),
-                "Back",
-            )
-            .clicked()
-        {
-            self.go_back();
-        }
-        if self
-            .icon_button(
-                ui,
-                "forward",
-                Icon::Right,
-                pos2(x + 38.0, y),
-                16.0,
-                ink(!self.forward_stack.is_empty()),
-                "Forward",
-            )
-            .clicked()
-        {
-            self.go_forward();
-        }
+        self.history_buttons(ui, pos2(x, y));
         let rect = Rect::from_center_size(
             pos2(0.0, y),
             vec2(
@@ -335,7 +316,41 @@ impl App {
             self.query.clear();
             self.focus_search = true;
         }
-        // Debounce typing to avoid a request per letter.
+        self.search_when_typed(ui, entered);
+    }
+    fn history_buttons(&mut self, ui: &mut Ui, at: Pos2) {
+        let ink = |on: bool| if on { fg() } else { faint() };
+        if self
+            .icon_button(
+                ui,
+                "back",
+                Icon::Back,
+                at + vec2(6.0, 0.0),
+                16.0,
+                ink(self.back_stack.len() > 1),
+                "Back",
+            )
+            .clicked()
+        {
+            self.go_back();
+        }
+        if self
+            .icon_button(
+                ui,
+                "forward",
+                Icon::Right,
+                at + vec2(38.0, 0.0),
+                16.0,
+                ink(!self.forward_stack.is_empty()),
+                "Forward",
+            )
+            .clicked()
+        {
+            self.go_forward();
+        }
+    }
+    /// Waits for a pause in typing, to avoid a request per letter.
+    fn search_when_typed(&mut self, ui: &Ui, entered: bool) {
         if let Some(at) = self.query_changed_at {
             let left = Duration::from_millis(320).saturating_sub(at.elapsed());
             if left.is_zero() || entered {
@@ -398,7 +413,6 @@ impl App {
         self.pages.entry(key.to_owned()).or_insert(page);
     }
     fn page_body(&mut self, ui: &mut Ui, key: &str, page: &Content) {
-        let list = matches!(uri_kind(key), "playlist" | "album") || key == "liked";
         if key == "home" {
             page_title(ui, "Listen Now");
         }
@@ -406,73 +420,7 @@ impl App {
             page_title(ui, "Library");
         }
         if let Some(error) = &page.error {
-            let rect = allocate_space(ui, 150.0);
-            let known = self
-                .playlists
-                .iter()
-                .find(|c| c.uri == key)
-                .map(|c| c.name.clone());
-            if let Some(name) = &known {
-                text_line(
-                    ui,
-                    rect.center_top() + vec2(0.0, 44.0),
-                    Align2::CENTER_CENTER,
-                    rect.width() - 80.0,
-                    name,
-                    bold(22.0),
-                    fg(),
-                );
-            }
-            text_line(
-                ui,
-                rect.center() + vec2(0.0, 14.0),
-                Align2::CENTER_CENTER,
-                rect.width() - 80.0,
-                error,
-                medium(14.5),
-                dim(),
-            );
-            let rect = allocate_space(ui, 44.0);
-            if known.is_some() {
-                if self
-                    .pill(
-                        ui,
-                        "play-anyway",
-                        Rect::from_center_size(rect.center() - vec2(58.0, 0.0), vec2(108.0, 34.0)),
-                        Some(Icon::Play),
-                        "Play",
-                        true,
-                    )
-                    .clicked()
-                {
-                    self.play_all(key, false);
-                }
-                if self
-                    .pill(
-                        ui,
-                        "shuffle-anyway",
-                        Rect::from_center_size(rect.center() + vec2(58.0, 0.0), vec2(108.0, 34.0)),
-                        Some(Icon::Shuffle),
-                        "Shuffle",
-                        false,
-                    )
-                    .clicked()
-                {
-                    self.play_all(key, true);
-                }
-            } else if self
-                .pill(
-                    ui,
-                    "again",
-                    Rect::from_center_size(rect.center(), vec2(110.0, 34.0)),
-                    None,
-                    "Try again",
-                    false,
-                )
-                .clicked()
-            {
-                self.send(Ask::Load(key.to_owned()));
-            }
+            self.page_error(ui, key, error);
             return;
         }
         if key.starts_with("search:") {
@@ -491,68 +439,7 @@ impl App {
             }
         }
         if !page.tracks.is_empty() {
-            let (heading, most) = match key {
-                "home" => ("On Repeat", 10),
-                k if uri_kind(k) == "artist" => ("Popular", 10),
-                _ => ("", usize::MAX),
-            };
-            if !heading.is_empty() {
-                section_title(ui, heading);
-            }
-            if list {
-                self.column_headers(ui, key);
-            }
-            let words: Vec<String> = self
-                .filter
-                .to_lowercase()
-                .split_whitespace()
-                .map(str::to_owned)
-                .collect();
-            // Reordering needs the full, unsorted list.
-            self.can_reorder = list
-                && words.is_empty()
-                && self.sort.is_none()
-                && page.done
-                && !self.reorder_pending
-                && page.tracks.len() == page.card.count as usize
-                && self
-                    .playlists
-                    .iter()
-                    .any(|p| p.uri == key && self.is_own_playlist(p));
-            if list && (!words.is_empty() || self.sort.is_some()) {
-                let order = self
-                    .row_order
-                    .take()
-                    .filter(|o| o.key == key && o.filter == self.filter && o.sort == self.sort)
-                    .unwrap_or_else(|| RowOrder {
-                        key: key.to_owned(),
-                        filter: self.filter.clone(),
-                        sort: self.sort,
-                        rows: matching_rows(&page.tracks, &words, self.sort),
-                    });
-                self.track_rows(ui, key, &page.tracks, &order.rows);
-                self.row_order = Some(order);
-            } else {
-                self.row_order = None;
-                self.track_rows(
-                    ui,
-                    key,
-                    &page.tracks,
-                    &(0..page.tracks.len().min(most)).collect::<Vec<_>>(),
-                );
-            }
-            if !page.done {
-                let rect = allocate_space(ui, 50.0);
-                text_line(
-                    ui,
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    300.0,
-                    "Loading more",
-                    regular(13.0),
-                    dim(),
-                );
-            }
+            self.page_songs(ui, key, page);
         }
         if key != "home" {
             for (name, cards) in &page.shelves {
@@ -561,6 +448,140 @@ impl App {
         }
         if page.done && page.tracks.is_empty() && page.shelves.is_empty() {
             nothing_here(ui);
+        }
+    }
+    fn page_error(&mut self, ui: &mut Ui, key: &str, error: &str) {
+        let rect = allocate_space(ui, 150.0);
+        let known = self
+            .playlists
+            .iter()
+            .find(|c| c.uri == key)
+            .map(|c| c.name.clone());
+        if let Some(name) = &known {
+            text_line(
+                ui,
+                rect.center_top() + vec2(0.0, 44.0),
+                Align2::CENTER_CENTER,
+                rect.width() - 80.0,
+                name,
+                bold(22.0),
+                fg(),
+            );
+        }
+        text_line(
+            ui,
+            rect.center() + vec2(0.0, 14.0),
+            Align2::CENTER_CENTER,
+            rect.width() - 80.0,
+            error,
+            medium(14.5),
+            dim(),
+        );
+        let rect = allocate_space(ui, 44.0);
+        if known.is_some() {
+            if self
+                .pill(
+                    ui,
+                    "play-anyway",
+                    Rect::from_center_size(rect.center() - vec2(58.0, 0.0), vec2(108.0, 34.0)),
+                    Some(Icon::Play),
+                    "Play",
+                    true,
+                )
+                .clicked()
+            {
+                self.play_all(key, false);
+            }
+            if self
+                .pill(
+                    ui,
+                    "shuffle-anyway",
+                    Rect::from_center_size(rect.center() + vec2(58.0, 0.0), vec2(108.0, 34.0)),
+                    Some(Icon::Shuffle),
+                    "Shuffle",
+                    false,
+                )
+                .clicked()
+            {
+                self.play_all(key, true);
+            }
+        } else if self
+            .pill(
+                ui,
+                "again",
+                Rect::from_center_size(rect.center(), vec2(110.0, 34.0)),
+                None,
+                "Try again",
+                false,
+            )
+            .clicked()
+        {
+            self.send(Ask::Load(key.to_owned()));
+        }
+    }
+    fn page_songs(&mut self, ui: &mut Ui, key: &str, page: &Content) {
+        let list = matches!(uri_kind(key), "playlist" | "album") || key == "liked";
+        let (heading, most) = match key {
+            "home" => ("On Repeat", 10),
+            k if uri_kind(k) == "artist" => ("Popular", 10),
+            _ => ("", usize::MAX),
+        };
+        if !heading.is_empty() {
+            section_title(ui, heading);
+        }
+        if list {
+            self.column_headers(ui, key);
+        }
+        let words: Vec<String> = self
+            .filter
+            .to_lowercase()
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        // Reordering needs the full, unsorted list.
+        self.can_reorder = list
+            && words.is_empty()
+            && self.sort.is_none()
+            && page.done
+            && !self.reorder_pending
+            && page.tracks.len() == page.card.count as usize
+            && self
+                .playlists
+                .iter()
+                .any(|p| p.uri == key && self.is_own_playlist(p));
+        if list && (!words.is_empty() || self.sort.is_some()) {
+            let order = self
+                .row_order
+                .take()
+                .filter(|o| o.key == key && o.filter == self.filter && o.sort == self.sort)
+                .unwrap_or_else(|| RowOrder {
+                    key: key.to_owned(),
+                    filter: self.filter.clone(),
+                    sort: self.sort,
+                    rows: matching_rows(&page.tracks, &words, self.sort),
+                });
+            self.track_rows(ui, key, &page.tracks, &order.rows);
+            self.row_order = Some(order);
+        } else {
+            self.row_order = None;
+            self.track_rows(
+                ui,
+                key,
+                &page.tracks,
+                &(0..page.tracks.len().min(most)).collect::<Vec<_>>(),
+            );
+        }
+        if !page.done {
+            let rect = allocate_space(ui, 50.0);
+            text_line(
+                ui,
+                rect.center(),
+                Align2::CENTER_CENTER,
+                300.0,
+                "Loading more",
+                regular(13.0),
+                dim(),
+            );
         }
     }
     /// The best songs, then everything else, then the remaining songs for as long as the user scrolls.
@@ -642,141 +663,12 @@ impl App {
         }
         let x = art.right() + 30.0;
         let width = row_rect.right() - x - PAGE_PADDING;
-        let count = page.card.count.max(page.tracks.len() as u32);
-        let length: u64 = page.tracks.iter().map(|t| t.duration_ms).sum::<u64>() / 60_000;
-        let mut facts = vec![];
-        if uri_kind(key) == "album" && !page.card.version.is_empty() {
-            facts.push(page.card.version.clone());
-        }
-        if uri_kind(key) != "artist" {
-            facts.push(format!(
-                "{count} {}",
-                if count == 1 { "song" } else { "songs" }
-            ));
-            if page.done && length > 0 {
-                facts.push(if length >= 60 {
-                    format!("{} h {} min", length / 60, length % 60)
-                } else {
-                    format!("{length} min")
-                });
-            }
-        }
-        let size = if page.card.name.chars().count() > 24 {
-            28.0
-        } else {
-            40.0
-        };
-        text_line(
-            ui,
-            pos2(x, art.top() + 50.0),
-            Align2::LEFT_CENTER,
-            width,
-            &page.card.name,
-            heavy(size),
-            fg(),
-        );
-        if uri_kind(key) != "artist" {
-            if uri_kind(key) == "album"
-                && let Some(artist) = page.tracks.first().and_then(|t| t.artists.first())
-            {
-                if text_link(
-                    ui,
-                    Id::unique("album-artist"),
-                    pos2(x, art.top() + 80.0),
-                    width,
-                    &page.card.subtitle,
-                    medium(16.0),
-                    overlay(0.75),
-                )
-                .clicked()
-                {
-                    self.open_page(&artist.uri.clone());
-                }
-            } else {
-                text_line(
-                    ui,
-                    pos2(x, art.top() + 90.0),
-                    Align2::LEFT_CENTER,
-                    width,
-                    &page.card.subtitle,
-                    medium(16.0),
-                    overlay(0.75),
-                );
-            }
-            text_line(
-                ui,
-                pos2(x, art.top() + 116.0),
-                Align2::LEFT_CENTER,
-                width,
-                &facts.join("  ·  "),
-                regular(14.0),
-                overlay(0.6),
-            );
-        }
+        self.header_names(ui, key, page, pos2(x, art.top()), width);
         let y = art.bottom() - 46.0;
-        if self
-            .pill(
-                ui,
-                "play",
-                Rect::from_min_size(pos2(x, y), vec2(116.0, 42.0)),
-                Some(Icon::Play),
-                "Play",
-                true,
-            )
-            .clicked()
-        {
-            self.play_all(key, false);
-            // The page is taken out of the map while it is drawn, so show its first song from here.
-            if !self.playback.shuffle
-                && let Some(track) = page.tracks.first()
-            {
-                self.show_track(track.clone());
-            }
-        }
-        if self
-            .pill(
-                ui,
-                "shuffle",
-                Rect::from_min_size(pos2(x + 126.0, y), vec2(122.0, 42.0)),
-                Some(Icon::Shuffle),
-                "Shuffle",
-                false,
-            )
-            .clicked()
-        {
-            self.play_all(key, true);
-        }
+        self.header_play_buttons(ui, key, page, pos2(x, y));
         let mut used = 258.0;
         if let Some(saved) = self.is_saved(key) {
-            let artist = uri_kind(key) == "artist";
-            let (text, wide) = match (artist, saved) {
-                (true, true) => ("Following", 126.0),
-                (true, false) => ("Follow", 108.0),
-                (_, true) => ("Saved", 104.0),
-                (_, false) => ("Save", 98.0),
-            };
-            let icon = if saved { Icon::StarFilled } else { Icon::Star };
-            let about = match (artist, saved) {
-                (true, true) => "Stop following",
-                (true, false) => "Follow this artist",
-                (_, true) => "Remove from your library",
-                (_, false) => "Add to your library",
-            };
-            if self
-                .pill(
-                    ui,
-                    "save",
-                    Rect::from_min_size(pos2(x + used, y), vec2(wide, 42.0)),
-                    Some(icon),
-                    text,
-                    false,
-                )
-                .on_hover_text(about)
-                .clicked()
-            {
-                self.set_card_saved(&page.card, !saved);
-            }
-            used += wide + 10.0;
+            used += self.save_button(ui, key, &page.card, saved, pos2(x + used, y)) + 10.0;
         }
         if let Some(card) = self.playlists.iter().find(|c| c.uri == key).cloned() {
             let more = self.round_button(
@@ -797,79 +689,155 @@ impl App {
         if uri_kind(key) != "artist" && page.tracks.len() > 12 && width > used + 130.0 {
             let rect =
                 Rect::from_min_size(pos2(x + used, y), vec2((width - used).min(220.0), 42.0));
-            let mut filter = std::mem::take(&mut self.filter);
-            ui.painter().rect_filled(rect, 21.0, overlay(0.1));
-            self.icons.paint(
-                ui.painter(),
-                Icon::Search,
-                pos2(rect.left() + 20.0, rect.center().y),
-                14.0,
-                dim(),
-            );
-            ui.place(
-                Rect::from_min_max(rect.min + vec2(38.0, 0.0), rect.max - vec2(12.0, 0.0)),
-                egui::TextEdit::singleline(&mut filter)
-                    .id(Id::unique(("filter", key)))
-                    .hint_text(egui::RichText::new("Find in list").color(dim()))
-                    .font(regular(13.0))
-                    .frame(egui::Frame::NONE)
-                    .align(egui::Align2::LEFT_CENTER),
-            );
-            self.filter = filter;
+            self.filter_field(ui, key, rect);
         }
+    }
+    fn header_names(&mut self, ui: &mut Ui, key: &str, page: &Content, at: Pos2, width: f32) {
+        let Pos2 { x, y: top } = at;
+        let size = if page.card.name.chars().count() > 24 {
+            28.0
+        } else {
+            40.0
+        };
+        text_line(
+            ui,
+            pos2(x, top + 50.0),
+            Align2::LEFT_CENTER,
+            width,
+            &page.card.name,
+            heavy(size),
+            fg(),
+        );
+        if uri_kind(key) != "artist" {
+            if uri_kind(key) == "album"
+                && let Some(artist) = page.tracks.first().and_then(|t| t.artists.first())
+            {
+                if text_link(
+                    ui,
+                    Id::unique("album-artist"),
+                    pos2(x, top + 80.0),
+                    width,
+                    &page.card.subtitle,
+                    medium(16.0),
+                    overlay(0.75),
+                )
+                .clicked()
+                {
+                    self.open_page(&artist.uri.clone());
+                }
+            } else {
+                text_line(
+                    ui,
+                    pos2(x, top + 90.0),
+                    Align2::LEFT_CENTER,
+                    width,
+                    &page.card.subtitle,
+                    medium(16.0),
+                    overlay(0.75),
+                );
+            }
+            text_line(
+                ui,
+                pos2(x, top + 116.0),
+                Align2::LEFT_CENTER,
+                width,
+                &header_facts(key, page).join("  ·  "),
+                regular(14.0),
+                overlay(0.6),
+            );
+        }
+    }
+    fn header_play_buttons(&mut self, ui: &mut Ui, key: &str, page: &Content, at: Pos2) {
+        if self
+            .pill(
+                ui,
+                "play",
+                Rect::from_min_size(at, vec2(116.0, 42.0)),
+                Some(Icon::Play),
+                "Play",
+                true,
+            )
+            .clicked()
+        {
+            self.play_all(key, false);
+            // The page is taken out of the map while it is drawn, so show its first song from here.
+            if !self.playback.shuffle
+                && let Some(track) = page.tracks.first()
+            {
+                self.show_track(track.clone());
+            }
+        }
+        if self
+            .pill(
+                ui,
+                "shuffle",
+                Rect::from_min_size(at + vec2(126.0, 0.0), vec2(122.0, 42.0)),
+                Some(Icon::Shuffle),
+                "Shuffle",
+                false,
+            )
+            .clicked()
+        {
+            self.play_all(key, true);
+        }
+    }
+    /// Returns the button's width.
+    fn save_button(&mut self, ui: &mut Ui, key: &str, card: &Card, saved: bool, at: Pos2) -> f32 {
+        let artist = uri_kind(key) == "artist";
+        let (text, wide) = match (artist, saved) {
+            (true, true) => ("Following", 126.0),
+            (true, false) => ("Follow", 108.0),
+            (_, true) => ("Saved", 104.0),
+            (_, false) => ("Save", 98.0),
+        };
+        let icon = if saved { Icon::StarFilled } else { Icon::Star };
+        let about = match (artist, saved) {
+            (true, true) => "Stop following",
+            (true, false) => "Follow this artist",
+            (_, true) => "Remove from your library",
+            (_, false) => "Add to your library",
+        };
+        if self
+            .pill(
+                ui,
+                "save",
+                Rect::from_min_size(at, vec2(wide, 42.0)),
+                Some(icon),
+                text,
+                false,
+            )
+            .on_hover_text(about)
+            .clicked()
+        {
+            self.set_card_saved(card, !saved);
+        }
+        wide
+    }
+    fn filter_field(&mut self, ui: &mut Ui, key: &str, rect: Rect) {
+        let mut filter = std::mem::take(&mut self.filter);
+        ui.painter().rect_filled(rect, 21.0, overlay(0.1));
+        self.icons.paint(
+            ui.painter(),
+            Icon::Search,
+            pos2(rect.left() + 20.0, rect.center().y),
+            14.0,
+            dim(),
+        );
+        ui.place(
+            Rect::from_min_max(rect.min + vec2(38.0, 0.0), rect.max - vec2(12.0, 0.0)),
+            egui::TextEdit::singleline(&mut filter)
+                .id(Id::unique(("filter", key)))
+                .hint_text(egui::RichText::new("Find in list").color(dim()))
+                .font(regular(13.0))
+                .frame(egui::Frame::NONE)
+                .align(egui::Align2::LEFT_CENTER),
+        );
+        self.filter = filter;
     }
 
     fn top_picks(&mut self, ui: &mut Ui, page: &Content) {
         section_title(ui, "Top Picks for You");
-        let mut picks = vec![(
-            "Shuffle",
-            "Liked Songs",
-            "Your whole collection, in a random order.",
-            "liked".to_owned(),
-            page.tracks[0].art.large.clone(),
-        )];
-        if let Some(track) = page
-            .tracks
-            .iter()
-            .find(|t| t.album.uri != page.tracks[0].album.uri)
-        {
-            picks.push((
-                "Most played this month",
-                track.album.name.as_str(),
-                "The album you keep coming back to.",
-                track.album.uri.clone(),
-                track.art.large.clone(),
-            ));
-        }
-        if let Some(card) = page
-            .shelves
-            .iter()
-            .find(|(n, _)| n == "Your Artists")
-            .and_then(|(_, c)| c.first())
-        {
-            picks.push((
-                "An artist you love",
-                card.name.as_str(),
-                "Their most popular songs.",
-                card.uri.clone(),
-                card.art.large.clone(),
-            ));
-        }
-        if ui.available_width() > 1020.0
-            && let Some(card) = page
-                .shelves
-                .iter()
-                .find(|(n, _)| n == "Recently Played")
-                .and_then(|(_, c)| c.iter().find(|c| picks.iter().all(|p| p.3 != c.uri)))
-        {
-            picks.push((
-                "Pick up where you left off",
-                card.name.as_str(),
-                "You played this lately.",
-                card.uri.clone(),
-                card.art.large.clone(),
-            ));
-        }
+        let picks = find_picks(page, ui.available_width() > 1020.0);
         let gap = 18.0;
         let width = (ui.available_width() - PAGE_PADDING * 2.0 - gap * (picks.len() - 1) as f32)
             / picks.len() as f32;
@@ -887,88 +855,98 @@ impl App {
                     .collect(),
             )
         });
-        for (i, (small, big, about, uri, art)) in picks.into_iter().enumerate() {
+        for (i, pick) in picks.iter().enumerate() {
             let rect = Rect::from_min_size(
                 row_rect.min + vec2(PAGE_PADDING + i as f32 * (width + gap), 0.0),
                 vec2(width, height),
             );
-            let response = ui
-                .interact(rect, Id::unique(("pick", i)), Sense::click())
-                .on_hover_cursor(CursorIcon::PointingHand);
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, big));
-            let over = response.contains_pointer();
-            let _cover = on_cover(true);
-            ui.painter().rect_filled(rect, 20.0, card_fill());
-            if let Some(cover) = self.covers.get(&art) {
-                let ratio = width / height;
-                let (u, v) = if ratio < 1.0 {
-                    (ratio / 2.0, 0.5)
-                } else {
-                    (0.5, 0.5 / ratio)
-                };
-                ui.painter().add(
-                    egui::epaint::RectShape::filled(rect, 20.0, fg()).with_texture(
-                        cover.texture.id(),
-                        Rect::from_min_max(pos2(0.5 - u, 0.5 - v), pos2(0.5 + u, 0.5 + v)),
-                    ),
-                );
-            }
-            paint_texture(ui, rect, 20.0, shade, fg());
-            ui.painter().rect_stroke(
-                rect,
-                20.0,
-                Stroke::new(1.0, overlay(if over { 0.28 } else { 0.08 })),
-                StrokeKind::Inside,
+            self.top_pick(ui, i, rect, pick, shade);
+        }
+    }
+    fn top_pick(&mut self, ui: &mut Ui, i: usize, rect: Rect, pick: &Pick, shade: egui::TextureId) {
+        let Pick {
+            small,
+            big,
+            about,
+            uri,
+            art,
+        } = pick;
+        let response = ui
+            .interact(rect, Id::unique(("pick", i)), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, big));
+        let over = response.contains_pointer();
+        let _cover = on_cover(true);
+        ui.painter().rect_filled(rect, 20.0, card_fill());
+        if let Some(cover) = self.covers.get(art) {
+            let ratio = rect.width() / rect.height();
+            let (u, v) = if ratio < 1.0 {
+                (ratio / 2.0, 0.5)
+            } else {
+                (0.5, 0.5 / ratio)
+            };
+            ui.painter().add(
+                egui::epaint::RectShape::filled(rect, 20.0, fg()).with_texture(
+                    cover.texture.id(),
+                    Rect::from_min_max(pos2(0.5 - u, 0.5 - v), pos2(0.5 + u, 0.5 + v)),
+                ),
             );
-            let (x, left) = (
-                rect.left() + 18.0,
-                width - 36.0 - if over { 46.0 } else { 0.0 },
-            );
-            text_line(
-                ui,
-                pos2(x, rect.bottom() - 66.0),
-                Align2::LEFT_CENTER,
-                left,
-                small,
-                medium(13.0),
-                overlay(0.85),
-            );
-            text_line(
-                ui,
-                pos2(x, rect.bottom() - 44.0),
-                Align2::LEFT_CENTER,
-                left,
-                big,
-                bold(20.0),
-                fg(),
-            );
-            text_line(
-                ui,
-                pos2(x, rect.bottom() - 22.0),
-                Align2::LEFT_CENTER,
-                left,
-                about,
-                regular(12.5),
-                overlay(0.75),
-            );
-            let shuffle = uri == "liked";
-            if over
-                && self
-                    .round_button(
-                        ui,
-                        ("pick-play", i),
-                        if shuffle { Icon::Shuffle } else { Icon::Play },
-                        rect.max - vec2(36.0, 38.0),
-                        21.0,
-                        Color32::from_rgb(62, 62, 66),
-                        "Play",
-                    )
-                    .clicked()
-            {
-                self.play_all(&uri, shuffle);
-            } else if response.clicked() {
-                self.open_page(&uri);
-            }
+        }
+        paint_texture(ui, rect, 20.0, shade, fg());
+        ui.painter().rect_stroke(
+            rect,
+            20.0,
+            Stroke::new(1.0, overlay(if over { 0.28 } else { 0.08 })),
+            StrokeKind::Inside,
+        );
+        let (x, left) = (
+            rect.left() + 18.0,
+            rect.width() - 36.0 - if over { 46.0 } else { 0.0 },
+        );
+        text_line(
+            ui,
+            pos2(x, rect.bottom() - 66.0),
+            Align2::LEFT_CENTER,
+            left,
+            small,
+            medium(13.0),
+            overlay(0.85),
+        );
+        text_line(
+            ui,
+            pos2(x, rect.bottom() - 44.0),
+            Align2::LEFT_CENTER,
+            left,
+            big,
+            bold(20.0),
+            fg(),
+        );
+        text_line(
+            ui,
+            pos2(x, rect.bottom() - 22.0),
+            Align2::LEFT_CENTER,
+            left,
+            about,
+            regular(12.5),
+            overlay(0.75),
+        );
+        let shuffle = *uri == "liked";
+        if over
+            && self
+                .round_button(
+                    ui,
+                    ("pick-play", i),
+                    if shuffle { Icon::Shuffle } else { Icon::Play },
+                    rect.max - vec2(36.0, 38.0),
+                    21.0,
+                    Color32::from_rgb(62, 62, 66),
+                    "Play",
+                )
+                .clicked()
+        {
+            self.play_all(uri, shuffle);
+        } else if response.clicked() {
+            self.open_page(uri);
         }
     }
 
@@ -1377,20 +1355,7 @@ impl App {
             )
         });
         if response.drag_started_by(egui::PointerButton::Primary) {
-            if !(self.selection.0 == key && self.selection.1.contains(&at)) {
-                self.select_row(key, order, row, false, false);
-            }
-            let at: Vec<usize> = order
-                .iter()
-                .copied()
-                .filter(|i| self.selection.1.contains(i))
-                .collect();
-            self.dragged = Some(DraggedTracks {
-                key: key.to_owned(),
-                tracks: at.iter().map(|i| tracks[*i].clone()).collect(),
-                at,
-                still: None,
-            });
+            self.start_dragging(key, tracks, order, row);
         }
         let over = response.contains_pointer() && self.dragged.is_none();
         let picked = self.selection.0 == key && self.selection.1.contains(&at);
@@ -1406,37 +1371,9 @@ impl App {
         let y = rect.center().y;
         let album = uri_kind(key) == "album";
         let (names, second, time) = Self::column_positions(rect.left(), rect.right(), album);
-        let mut started = false;
+        let shown_number = 1 + if key.starts_with("replay:") { row } else { at };
         let number = pos2(rect.left() + 20.0, y);
-        if over {
-            let icon = if current && self.playback.playing {
-                Icon::Pause
-            } else {
-                Icon::Play
-            };
-            if self
-                .icon_button(ui, id.with("play"), icon, number, 16.0, fg(), "Play")
-                .clicked()
-            {
-                if current {
-                    self.play_pause();
-                } else {
-                    started = true;
-                }
-            }
-        } else if current {
-            self.playing_bars(ui, number);
-        } else {
-            text_line(
-                ui,
-                number,
-                Align2::CENTER_CENTER,
-                34.0,
-                &(if key.starts_with("replay:") { row } else { at } + 1).to_string(),
-                medium(13.0),
-                dim(),
-            );
-        }
+        let started = self.row_number(ui, id, number, shown_number, over, current);
         if !album {
             self.cover(
                 ui,
@@ -1445,47 +1382,7 @@ impl App {
                 9.0,
             );
         }
-        let end = second - 16.0;
-        text_line(
-            ui,
-            pos2(names, y - 9.5),
-            Align2::LEFT_CENTER,
-            end - names,
-            &track.name,
-            medium(14.5),
-            if current { ACCENT } else { fg() },
-        );
-        let mut x = names;
-        for (i, artist) in track.artists.iter().take(4).enumerate() {
-            if end - x < 24.0 {
-                break;
-            }
-            if i > 0 {
-                x = text_line(
-                    ui,
-                    pos2(x, y + 1.0),
-                    Align2::LEFT_TOP,
-                    end - x,
-                    ", ",
-                    regular(12.5),
-                    dim(),
-                )
-                .right();
-            }
-            let shown = text_link(
-                ui,
-                id.with(("artist", i)),
-                pos2(x, y + 1.0),
-                (end - x).max(8.0),
-                &artist.name,
-                regular(12.5),
-                dim(),
-            );
-            x = shown.rect.right();
-            if shown.clicked() {
-                self.open_page(&artist.uri);
-            }
-        }
+        self.row_names(ui, id, track, pos2(names, y), second - 16.0, current);
         if second < time - 51.0
             && text_link(
                 ui,
@@ -1549,6 +1446,107 @@ impl App {
         });
         if response.double_clicked() || started {
             self.play_row(key, tracks, order, row);
+        }
+    }
+    fn start_dragging(&mut self, key: &str, tracks: &[Track], order: &[usize], row: usize) {
+        let at = order[row];
+        if !(self.selection.0 == key && self.selection.1.contains(&at)) {
+            self.select_row(key, order, row, false, false);
+        }
+        let at: Vec<usize> = order
+            .iter()
+            .copied()
+            .filter(|i| self.selection.1.contains(i))
+            .collect();
+        self.dragged = Some(DraggedTracks {
+            key: key.to_owned(),
+            tracks: at.iter().map(|i| tracks[*i].clone()).collect(),
+            at,
+            still: None,
+        });
+    }
+    /// The song's number, or the play button under the pointer. Returns whether to start the song.
+    fn row_number(
+        &mut self,
+        ui: &mut Ui,
+        id: Id,
+        center: Pos2,
+        number: usize,
+        over: bool,
+        current: bool,
+    ) -> bool {
+        if over {
+            let icon = if current && self.playback.playing {
+                Icon::Pause
+            } else {
+                Icon::Play
+            };
+            if self
+                .icon_button(ui, id.with("play"), icon, center, 16.0, fg(), "Play")
+                .clicked()
+            {
+                if !current {
+                    return true;
+                }
+                self.play_pause();
+            }
+        } else if current {
+            self.playing_bars(ui, center);
+        } else {
+            text_line(
+                ui,
+                center,
+                Align2::CENTER_CENTER,
+                34.0,
+                &number.to_string(),
+                medium(13.0),
+                dim(),
+            );
+        }
+        false
+    }
+    /// The title and the artists, from `at` to `end`.
+    fn row_names(&mut self, ui: &mut Ui, id: Id, track: &Track, at: Pos2, end: f32, current: bool) {
+        let Pos2 { x: names, y } = at;
+        text_line(
+            ui,
+            pos2(names, y - 9.5),
+            Align2::LEFT_CENTER,
+            end - names,
+            &track.name,
+            medium(14.5),
+            if current { ACCENT } else { fg() },
+        );
+        let mut x = names;
+        for (i, artist) in track.artists.iter().take(4).enumerate() {
+            if end - x < 24.0 {
+                break;
+            }
+            if i > 0 {
+                x = text_line(
+                    ui,
+                    pos2(x, y + 1.0),
+                    Align2::LEFT_TOP,
+                    end - x,
+                    ", ",
+                    regular(12.5),
+                    dim(),
+                )
+                .right();
+            }
+            let shown = text_link(
+                ui,
+                id.with(("artist", i)),
+                pos2(x, y + 1.0),
+                (end - x).max(8.0),
+                &artist.name,
+                regular(12.5),
+                dim(),
+            );
+            x = shown.rect.right();
+            if shown.clicked() {
+                self.open_page(&artist.uri);
+            }
         }
     }
     fn playing_bars(&mut self, ui: &Ui, center: Pos2) {
@@ -1776,74 +1774,7 @@ impl App {
         if page.error.is_some() {
             self.page_body(ui, key, &page);
         } else if let Some(first) = page.tracks.first() {
-            let rect = allocate_space(ui, 232.0);
-            let card = Rect::from_min_max(
-                rect.min + vec2(PAGE_PADDING, 6.0),
-                rect.max - vec2(PAGE_PADDING, 12.0),
-            );
-            let tint = self
-                .covers
-                .get(&first.art.large)
-                .map_or(card_fill(), |c| c.tint);
-            let cover = on_cover(true);
-            ui.painter()
-                .rect_filled(card, 22.0, mix_colors(Color32::BLACK, tint, 0.85));
-            let art = Rect::from_min_size(
-                card.min + vec2(20.0, 20.0),
-                Vec2::splat(card.height() - 40.0),
-            );
-            ui.painter().add(
-                egui::Shadow {
-                    offset: [0, 10],
-                    blur: 30,
-                    spread: 0,
-                    color: Color32::from_black_alpha(110),
-                }
-                .as_shape(art, 14),
-            );
-            self.cover(ui, art, &first.art.large, 14.0);
-            let (x, width) = (art.right() + 28.0, card.right() - art.right() - 56.0);
-            text_line(
-                ui,
-                pos2(x, card.top() + 48.0),
-                Align2::LEFT_CENTER,
-                width,
-                "Your number one song",
-                semibold(14.0),
-                overlay(0.75),
-            );
-            text_line(
-                ui,
-                pos2(x, card.top() + 82.0),
-                Align2::LEFT_CENTER,
-                width,
-                &first.name,
-                heavy(34.0),
-                fg(),
-            );
-            text_line(
-                ui,
-                pos2(x, card.top() + 114.0),
-                Align2::LEFT_CENTER,
-                width,
-                &first.artist_names(),
-                medium(16.0),
-                overlay(0.75),
-            );
-            if self
-                .pill(
-                    ui,
-                    "replay-play",
-                    Rect::from_min_size(pos2(x, card.bottom() - 62.0), vec2(140.0, 42.0)),
-                    Some(Icon::Play),
-                    "Play all",
-                    true,
-                )
-                .clicked()
-            {
-                self.play_tracks(page.tracks.clone());
-            }
-            drop(cover);
+            self.replay_top_song(ui, &page.tracks, first);
             for (name, cards) in &page.shelves {
                 self.shelf(ui, name, cards, false);
             }
@@ -1867,6 +1798,75 @@ impl App {
             );
         }
         self.pages.entry(key.to_owned()).or_insert(page);
+    }
+    fn replay_top_song(&mut self, ui: &mut Ui, tracks: &[Track], first: &Track) {
+        let rect = allocate_space(ui, 232.0);
+        let card = Rect::from_min_max(
+            rect.min + vec2(PAGE_PADDING, 6.0),
+            rect.max - vec2(PAGE_PADDING, 12.0),
+        );
+        let tint = self
+            .covers
+            .get(&first.art.large)
+            .map_or(card_fill(), |c| c.tint);
+        let _cover = on_cover(true);
+        ui.painter()
+            .rect_filled(card, 22.0, mix_colors(Color32::BLACK, tint, 0.85));
+        let art = Rect::from_min_size(
+            card.min + vec2(20.0, 20.0),
+            Vec2::splat(card.height() - 40.0),
+        );
+        ui.painter().add(
+            egui::Shadow {
+                offset: [0, 10],
+                blur: 30,
+                spread: 0,
+                color: Color32::from_black_alpha(110),
+            }
+            .as_shape(art, 14),
+        );
+        self.cover(ui, art, &first.art.large, 14.0);
+        let (x, width) = (art.right() + 28.0, card.right() - art.right() - 56.0);
+        text_line(
+            ui,
+            pos2(x, card.top() + 48.0),
+            Align2::LEFT_CENTER,
+            width,
+            "Your number one song",
+            semibold(14.0),
+            overlay(0.75),
+        );
+        text_line(
+            ui,
+            pos2(x, card.top() + 82.0),
+            Align2::LEFT_CENTER,
+            width,
+            &first.name,
+            heavy(34.0),
+            fg(),
+        );
+        text_line(
+            ui,
+            pos2(x, card.top() + 114.0),
+            Align2::LEFT_CENTER,
+            width,
+            &first.artist_names(),
+            medium(16.0),
+            overlay(0.75),
+        );
+        if self
+            .pill(
+                ui,
+                "replay-play",
+                Rect::from_min_size(pos2(x, card.bottom() - 62.0), vec2(140.0, 42.0)),
+                Some(Icon::Play),
+                "Play all",
+                true,
+            )
+            .clicked()
+        {
+            self.play_tracks(tracks.to_vec());
+        }
     }
 
     fn login_setting(&mut self, ui: &mut Ui) {
@@ -1904,6 +1904,25 @@ impl App {
     fn settings_page(&mut self, ui: &mut Ui) {
         page_title(ui, "Settings");
         let before = self.settings.clone();
+        self.playback_settings(ui);
+        self.player_settings(ui);
+        self.window_settings(ui);
+        self.connection_settings(ui);
+        let rect = allocate_space(ui, 70.0);
+        text_line(
+            ui,
+            rect.center(),
+            Align2::CENTER_CENTER,
+            rect.width(),
+            concat!("ghostify ", env!("CARGO_PKG_VERSION")),
+            regular(12.5),
+            faint(),
+        );
+        if self.settings != before {
+            self.save_settings();
+        }
+    }
+    fn playback_settings(&mut self, ui: &mut Ui) {
         section_title(ui, "Playback");
         let qualities = [None, Some(2), Some(3), Some(4), Some(5)];
         let rect = setting_row(
@@ -1952,6 +1971,8 @@ impl App {
         ) {
             self.settings.normalize ^= true;
         }
+    }
+    fn player_settings(&mut self, ui: &mut Ui) {
         section_title(ui, "Player");
         let rect = setting_row(
             ui,
@@ -1992,6 +2013,9 @@ impl App {
         if self.settings.look == Look::Vinyl {
             self.record_settings(ui);
         }
+        self.lyrics_timing_setting(ui);
+    }
+    fn lyrics_timing_setting(&mut self, ui: &mut Ui) {
         let rect = setting_row(
             ui,
             "Lyrics timing",
@@ -2036,6 +2060,8 @@ impl App {
             self.settings.lyrics_offset_ms += 100;
         }
         self.settings.lyrics_offset_ms = self.settings.lyrics_offset_ms.clamp(-5000, 5000);
+    }
+    fn window_settings(&mut self, ui: &mut Ui) {
         section_title(ui, "Window");
         let rect = setting_row(
             ui,
@@ -2073,6 +2099,8 @@ impl App {
             self.settings.tray ^= true;
         }
         self.login_setting(ui);
+    }
+    fn connection_settings(&mut self, ui: &mut Ui) {
         section_title(ui, "Connections");
         let state = match &self.status {
             Status::NeedsKey => "Needs a key.".into(),
@@ -2119,19 +2147,6 @@ impl App {
             self.save_settings();
             self.send(Ask::SignOut);
         }
-        let rect = allocate_space(ui, 70.0);
-        text_line(
-            ui,
-            rect.center(),
-            Align2::CENTER_CENTER,
-            rect.width(),
-            concat!("ghostify ", env!("CARGO_PKG_VERSION")),
-            regular(12.5),
-            faint(),
-        );
-        if self.settings != before {
-            self.save_settings();
-        }
     }
     fn record_settings(&mut self, ui: &mut Ui) {
         let rect = setting_row(
@@ -2163,6 +2178,81 @@ impl App {
     }
 }
 
+fn find_picks(page: &Content, has_room: bool) -> Vec<Pick<'_>> {
+    let mut picks = vec![Pick {
+        small: "Shuffle",
+        big: "Liked Songs",
+        about: "Your whole collection, in a random order.",
+        uri: "liked",
+        art: &page.tracks[0].art.large,
+    }];
+    if let Some(track) = page
+        .tracks
+        .iter()
+        .find(|t| t.album.uri != page.tracks[0].album.uri)
+    {
+        picks.push(Pick {
+            small: "Most played this month",
+            big: &track.album.name,
+            about: "The album you keep coming back to.",
+            uri: &track.album.uri,
+            art: &track.art.large,
+        });
+    }
+    if let Some(card) = page
+        .shelves
+        .iter()
+        .find(|(n, _)| n == "Your Artists")
+        .and_then(|(_, c)| c.first())
+    {
+        picks.push(Pick {
+            small: "An artist you love",
+            big: &card.name,
+            about: "Their most popular songs.",
+            uri: &card.uri,
+            art: &card.art.large,
+        });
+    }
+    if has_room
+        && let Some(card) = page
+            .shelves
+            .iter()
+            .find(|(n, _)| n == "Recently Played")
+            .and_then(|(_, c)| c.iter().find(|c| picks.iter().all(|p| p.uri != c.uri)))
+    {
+        picks.push(Pick {
+            small: "Pick up where you left off",
+            big: &card.name,
+            about: "You played this lately.",
+            uri: &card.uri,
+            art: &card.art.large,
+        });
+    }
+    picks
+}
+/// Year, number of songs and length.
+fn header_facts(key: &str, page: &Content) -> Vec<String> {
+    let count = page.card.count.max(page.tracks.len() as u32);
+    let length: u64 = page.tracks.iter().map(|t| t.duration_ms).sum::<u64>() / 60_000;
+    let mut facts = vec![];
+    if uri_kind(key) == "album" && !page.card.version.is_empty() {
+        facts.push(page.card.version.clone());
+    }
+    if uri_kind(key) != "artist" {
+        facts.push(format!(
+            "{count} {}",
+            if count == 1 { "song" } else { "songs" }
+        ));
+        if page.done && length > 0 {
+            facts.push(if length >= 60 {
+                format!("{} h {} min", length / 60, length % 60)
+            } else {
+                format!("{length} min")
+            });
+        }
+    }
+    facts
+}
 pub fn matching_rows(tracks: &[Track], words: &[String], sort: Option<(Sort, bool)>) -> Vec<usize> {
     let mut rows: Vec<usize> = (0..tracks.len()).collect();
     if !words.is_empty() {

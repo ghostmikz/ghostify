@@ -261,26 +261,18 @@ impl App {
     ) -> anyhow::Result<Self> {
         theme::install(ctx);
         let screen = Arc::new(Mutex::new(ctx.clone()));
-        let wake = screen.clone();
         let mini_up = Arc::new(AtomicBool::new(false));
-        let up = mini_up.clone();
         let core = live
-            .then(|| {
-                Handle::start(dirs.clone(), settings.clone(), move || {
-                    let wake = wake.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                    wake.request_repaint_of(ViewportId::ROOT);
-                    if up.load(Ordering::Relaxed) {
-                        wake.request_repaint_of(mini_viewport_id());
-                    }
-                })
-            })
+            .then(|| start_core(&dirs, &settings, screen.clone(), mini_up.clone()))
             .transpose()?;
-        let last: serde_json::Value = if live {
-            crate::store::load_json(&dirs.state.join("last.json"))
+        let playback = if live {
+            last_playback(&dirs, &settings)
         } else {
-            Default::default()
+            Playback {
+                volume: settings.volume,
+                ..Default::default()
+            }
         };
-        let track: Option<Track> = serde_json::from_value(last["track"].clone()).ok().flatten();
         let mut app = Self {
             core,
             window_ctx: screen,
@@ -309,13 +301,7 @@ impl App {
             changing_key: false,
             setup_hidden: false,
             status: Status::Starting,
-            playback: Playback {
-                track,
-                volume: settings.volume,
-                position_ms: last["position_ms"].as_u64().unwrap_or(0),
-                context: last["context"].as_str().unwrap_or_default().into(),
-                ..Default::default()
-            },
+            playback,
             playback_updated_at: Instant::now(),
             seeking: None,
             seeking_in: ViewportId::ROOT,
@@ -380,7 +366,7 @@ impl App {
             applied_theme: None,
             volume_before_mute: None,
             mini: false,
-            mini_alive: mini_up.clone(),
+            mini_alive: mini_up,
             fullscreen: false,
             backdrop: None,
             backdrop_before: None,
@@ -1022,39 +1008,7 @@ impl App {
                 self.liked.retain(|uri, _| uri_kind(uri) != "playlist");
                 self.playlists = list;
             }
-            News::Page(key, content) => {
-                if key == "liked" {
-                    self.liked
-                        .extend(content.tracks.iter().map(|t| (t.uri.clone(), true)));
-                }
-                if key == "library" {
-                    for card in content.shelves.iter().flat_map(|(_, cards)| cards) {
-                        self.liked.entry(card.uri.clone()).or_insert(true);
-                    }
-                }
-                if uri_kind(&key) == "playlist" {
-                    self.reorder_pending = false;
-                }
-                if self.dragged.as_ref().is_some_and(|h| h.key == key) {
-                    self.dragged = None;
-                }
-                // The selection is stored by position, which may now be a different song.
-                if self
-                    .pages
-                    .get(&key)
-                    .is_some_and(|old| old.tracks != content.tracks)
-                {
-                    if self.selection.0 == key {
-                        self.selection = Default::default();
-                    }
-                    if self.page() == key {
-                        egui::Popup::close_all(ctx);
-                    }
-                }
-                self.row_order = None;
-                self.more_results.remove(&key);
-                self.pages.insert(key, content);
-            }
+            News::Page(key, content) => self.receive_page(ctx, key, content),
             News::PlaylistChanged(playlist) => {
                 if self.page() == playlist {
                     self.reload_page(&playlist);
@@ -1116,45 +1070,80 @@ impl App {
                 self.raised = true;
                 self.show_big_window(ctx);
             }
-            News::Player(event) => match event {
-                Event::Status(status) => {
-                    if matches!(status, Status::NeedsKey | Status::Failed(_)) {
-                        self.key_sent = false;
-                    }
-                    if status == Status::NeedsKey && self.settings.player_key_saved {
-                        self.settings.player_key_saved = false;
-                        self.save_settings();
-                    }
-                    if status == Status::Ready {
-                        self.setup_hidden = false;
-                    }
-                    if matches!(status, Status::Restarting | Status::Failed(_))
-                        && self.route.is_none()
-                    {
-                        self.commit_position();
-                        self.playback.playing = false;
-                    }
-                    self.status = status;
-                }
-                Event::KeySaved => {
-                    self.settings.player_key_saved = true;
-                    self.player_key.clear();
+            News::Player(event) => self.handle_player_event(event),
+        }
+    }
+    fn receive_page(&mut self, ctx: &egui::Context, key: String, content: Content) {
+        if key == "liked" {
+            self.liked
+                .extend(content.tracks.iter().map(|t| (t.uri.clone(), true)));
+        }
+        if key == "library" {
+            for card in content.shelves.iter().flat_map(|(_, cards)| cards) {
+                self.liked.entry(card.uri.clone()).or_insert(true);
+            }
+        }
+        if uri_kind(&key) == "playlist" {
+            self.reorder_pending = false;
+        }
+        if self.dragged.as_ref().is_some_and(|h| h.key == key) {
+            self.dragged = None;
+        }
+        // The selection is stored by position, which may now be a different song.
+        if self
+            .pages
+            .get(&key)
+            .is_some_and(|old| old.tracks != content.tracks)
+        {
+            if self.selection.0 == key {
+                self.selection = Default::default();
+            }
+            if self.page() == key {
+                egui::Popup::close_all(ctx);
+            }
+        }
+        self.row_order = None;
+        self.more_results.remove(&key);
+        self.pages.insert(key, content);
+    }
+    fn handle_player_event(&mut self, event: Event) {
+        match event {
+            Event::Status(status) => {
+                if matches!(status, Status::NeedsKey | Status::Failed(_)) {
                     self.key_sent = false;
-                    self.changing_key = false;
+                }
+                if status == Status::NeedsKey && self.settings.player_key_saved {
+                    self.settings.player_key_saved = false;
                     self.save_settings();
                 }
-                Event::State(state) => self.apply_playback(state),
-                Event::Queue(queue) => self.queue = queue,
-                Event::Problem(text) => {
-                    self.key_sent = false;
-                    if self.status != Status::Ready && self.route.is_none() {
-                        self.commit_position();
-                        self.playback.playing = false;
-                    }
-                    self.toast(text);
+                if status == Status::Ready {
+                    self.setup_hidden = false;
                 }
-                Event::Pid(_) => {}
-            },
+                if matches!(status, Status::Restarting | Status::Failed(_)) && self.route.is_none()
+                {
+                    self.commit_position();
+                    self.playback.playing = false;
+                }
+                self.status = status;
+            }
+            Event::KeySaved => {
+                self.settings.player_key_saved = true;
+                self.player_key.clear();
+                self.key_sent = false;
+                self.changing_key = false;
+                self.save_settings();
+            }
+            Event::State(state) => self.apply_playback(state),
+            Event::Queue(queue) => self.queue = queue,
+            Event::Problem(text) => {
+                self.key_sent = false;
+                if self.status != Status::Ready && self.route.is_none() {
+                    self.commit_position();
+                    self.playback.playing = false;
+                }
+                self.toast(text);
+            }
+            Event::Pid(_) => {}
         }
     }
     fn apply_playback(&mut self, state: Playback) {
@@ -1532,7 +1521,6 @@ impl App {
     }
 
     fn sidebar(&mut self, ui: &mut Ui, area: Rect) {
-        const LIST: f32 = 52.0;
         let x = area.left();
         self.logo(ui, pos2(x + 30.0, area.top() + 28.0), 29.0);
         text_line(
@@ -1546,6 +1534,47 @@ impl App {
         );
         let mut y = area.top() + TOP_BAR_HEIGHT + 8.0;
         let page = self.page().to_owned();
+        y = self.sidebar_links(ui, area, y, &page);
+        y += 14.0;
+        text_line(
+            ui,
+            pos2(x + 22.0, y + 9.0),
+            Align2::LEFT_CENTER,
+            160.0,
+            "Playlists",
+            bold(15.0),
+            fg(),
+        );
+        if self
+            .icon_button(
+                ui,
+                "new-playlist",
+                Icon::Plus,
+                pos2(area.right() - 26.0, y + 9.0),
+                15.0,
+                dim(),
+                "New playlist",
+            )
+            .clicked()
+        {
+            self.dialog = Some((Dialog::New(vec![]), String::new()));
+        }
+        y += 30.0;
+        let list = Rect::from_min_max(pos2(x, y), area.max);
+        ui.scope_builder(
+            egui::UiBuilder::new().max_rect(list).id_salt("playlists"),
+            |ui| {
+                ui.set_clip_rect(list);
+                egui::ScrollArea::vertical()
+                    .auto_shrink(false)
+                    .show(ui, |ui| self.sidebar_playlists(ui, area.width(), &page));
+            },
+        );
+    }
+    /// Returns where the next thing below the links goes.
+    fn sidebar_links(&mut self, ui: &mut Ui, area: Rect, top: f32, page: &str) -> f32 {
+        let x = area.left();
+        let mut y = top;
         for (icon, name, key) in [
             (Icon::Home, "Home", "home"),
             (Icon::Library, "Library", "library"),
@@ -1586,173 +1615,133 @@ impl App {
             }
             y += 40.0;
         }
-        y += 14.0;
+        y
+    }
+    /// Liked Songs, then the playlists.
+    fn sidebar_playlists(&mut self, ui: &mut Ui, width: f32, page: &str) {
+        const LIST: f32 = 52.0;
+        let liked = Card {
+            uri: "liked".into(),
+            name: "Liked Songs".into(),
+            subtitle: self
+                .pages
+                .get("liked")
+                .map(|p| format!("{} songs", p.card.count))
+                .unwrap_or_default(),
+            ..Default::default()
+        };
+        let rows = self.playlists.len() + 1;
+        let (all, _) = ui.allocate_exact_size(vec2(width, rows as f32 * LIST), Sense::hover());
+        let clip = ui.clip_rect();
+        if let Some(hand) = self.drag_pointer(ui.ctx())
+            && clip.contains(hand)
+        {
+            scroll_near_edge(ui, clip, hand);
+        }
+        let first = ((clip.top() - all.top()) / LIST).max(0.0) as usize;
+        let last = (((clip.bottom() - all.top()) / LIST).max(0.0) as usize + 1).min(rows);
+        for i in first..last {
+            let card = if i == 0 {
+                liked.clone()
+            } else {
+                self.playlists[i - 1].clone()
+            };
+            let rect = Rect::from_min_size(
+                pos2(all.left() + 10.0, all.top() + i as f32 * LIST),
+                vec2(width - 18.0, LIST - 2.0),
+            );
+            self.sidebar_playlist(ui, rect, i, &card, page);
+        }
+    }
+    /// Row 0 is Liked Songs.
+    fn sidebar_playlist(&mut self, ui: &mut Ui, rect: Rect, i: usize, card: &Card, page: &str) {
+        let clip = ui.clip_rect();
+        let response = ui
+            .interact(rect, Id::unique(("list", i)), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &card.name));
+        let here = page == card.uri;
+        let taker = if i == 0 {
+            Some(DropTarget::Liked)
+        } else if self.is_own_playlist(card) {
+            Some(DropTarget::Playlist(card.clone()))
+        } else {
+            None
+        };
+        if let (Some(held), Some(hand), Some(onto)) =
+            (&self.dragged, self.drag_pointer(ui.ctx()), taker)
+            && held.key != card.uri
+            && rect.intersect(clip).contains(hand)
+        {
+            self.drop_target = Some(onto);
+            ui.painter()
+                .rect_filled(rect, 12.0, ACCENT.gamma_multiply(0.22));
+            ui.painter()
+                .rect_stroke(rect, 12.0, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
+        } else if here || response.hovered() {
+            ui.painter()
+                .rect_filled(rect, 12.0, overlay(if here { 0.13 } else { 0.06 }));
+        }
+        let art = Rect::from_min_size(rect.min + vec2(6.0, 5.0), Vec2::splat(40.0));
+        if i == 0 {
+            ui.painter().rect_filled(art, 9.0, ACCENT);
+            self.icons.paint(
+                ui.painter(),
+                Icon::StarFilled,
+                art.center(),
+                20.0,
+                Color32::WHITE,
+            );
+        } else {
+            self.cover(ui, art, &card.art.small, 9.0);
+        }
+        let playing = self.playback.context == card.uri
+            || i == 0 && self.playback.context.ends_with(":collection");
+        let width = rect.right() - art.right() - 20.0;
+        let two = !card.subtitle.is_empty();
         text_line(
             ui,
-            pos2(x + 22.0, y + 9.0),
+            pos2(
+                art.right() + 11.0,
+                rect.center().y - if two { 8.0 } else { 0.0 },
+            ),
             Align2::LEFT_CENTER,
-            160.0,
-            "Playlists",
-            bold(15.0),
-            fg(),
+            width,
+            &card.name,
+            medium(14.0),
+            if playing { ACCENT } else { fg() },
         );
-        if self
-            .icon_button(
+        if two {
+            text_line(
                 ui,
-                "new-playlist",
-                Icon::Plus,
-                pos2(area.right() - 26.0, y + 9.0),
-                15.0,
+                pos2(art.right() + 11.0, rect.center().y + 9.5),
+                Align2::LEFT_CENTER,
+                width,
+                &card.subtitle,
+                regular(12.0),
                 dim(),
-                "New playlist",
-            )
-            .clicked()
-        {
-            self.dialog = Some((Dialog::New(vec![]), String::new()));
+            );
         }
-        y += 30.0;
-        let list = Rect::from_min_max(pos2(x, y), area.max);
-        ui.scope_builder(
-            egui::UiBuilder::new().max_rect(list).id_salt("playlists"),
-            |ui| {
-                ui.set_clip_rect(list);
-                egui::ScrollArea::vertical()
-                    .auto_shrink(false)
-                    .show(ui, |ui| {
-                        let liked = Card {
-                            uri: "liked".into(),
-                            name: "Liked Songs".into(),
-                            subtitle: self
-                                .pages
-                                .get("liked")
-                                .map(|p| format!("{} songs", p.card.count))
-                                .unwrap_or_default(),
-                            ..Default::default()
-                        };
-                        let rows = self.playlists.len() + 1;
-                        let (all, _) = ui.allocate_exact_size(
-                            vec2(area.width(), rows as f32 * LIST),
-                            Sense::hover(),
-                        );
-                        let clip = ui.clip_rect();
-                        if let Some(hand) = self.drag_pointer(ui.ctx())
-                            && clip.contains(hand)
-                        {
-                            scroll_near_edge(ui, clip, hand);
-                        }
-                        let first = ((clip.top() - all.top()) / LIST).max(0.0) as usize;
-                        let last =
-                            (((clip.bottom() - all.top()) / LIST).max(0.0) as usize + 1).min(rows);
-                        for i in first..last {
-                            let card = if i == 0 {
-                                liked.clone()
-                            } else {
-                                self.playlists[i - 1].clone()
-                            };
-                            let rect = Rect::from_min_size(
-                                pos2(all.left() + 10.0, all.top() + i as f32 * LIST),
-                                vec2(area.width() - 18.0, LIST - 2.0),
-                            );
-                            let response = ui
-                                .interact(rect, Id::unique(("list", i)), Sense::click())
-                                .on_hover_cursor(CursorIcon::PointingHand);
-                            response.widget_info(|| {
-                                egui::WidgetInfo::labeled(egui::Role::Button, true, &card.name)
-                            });
-                            let here = page == card.uri;
-                            let taker = if i == 0 {
-                                Some(DropTarget::Liked)
-                            } else if self.is_own_playlist(&card) {
-                                Some(DropTarget::Playlist(card.clone()))
-                            } else {
-                                None
-                            };
-                            if let (Some(held), Some(hand), Some(onto)) =
-                                (&self.dragged, self.drag_pointer(ui.ctx()), taker)
-                                && held.key != card.uri
-                                && rect.intersect(clip).contains(hand)
-                            {
-                                self.drop_target = Some(onto);
-                                ui.painter()
-                                    .rect_filled(rect, 12.0, ACCENT.gamma_multiply(0.22));
-                                ui.painter().rect_stroke(
-                                    rect,
-                                    12.0,
-                                    Stroke::new(1.5, ACCENT),
-                                    StrokeKind::Inside,
-                                );
-                            } else if here || response.hovered() {
-                                ui.painter().rect_filled(
-                                    rect,
-                                    12.0,
-                                    overlay(if here { 0.13 } else { 0.06 }),
-                                );
-                            }
-                            let art =
-                                Rect::from_min_size(rect.min + vec2(6.0, 5.0), Vec2::splat(40.0));
-                            if i == 0 {
-                                ui.painter().rect_filled(art, 9.0, ACCENT);
-                                self.icons.paint(
-                                    ui.painter(),
-                                    Icon::StarFilled,
-                                    art.center(),
-                                    20.0,
-                                    Color32::WHITE,
-                                );
-                            } else {
-                                self.cover(ui, art, &card.art.small, 9.0);
-                            }
-                            let playing = self.playback.context == card.uri
-                                || i == 0 && self.playback.context.ends_with(":collection");
-                            let width = rect.right() - art.right() - 20.0;
-                            let two = !card.subtitle.is_empty();
-                            text_line(
-                                ui,
-                                pos2(
-                                    art.right() + 11.0,
-                                    rect.center().y - if two { 8.0 } else { 0.0 },
-                                ),
-                                Align2::LEFT_CENTER,
-                                width,
-                                &card.name,
-                                medium(14.0),
-                                if playing { ACCENT } else { fg() },
-                            );
-                            if two {
-                                text_line(
-                                    ui,
-                                    pos2(art.right() + 11.0, rect.center().y + 9.5),
-                                    Align2::LEFT_CENTER,
-                                    width,
-                                    &card.subtitle,
-                                    regular(12.0),
-                                    dim(),
-                                );
-                            }
-                            if response.clicked() {
-                                self.open_page(&card.uri);
-                            }
-                            if response.double_clicked() {
-                                self.play_all(&card.uri, false);
-                            }
-                            response.context_menu(|ui| {
-                                ui.set_min_width(150.0);
-                                if ui.button("Play").clicked() {
-                                    self.play_all(&card.uri, false);
-                                    ui.close();
-                                }
-                                if ui.button("Shuffle").clicked() {
-                                    self.play_all(&card.uri, true);
-                                    ui.close();
-                                }
-                                if i > 0 {
-                                    self.playlist_menu(ui, &card);
-                                }
-                            });
-                        }
-                    });
-            },
-        );
+        if response.clicked() {
+            self.open_page(&card.uri);
+        }
+        if response.double_clicked() {
+            self.play_all(&card.uri, false);
+        }
+        response.context_menu(|ui| {
+            ui.set_min_width(150.0);
+            if ui.button("Play").clicked() {
+                self.play_all(&card.uri, false);
+                ui.close();
+            }
+            if ui.button("Shuffle").clicked() {
+                self.play_all(&card.uri, true);
+                ui.close();
+            }
+            if i > 0 {
+                self.playlist_menu(ui, card);
+            }
+        });
     }
     fn playlist_menu(&mut self, ui: &mut Ui, card: &Card) {
         let mine = self.is_own_playlist(card);
@@ -2339,6 +2328,32 @@ enum MoreResults {
     Loading,
     Failed,
 }
+/// Starts everything that runs besides the window. `mini_up` tells whether the mini player is open.
+fn start_core(
+    dirs: &Dirs,
+    settings: &Settings,
+    window_ctx: Arc<Mutex<egui::Context>>,
+    mini_up: Arc<AtomicBool>,
+) -> anyhow::Result<Handle> {
+    Handle::start(dirs.clone(), settings.clone(), move || {
+        let wake = window_ctx.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        wake.request_repaint_of(ViewportId::ROOT);
+        if mini_up.load(Ordering::Relaxed) {
+            wake.request_repaint_of(mini_viewport_id());
+        }
+    })
+}
+/// What was playing when the app was last closed.
+fn last_playback(dirs: &Dirs, settings: &Settings) -> Playback {
+    let last: serde_json::Value = crate::store::load_json(&dirs.state.join("last.json"));
+    Playback {
+        track: serde_json::from_value(last["track"].clone()).ok().flatten(),
+        volume: settings.volume,
+        position_ms: last["position_ms"].as_u64().unwrap_or(0),
+        context: last["context"].as_str().unwrap_or_default().into(),
+        ..Default::default()
+    }
+}
 /// The last time the user moved to another place in the song.
 struct Jump {
     at: Instant,
@@ -2496,6 +2511,9 @@ impl App {
             self.open_page(&key);
             self.pages.insert(key, content);
         }
+        self.demo_page_scene(scene, ctx, &tracks);
+    }
+    fn demo_page_scene(&mut self, scene: &str, ctx: &egui::Context, tracks: &[Track]) {
         match scene {
             "search" => {
                 self.back_stack.push("search".into());
@@ -2503,6 +2521,71 @@ impl App {
                 self.selection = ("search:rain".into(), [3].into());
             }
             "settings" => self.open_page("settings"),
+            "queue" => {
+                self.open_page("spotify:playlist:0");
+                self.queue_open = true;
+                self.hand_queued = tracks[4..7].to_vec();
+            }
+            "records" => {
+                self.settings.look = Look::Vinyl;
+                self.open_page("settings");
+            }
+            "select" => {
+                self.open_page("spotify:playlist:0");
+                self.selection = ("spotify:playlist:0".into(), [1, 2, 4].into());
+                self.sort = Some((Sort::Title, true));
+            }
+            "drag" | "dragto" => {
+                self.open_page("spotify:playlist:0");
+                self.selection = ("spotify:playlist:0".into(), [1, 2, 4].into());
+                let still = Some(if scene == "drag" {
+                    pos2(620.0, 560.0)
+                } else {
+                    pos2(120.0, 460.0)
+                });
+                self.dragged = Some(DraggedTracks {
+                    key: "spotify:playlist:0".into(),
+                    at: vec![1, 2, 4],
+                    tracks: [1, 2, 4].map(|i| tracks[i].clone()).to_vec(),
+                    still,
+                });
+            }
+            "dialog" => {
+                self.open_page("home");
+                self.dialog = Some((Dialog::New(vec![]), "Winter nights".into()));
+            }
+            "failed" => {
+                self.open_page("home");
+                self.status = Status::Failed("The player keeps stopping.".into());
+            }
+            "recents" => {
+                self.open_page("home");
+                self.demo_hover = true;
+                self.settings.recent_searches =
+                    ["rain cafe", "proleter", "Хайрын дуу", "blueberry hill"]
+                        .map(str::to_owned)
+                        .to_vec();
+            }
+            "undo" => {
+                self.open_page("spotify:playlist:0");
+                self.offer_undo(
+                    "spotify:playlist:0".into(),
+                    (0..3).zip(tracks.iter().cloned()).collect(),
+                );
+            }
+            "setup" => {
+                self.open_page("home");
+                self.status = Status::NeedsKey;
+            }
+            "signin" => {
+                self.signed_out = true;
+                self.account = None;
+            }
+            _ => self.demo_player_scene(scene, ctx),
+        }
+    }
+    fn demo_player_scene(&mut self, scene: &str, ctx: &egui::Context) {
+        match scene {
             "player" => {
                 self.player_open = true;
                 self.side_panel = Side::None;
@@ -2510,11 +2593,6 @@ impl App {
             "lyrics" => {
                 self.player_open = true;
                 self.side_panel = Side::Lyrics;
-            }
-            "queue" => {
-                self.open_page("spotify:playlist:0");
-                self.queue_open = true;
-                self.hand_queued = tracks[4..7].to_vec();
             }
             "lyricsqueue" => {
                 self.player_open = true;
@@ -2549,80 +2627,6 @@ impl App {
                     .find(|f| s.ends_with(&format!("{f:?}").to_lowercase()))
                     .unwrap_or_default();
             }
-            "records" => {
-                self.settings.look = Look::Vinyl;
-                self.open_page("settings");
-            }
-            "select" => {
-                self.open_page("spotify:playlist:0");
-                self.selection = ("spotify:playlist:0".into(), [1, 2, 4].into());
-                self.sort = Some((Sort::Title, true));
-            }
-            "drag" | "dragto" => {
-                self.open_page("spotify:playlist:0");
-                self.selection = ("spotify:playlist:0".into(), [1, 2, 4].into());
-                let still = Some(if scene == "drag" {
-                    pos2(620.0, 560.0)
-                } else {
-                    pos2(120.0, 460.0)
-                });
-                self.dragged = Some(DraggedTracks {
-                    key: "spotify:playlist:0".into(),
-                    at: vec![1, 2, 4],
-                    tracks: [1, 2, 4].map(|i| tracks[i].clone()).to_vec(),
-                    still,
-                });
-            }
-            "dialog" => {
-                self.open_page("home");
-                self.dialog = Some((Dialog::New(vec![]), "Winter nights".into()));
-            }
-            "failed" => {
-                self.open_page("home");
-                self.status = Status::Failed("The player keeps stopping.".into());
-            }
-            "barhover" => self.demo_hover = true,
-            "recents" => {
-                self.open_page("home");
-                self.demo_hover = true;
-                self.settings.recent_searches =
-                    ["rain cafe", "proleter", "Хайрын дуу", "blueberry hill"]
-                        .map(str::to_owned)
-                        .to_vec();
-            }
-            "undo" => {
-                self.open_page("spotify:playlist:0");
-                self.offer_undo(
-                    "spotify:playlist:0".into(),
-                    (0..3).zip(tracks.iter().cloned()).collect(),
-                );
-            }
-            s if ["swap", "burst", "albumfly", "sleepy"]
-                .iter()
-                .any(|name| s.starts_with(name)) =>
-            {
-                if s.starts_with("swap") {
-                    self.player_open = true;
-                    self.settings.look = Look::Vinyl;
-                    self.side_panel = if s.contains("words") {
-                        Side::Lyrics
-                    } else {
-                        Side::None
-                    };
-                }
-                self.demo_motion(s, Instant::now() + crate::demo::SHOT_DELAY);
-            }
-            s if s.starts_with("morph") => {
-                // Freeze the animation halfway.
-                self.settings.look = if s.contains("vinyl") {
-                    Look::Vinyl
-                } else {
-                    Look::Cover
-                };
-                self.side_panel = Side::None;
-                self.demo_morph =
-                    Some(s.chars().last().and_then(|c| c.to_digit(10)).unwrap_or(5) as f32 / 10.0);
-            }
             s if s.starts_with("soft") => {
                 self.player_open = true;
                 self.side_panel = Side::None;
@@ -2653,6 +2657,39 @@ impl App {
                     Visualizer::Glow
                 };
             }
+            _ => self.demo_motion_scene(scene, ctx),
+        }
+    }
+    /// Animations, stopped at some point, and the mini player.
+    fn demo_motion_scene(&mut self, scene: &str, ctx: &egui::Context) {
+        match scene {
+            "barhover" => self.demo_hover = true,
+            s if ["swap", "burst", "albumfly", "sleepy"]
+                .iter()
+                .any(|name| s.starts_with(name)) =>
+            {
+                if s.starts_with("swap") {
+                    self.player_open = true;
+                    self.settings.look = Look::Vinyl;
+                    self.side_panel = if s.contains("words") {
+                        Side::Lyrics
+                    } else {
+                        Side::None
+                    };
+                }
+                self.demo_motion(s, Instant::now() + crate::demo::SHOT_DELAY);
+            }
+            s if s.starts_with("morph") => {
+                // Freeze the animation halfway.
+                self.settings.look = if s.contains("vinyl") {
+                    Look::Vinyl
+                } else {
+                    Look::Cover
+                };
+                self.side_panel = Side::None;
+                self.demo_morph =
+                    Some(s.chars().last().and_then(|c| c.to_digit(10)).unwrap_or(5) as f32 / 10.0);
+            }
             s if s.starts_with("mini") || s == "hidden" => {
                 self.settings.look = if scene.contains("vinyl") {
                     Look::Vinyl
@@ -2672,14 +2709,6 @@ impl App {
                 if !self.mini {
                     self.open_mini(ctx);
                 }
-            }
-            "setup" => {
-                self.open_page("home");
-                self.status = Status::NeedsKey;
-            }
-            "signin" => {
-                self.signed_out = true;
-                self.account = None;
             }
             _ => {}
         }

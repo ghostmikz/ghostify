@@ -621,6 +621,46 @@ impl Worker {
             Ask::LoadMoreResults(key, from) => {
                 tokio::spawn(load_more_results(core, key, from));
             }
+            Ask::CheckLiked(uri) => {
+                tokio::spawn(check_liked(core, uri));
+            }
+            Ask::Queue { tracks, first } => {
+                let mut queue = lock(&core.queue);
+                let start_index = if first { 0 } else { queue.len() };
+                queue.splice(start_index..start_index, tracks);
+                core.send_news(News::Queue(queue.clone()));
+            }
+            Ask::SetQueue(tracks) => {
+                *lock(&core.queue) = tracks.clone();
+                core.send_news(News::Queue(tracks));
+            }
+            Ask::Sleep(sleep) => *lock(&core.sleep) = sleep,
+            Ask::Devices => {
+                tokio::spawn(list_devices(core));
+            }
+            Ask::OpenBackupPlayer => {
+                tokio::spawn(start_backup_player(core));
+            }
+            Ask::UseDevice(target) => {
+                tokio::spawn(transfer_playback(core, target));
+            }
+            Ask::Lyrics(track) => {
+                tokio::spawn(fetch_lyrics(core, track));
+            }
+            Ask::Settings(settings) => self.apply_settings(settings),
+            Ask::Like(..)
+            | Ask::AddToPlaylist { .. }
+            | Ask::RemoveFromPlaylist { .. }
+            | Ask::RestoreSongs { .. }
+            | Ask::MoveInPlaylist { .. }
+            | Ask::NewPlaylist { .. }
+            | Ask::RenamePlaylist { .. }
+            | Ask::UnfollowPlaylist(_) => self.edit_library(ask),
+        }
+    }
+    fn edit_library(&mut self, edit: Ask) {
+        let core = self.core.clone();
+        match edit {
             Ask::Like(uris, on) => {
                 // One request after the other, so the last press wins.
                 let previous = self.library_task.take();
@@ -630,9 +670,6 @@ impl Worker {
                     }
                     set_liked(core, uris, on).await;
                 }));
-            }
-            Ask::CheckLiked(uri) => {
-                tokio::spawn(check_liked(core, uri));
             }
             Ask::AddToPlaylist { playlist, uris } => {
                 tokio::spawn(add_to_playlist(core, playlist, uris));
@@ -665,30 +702,7 @@ impl Worker {
             Ask::UnfollowPlaylist(uri) => {
                 tokio::spawn(unfollow_playlist(core, uri));
             }
-            Ask::Queue { tracks, first } => {
-                let mut queue = lock(&core.queue);
-                let start_index = if first { 0 } else { queue.len() };
-                queue.splice(start_index..start_index, tracks);
-                core.send_news(News::Queue(queue.clone()));
-            }
-            Ask::SetQueue(tracks) => {
-                *lock(&core.queue) = tracks.clone();
-                core.send_news(News::Queue(tracks));
-            }
-            Ask::Sleep(sleep) => *lock(&core.sleep) = sleep,
-            Ask::Devices => {
-                tokio::spawn(list_devices(core));
-            }
-            Ask::OpenBackupPlayer => {
-                tokio::spawn(start_backup_player(core));
-            }
-            Ask::UseDevice(target) => {
-                tokio::spawn(transfer_playback(core, target));
-            }
-            Ask::Lyrics(track) => {
-                tokio::spawn(fetch_lyrics(core, track));
-            }
-            Ask::Settings(settings) => self.apply_settings(settings),
+            _ => {}
         }
     }
 
@@ -2205,6 +2219,23 @@ async fn load_artist(core: &Core, uri: &str) -> Result<Option<Content>, ApiError
     }))
 }
 
+fn parse_song_page(page: &Value) -> Vec<Track> {
+    page["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|i| {
+            Track::from_api(
+                if i["item"].is_object() {
+                    &i["item"]
+                } else {
+                    &i["track"]
+                },
+                None,
+            )
+        })
+        .collect()
+}
 /// Shows the first page of songs at once and streams the rest.
 async fn load_track_list(
     core: &Core,
@@ -2218,23 +2249,6 @@ async fn load_track_list(
         "/me/tracks".to_owned()
     } else {
         format!("/playlists/{}/items", uri_id(key))
-    };
-    let parse_page = |page: &Value| -> Vec<Track> {
-        page["items"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|i| {
-                Track::from_api(
-                    if i["item"].is_object() {
-                        &i["item"]
-                    } else {
-                        &i["track"]
-                    },
-                    None,
-                )
-            })
-            .collect()
     };
     let mut card = if liked {
         Card {
@@ -2263,7 +2277,7 @@ async fn load_track_list(
         .get(&format!("{base}?limit={PAGE}&offset=0"))
         .await?;
     let total = first["total"].as_u64().unwrap_or(0) as usize;
-    let mut tracks = parse_page(&first);
+    let mut tracks = parse_song_page(&first);
     card.count = total as u32;
     if liked
         && saved.done
@@ -2301,7 +2315,7 @@ async fn load_track_list(
             return Ok(None);
         }
         let more = match page {
-            Ok(page) => parse_page(&page),
+            Ok(page) => parse_song_page(&page),
             Err(error) if is_first_load => {
                 core.report_error(error);
                 core.send_news(News::MoreTracks(key.to_owned(), vec![], true));

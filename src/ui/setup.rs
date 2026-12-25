@@ -1,6 +1,7 @@
 //! Sign-in and player setup screens.
 use super::*;
 use crate::spotify;
+use eframe::egui::Pos2;
 
 impl App {
     pub fn sign_in(&mut self, ui: &mut Ui, window: Rect) {
@@ -19,31 +20,7 @@ impl App {
         );
         y += 44.0;
         if self.signing_in {
-            text_line(
-                ui,
-                pos2(center.x, y + 20.0),
-                Align2::CENTER_CENTER,
-                500.0,
-                self.sign_in_delay
-                    .as_deref()
-                    .unwrap_or("Finish signing in in your browser."),
-                medium(15.0),
-                dim(),
-            );
-            if self
-                .pill(
-                    ui,
-                    "retry",
-                    Rect::from_center_size(pos2(center.x, y + 74.0), vec2(200.0, 44.0)),
-                    None,
-                    "Start over",
-                    false,
-                )
-                .clicked()
-            {
-                self.signing_in = false;
-                self.sign_in_delay = None;
-            }
+            self.waiting_for_browser(ui, pos2(center.x, y));
             return;
         }
         text_line(
@@ -86,19 +63,7 @@ impl App {
             )
             .clicked();
         if go || field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-            let id = self.client_id.trim().to_lowercase();
-            if spotify::valid_client_id(&id) {
-                self.settings.client_id = id.clone();
-                self.save_settings();
-                self.sign_in_error = None;
-                self.sign_in_delay = None;
-                self.signing_in = true;
-                self.send(Ask::SignIn(id));
-            } else {
-                self.sign_in_error = Some(
-                    "A Client ID is 32 letters and numbers. Copy it from your app's page.".into(),
-                );
-            }
+            self.submit_client_id();
         }
         y += 44.0;
         if let Some(problem) = &self.sign_in_error {
@@ -113,9 +78,53 @@ impl App {
             y += 40.0;
         }
         y += 12.0;
+        self.dashboard_hint(ui, pos2(center.x, y));
+    }
+    fn waiting_for_browser(&mut self, ui: &mut Ui, at: Pos2) {
         text_line(
             ui,
-            pos2(center.x, y),
+            pos2(at.x, at.y + 20.0),
+            Align2::CENTER_CENTER,
+            500.0,
+            self.sign_in_delay
+                .as_deref()
+                .unwrap_or("Finish signing in in your browser."),
+            medium(15.0),
+            dim(),
+        );
+        if self
+            .pill(
+                ui,
+                "retry",
+                Rect::from_center_size(pos2(at.x, at.y + 74.0), vec2(200.0, 44.0)),
+                None,
+                "Start over",
+                false,
+            )
+            .clicked()
+        {
+            self.signing_in = false;
+            self.sign_in_delay = None;
+        }
+    }
+    fn submit_client_id(&mut self) {
+        let id = self.client_id.trim().to_lowercase();
+        if spotify::valid_client_id(&id) {
+            self.settings.client_id = id.clone();
+            self.save_settings();
+            self.sign_in_error = None;
+            self.sign_in_delay = None;
+            self.signing_in = true;
+            self.send(Ask::SignIn(id));
+        } else {
+            self.sign_in_error =
+                Some("A Client ID is 32 letters and numbers. Copy it from your app's page.".into());
+        }
+    }
+    fn dashboard_hint(&mut self, ui: &mut Ui, at: Pos2) {
+        text_line(
+            ui,
+            at,
             Align2::CENTER_CENTER,
             600.0,
             &format!(
@@ -129,7 +138,7 @@ impl App {
             .pill(
                 ui,
                 "dashboard",
-                Rect::from_center_size(pos2(center.x, y + 36.0), vec2(230.0, 38.0)),
+                Rect::from_center_size(pos2(at.x, at.y + 36.0), vec2(230.0, 38.0)),
                 None,
                 "Open Spotify's dashboard",
                 false,
