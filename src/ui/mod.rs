@@ -44,6 +44,8 @@ const PLAYER_BAR_HEIGHT: f32 = 96.0;
 /// The tray icon tries again every ten seconds, so this gives it a few chances.
 const TRAY_WAIT: Duration = Duration::from_secs(35);
 const QUEUE_PANEL_WIDTH: f32 = 310.0;
+/// How much of a mini player on another screen peeks into the big window as the player opens.
+const SEEN_AT_EDGE: f32 = 60.0;
 /// The first frame opens the window, the next two fill it, and the last one shows it.
 const MINI_WARM_UP: u32 = 4;
 /// A big window that misses more draws in a row than this, in about a second, isn't on the screen.
@@ -2131,7 +2133,8 @@ impl App {
             self.unfolds_from = mini_in_big_window(&ctx);
         }
         // The folded player stands in for the mini player until that one shows.
-        let stands_in = self.folding_to_mini && (self.mini_hidden_frames > 0 || self.mini_lingers);
+        let gives_way = self.mini_lingers && !self.waits_to_unfold();
+        let stands_in = self.folding_to_mini && (self.mini_hidden_frames > 0 || gives_way);
         if t == 0.0 && !self.player_open && !self.mini_opening && !stands_in
             || t == 1.0 && self.player_open
         {
@@ -2293,7 +2296,19 @@ fn mini_in_big_window(ctx: &egui::Context) -> Option<Rect> {
     };
     let (big, scale) = place(ViewportId::ROOT)?;
     let (mini, _) = place(mini_viewport_id())?;
-    Some(mini.translate(-big.min.to_vec2()) / scale)
+    let window = Rect::from_min_size(Pos2::ZERO, big.size() / scale);
+    Some(pull_to_window(
+        mini.translate(-big.min.to_vec2()) / scale,
+        window,
+    ))
+}
+/// Moves something outside the window, such as on another screen, to the nearest edge. What moves
+/// from there can be seen right away.
+fn pull_to_window(outside: Rect, window: Rect) -> Rect {
+    let inside = Vec2::splat(SEEN_AT_EDGE).min(outside.size());
+    let first = window.min - outside.size() + inside;
+    let last = window.max - inside;
+    Rect::from_min_size(outside.min.clamp(first, last), outside.size())
 }
 /// Shares the app between its two windows.
 pub struct Windows(pub Arc<Mutex<App>>);
@@ -3444,6 +3459,24 @@ mod tests {
         show(ViewportId::ROOT, at(100.0, 50.0, 1200.0, 770.0), 1.0);
         show(mini_viewport_id(), at(400.0, 100.0, 340.0, 450.0), 2.0);
         assert_eq!(mini_in_big_window(&ctx), at(700.0, 150.0, 680.0, 900.0));
+        // On another screen, it comes in from the nearest edge.
+        for (place, seen) in [
+            (
+                at(1500.0, 100.0, 340.0, 450.0),
+                at(1140.0, 150.0, 680.0, 900.0),
+            ),
+            (
+                at(-2000.0, 100.0, 340.0, 450.0),
+                at(-620.0, 150.0, 680.0, 900.0),
+            ),
+            (
+                at(400.0, -2000.0, 340.0, 450.0),
+                at(700.0, -840.0, 680.0, 900.0),
+            ),
+        ] {
+            show(mini_viewport_id(), place, 2.0);
+            assert_eq!(mini_in_big_window(&ctx), seen);
+        }
         // Wayland doesn't tell.
         show(mini_viewport_id(), None, 2.0);
         assert_eq!(mini_in_big_window(&ctx), None);
