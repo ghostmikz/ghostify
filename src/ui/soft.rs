@@ -1,8 +1,64 @@
-//! Blurs the visualizer by drawing it small in memory and scaling it up.
+//! The blurred visualizer. The bars are drawn small in memory and scaled up.
+use super::theme::white;
 use eframe::egui;
 use eframe::egui::{
-    Color32, ColorImage, Pos2, Rect, TextureHandle, TextureOptions, epaint::RectShape, pos2, vec2,
+    Color32, ColorImage, Mesh, Pos2, Rect, TextureHandle, TextureOptions, epaint::RectShape, pos2,
+    vec2,
 };
+use std::f32::consts::TAU;
+
+/// How far the blur spreads, on the scale of Ghostly for Android.
+fn spread(blur: u8) -> f32 {
+    blur as f32 * 0.577 + 0.5
+}
+
+/// A blurred wave, made of triangles that get dimmer away from the line. That takes far less time
+/// than blurring an image. `line` and `fill` give the light at a height.
+pub fn wave_mesh(
+    points: &[Pos2],
+    bottom: f32,
+    blur: u8,
+    thick: f32,
+    line: impl Fn(f32) -> f32,
+    fill: impl Fn(f32) -> f32,
+) -> Mesh {
+    const ROWS: [f32; 13] = [
+        -3.0, -2.2, -1.6, -1.1, -0.7, -0.35, 0.0, 0.35, 0.7, 1.1, 1.6, 2.2, 3.0,
+    ];
+    let sigma = spread(blur);
+    let mut mesh = Mesh::default();
+    for (i, point) in points.iter().enumerate() {
+        let (before, after) = (
+            points[i.saturating_sub(1)],
+            points[(i + 1).min(points.len() - 1)],
+        );
+        let slope = (after.y - before.y) / (after.x - before.x).max(0.01);
+        // A steep line is taller, so its blur is as well.
+        let tall = sigma * (1.0 + slope * slope).sqrt();
+        let light = |y: f32| {
+            let away = (y - point.y) / tall;
+            let glow = (-away * away / 2.0).exp() * thick / (sigma * TAU.sqrt());
+            line(point.y) * glow + fill(y) * part_below(away)
+        };
+        let rows = ROWS.iter().map(|row| (point.y + row * tall).min(bottom));
+        for y in rows.chain([bottom]) {
+            mesh.colored_vertex(pos2(point.x, y), white(light(y).clamp(0.0, 1.0)));
+        }
+    }
+    let rows = ROWS.len() as u32 + 1;
+    for column in 1..points.len() as u32 {
+        for row in 1..rows {
+            let i = column * rows + row;
+            mesh.add_triangle(i - rows - 1, i - rows, i - 1);
+            mesh.add_triangle(i - rows, i - 1, i);
+        }
+    }
+    mesh
+}
+/// How much of a blurred edge has begun `away` from it: from 0 above to 1 below.
+fn part_below(away: f32) -> f32 {
+    1.0 / (1.0 + (-1.7 * away).exp())
+}
 
 /// A white image covering `area`, with `step` points per pixel.
 pub struct SoftCanvas {
@@ -16,10 +72,9 @@ pub struct SoftCanvas {
     first_lit_row: usize,
 }
 impl SoftCanvas {
-    /// `blur` uses the same scale as Ghostly for Android. The image extends past `rect` to leave
-    /// room for the blur.
+    /// The image extends past `rect` to leave room for the blur.
     pub fn new(rect: Rect, blur: u8) -> Self {
-        let sigma = blur as f32 * 0.577 + 0.5;
+        let sigma = spread(blur);
         let step = (sigma / 1.8).max(1.0);
         let area = rect.expand(sigma * 3.0);
         let (width, height) = (
@@ -51,30 +106,6 @@ impl SoftCanvas {
                 * covered(row, first, f32::MAX);
             for column in left as usize..(right.max(0.0).ceil() as usize) {
                 self.light[row * self.width + column] += light * covered(column, left, right);
-            }
-        }
-    }
-    pub fn wave(
-        &mut self,
-        points: &[Pos2],
-        thick: f32,
-        line: impl Fn(f32) -> f32,
-        fill: impl Fn(f32) -> f32,
-    ) {
-        for pair in points.windows(2) {
-            let (start, end) = (pair[0], pair[1]);
-            let steps = ((end.x - start.x) / self.step).ceil().max(1.0) as usize;
-            let tall = thick * ((end - start).length() / (end.x - start.x).max(0.01)).min(6.0);
-            for i in 0..steps {
-                let (p, q) = (
-                    start.lerp(end, i as f32 / steps as f32),
-                    start.lerp(end, (i + 1) as f32 / steps as f32),
-                );
-                let y = (p.y + q.y) / 2.0;
-                self.fill_strip(p.x, q.x, y, &fill);
-                let bright = line(y);
-                self.fill_strip(p.x, q.x, y - tall / 2.0, |_| bright);
-                self.fill_strip(p.x, q.x, y + tall / 2.0, |_| -bright);
             }
         }
     }
@@ -164,6 +195,16 @@ impl SoftCanvas {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_blurred_wave_is_brightest_at_its_line_and_dark_above_it() {
+        let points = [pos2(0.0, 50.0), pos2(10.0, 50.0), pos2(20.0, 50.0)];
+        let mesh = wave_mesh(&points, 100.0, 3, 1.6, |_| 0.5, |_| 0.1);
+        let light = |row: usize| mesh.vertices[row].color.a();
+        assert!(light(0) <= 1);
+        assert!(light(6) > light(3) && light(6) > light(9));
+        assert_eq!(light(13), white(0.1).a());
+        assert!(mesh.is_valid());
+    }
     #[test]
     fn blur_spreads_the_light_without_losing_any() {
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 100.0));

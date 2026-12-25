@@ -2048,14 +2048,15 @@ impl App {
                 if blur > 0 {
                     let down =
                         |y: f32| ((y - crest) / (rect.bottom() - crest).max(1.0)).clamp(0.0, 1.0);
-                    let mut soft = soft::SoftCanvas::new(rect, blur);
-                    soft.wave(
+                    ui.painter().add(soft::wave_mesh(
                         &points,
+                        rect.bottom(),
+                        blur,
                         1.6,
                         |y| strength * egui::lerp(0.5..=0.0, down(y)),
                         |y| strength * egui::lerp(0.18..=0.01, down(y)),
-                    );
-                    return soft.paint(ui, id);
+                    ));
+                    return;
                 }
                 let mut mesh = Mesh::default();
                 for point in &points {
