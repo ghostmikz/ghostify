@@ -41,11 +41,11 @@ use theme::*;
 const SIDEBAR_WIDTH: f32 = 236.0;
 const TOP_BAR_HEIGHT: f32 = 52.0;
 const PLAYER_BAR_HEIGHT: f32 = 96.0;
+/// The space between a new mini player and the side of the big window.
+const MINI_MARGIN: f32 = 20.0;
 /// The tray icon tries again every ten seconds, so this gives it a few chances.
 const TRAY_WAIT: Duration = Duration::from_secs(35);
 const QUEUE_PANEL_WIDTH: f32 = 310.0;
-/// How much of a mini player on another screen peeks into the big window as the player opens.
-const SEEN_AT_EDGE: f32 = 60.0;
 /// The first frame opens the window, the next two fill it, and the last one shows it.
 const MINI_WARM_UP: u32 = 4;
 /// A big window that misses more draws in a row than this, in about a second, isn't on the screen.
@@ -211,18 +211,12 @@ pub struct App {
     cover_flight: Option<motion::CoverFlight>,
     ghost: motion::SleepyGhost,
     needle_held: bool,
-    /// Whether the full player collapses into the mini player instead of the bar.
-    folding_to_mini: bool,
-    /// Open the mini player once the collapse animation ends.
-    mini_opening: bool,
+    /// The last frame in which the full player was opening or closing.
+    slid_at: Option<Instant>,
     /// Frames the mini window still has to draw before it may be seen.
     mini_hidden_frames: u32,
     /// It is closed, but keeps its picture until the big window has drawn what comes after it.
     mini_lingers: bool,
-    /// When a minimized big window is back on the screen, and the full player can unfold.
-    unfolds_at: Option<Instant>,
-    /// Where the mini player was, inside the big window. Wayland keeps that a secret.
-    unfolds_from: Option<Rect>,
     mini_visibility: f32,
     mini_closing_at: Option<Instant>,
     mini_frame_at: Instant,
@@ -366,12 +360,9 @@ impl App {
             cover_flight: None,
             ghost: Default::default(),
             needle_held: false,
-            folding_to_mini: false,
-            mini_opening: false,
+            slid_at: None,
             mini_hidden_frames: 0,
             mini_lingers: false,
-            unfolds_at: None,
-            unfolds_from: None,
             mini_visibility: 0.0,
             mini_closing_at: None,
             mini_frame_at: Instant::now(),
@@ -1321,19 +1312,10 @@ impl App {
             return;
         }
         self.mini_closing_at = None;
-        if self.player_open {
-            // Collapse the full player into the mini player's shape first.
-            self.player_open = false;
-            self.folding_to_mini = true;
-            self.unfolds_from = None;
-            self.mini_opening = true;
-        } else if !self.mini {
-            self.open_mini(ctx);
-        }
+        self.open_mini(ctx);
         ctx.request_repaint_of(ViewportId::ROOT);
     }
     fn open_mini(&mut self, ctx: &egui::Context) {
-        self.mini_opening = false;
         if self.mini {
             return;
         }
@@ -1356,7 +1338,7 @@ impl App {
         ctx.request_repaint_of(ViewportId::ROOT);
         self.request_lyrics();
     }
-    /// Where the full player ends when it folds, so the mini player seems to be the same thing.
+    /// The bottom right of the big window, on desktops that let an app choose.
     fn place_for_mini(&self, ctx: &egui::Context) -> Option<Pos2> {
         let window = ctx.input_for(ViewportId::ROOT, |i| {
             let window = i.viewport();
@@ -1366,7 +1348,9 @@ impl App {
         if self.queue_open {
             view.max.x -= QUEUE_PANEL_WIDTH;
         }
-        Some(view.center() - Vec2::from(self.mini_initial_size) / 2.0)
+        view.max -= vec2(MINI_MARGIN, PLAYER_BAR_HEIGHT);
+        let place = view.max - Vec2::from(self.mini_initial_size);
+        Some(place.max(window.min))
     }
     fn update_mini_closing(&mut self, ctx: &egui::Context) {
         self.mini = false;
@@ -1392,16 +1376,8 @@ impl App {
     fn is_big_window_unseen(&self) -> bool {
         self.passes_without_drawing > MISSED_DRAWS_ALLOWED
     }
-    fn waits_to_unfold(&self) -> bool {
-        self.unfolds_at.is_some_and(|at| Instant::now() < at)
-    }
     fn expand_from_mini(&mut self, ctx: &egui::Context) {
-        let is_minimized =
-            ctx.input_for(ViewportId::ROOT, |i| i.viewport().minimized == Some(true));
-        self.unfolds_at = is_minimized.then(|| Instant::now() + platform::RESTORING_TAKES);
-        self.unfolds_from = mini_in_big_window(ctx);
         self.set_mini(ctx, false);
-        self.folding_to_mini = true;
         self.player_open = true;
         self.show_big_window(ctx);
         self.request_lyrics();
@@ -2086,8 +2062,13 @@ impl App {
             ease_out,
         ) * QUEUE_PANEL_WIDTH;
         let view = Rect::from_min_max(above.min, above.max - vec2(panel, 0.0));
-        let t = motion::animate_opening(&ctx, self.player_open, self.waits_to_unfold());
+        let t = motion::animate_opening(&ctx, self.player_open);
         let t = self.demo_morph.unwrap_or(t);
+        let was_sliding = self.is_player_sliding();
+        self.slid_at = (t > 0.0 && t < 1.0).then(Instant::now);
+        if was_sliding && self.slid_at.is_none() && self.mini {
+            ctx.request_repaint_of(mini_viewport_id());
+        }
         if t < 1.0 {
             self.title_bar(ui, window, true, TOP_BAR_HEIGHT);
             self.sidebar(
@@ -2120,46 +2101,17 @@ impl App {
         if t < 1.0 || panel > 0.0 {
             self.window_buttons(ui, window);
         }
-        let has_folded = if platform::MINI_PLAYER_FADES {
-            t < 0.1
-        } else {
-            t == 0.0
-        };
-        if self.mini_opening && has_folded {
-            self.open_mini(&ctx);
-        }
-        if self.mini_lingers {
-            // A minimized window has no real place until it is back.
-            self.unfolds_from = mini_in_big_window(&ctx);
-        }
-        // The folded player stands in for the mini player until that one shows.
-        let gives_way = self.mini_lingers && !self.waits_to_unfold();
-        let stands_in = self.folding_to_mini && (self.mini_hidden_frames > 0 || gives_way);
-        if t == 0.0 && !self.player_open && !self.mini_opening && !stands_in
-            || t == 1.0 && self.player_open
-        {
-            self.folding_to_mini = false;
-        }
-        if t > 0.0 || stands_in {
+        if t > 0.0 {
             self.draw_open_player(ui, window, panel, t);
         }
     }
     /// `t` goes from 0, the player bar, to 1, the full player.
     fn draw_open_player(&mut self, ui: &mut Ui, window: Rect, panel: f32, t: f32) {
         let view = Rect::from_min_max(window.min, window.max - vec2(panel, 0.0));
-        let from = if self.folding_to_mini {
-            self.unfolds_from.unwrap_or_else(|| {
-                Rect::from_center_size(
-                    view.center(),
-                    Vec2::from(self.settings.sizes.sanitized().mini).min(view.size()),
-                )
-            })
-        } else {
-            player::bar_rect(Rect::from_min_max(
-                pos2(window.left(), window.bottom() - PLAYER_BAR_HEIGHT),
-                window.max,
-            ))
-        };
+        let from = player::bar_rect(Rect::from_min_max(
+            pos2(window.left(), window.bottom() - PLAYER_BAR_HEIGHT),
+            window.max,
+        ));
         // Let clicks through while the player closes.
         egui::Area::new(Id::unique("player"))
             .order(egui::Order::Middle)
@@ -2227,8 +2179,7 @@ impl App {
         self.apply_theme(&ctx);
         self.schedule_repaint(&ctx, Some(FrameRate::Full));
         if !self.mini {
-            let is_unseen = self.is_big_window_unseen() && !self.waits_to_unfold();
-            if !self.mini_lingers || is_unseen {
+            if !self.mini_lingers || self.is_big_window_unseen() {
                 return self.hide_closed_mini(&ctx);
             }
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -2286,30 +2237,6 @@ impl App {
 pub fn mini_viewport_id() -> ViewportId {
     ViewportId::from_hash_of("mini")
 }
-/// Each window measures the screen in points of its own size, so compare them in pixels.
-fn mini_in_big_window(ctx: &egui::Context) -> Option<Rect> {
-    let place = |window| {
-        ctx.input_for(window, |i| {
-            let scale = i.pixels_per_point();
-            Some((i.viewport().inner_rect? * scale, scale))
-        })
-    };
-    let (big, scale) = place(ViewportId::ROOT)?;
-    let (mini, _) = place(mini_viewport_id())?;
-    let window = Rect::from_min_size(Pos2::ZERO, big.size() / scale);
-    Some(pull_to_window(
-        mini.translate(-big.min.to_vec2()) / scale,
-        window,
-    ))
-}
-/// Moves something outside the window, such as on another screen, to the nearest edge. What moves
-/// from there can be seen right away.
-fn pull_to_window(outside: Rect, window: Rect) -> Rect {
-    let inside = Vec2::splat(SEEN_AT_EDGE).min(outside.size());
-    let first = window.min - outside.size() + inside;
-    let last = window.max - inside;
-    Rect::from_min_size(outside.min.clamp(first, last), outside.size())
-}
 /// Shares the app between its two windows.
 pub struct Windows(pub Arc<Mutex<App>>);
 impl Windows {
@@ -2339,16 +2266,14 @@ impl eframe::App for Windows {
     }
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         self.app().draw_main_window(ui);
-        let lingers = self.app().mini_lingers;
-        let is_leaving = lingers && !self.app().waits_to_unfold();
+        let is_leaving = std::mem::take(&mut self.app().mini_lingers);
         if is_leaving {
-            self.app().mini_lingers = false;
             // An empty window would show for a moment if it were removed right away.
             ui.ctx()
                 .send_viewport_cmd_to(mini_viewport_id(), ViewportCommand::Visible(false));
             ui.ctx().request_repaint();
         }
-        if self.app().mini || lingers {
+        if self.app().mini || is_leaving {
             let app = self.0.clone();
             let (size, position) = {
                 let app = self.app();
@@ -2660,7 +2585,6 @@ impl App {
                     Look::Cover
                 };
                 self.side_panel = Side::None;
-                self.folding_to_mini = s.contains("mini");
                 self.demo_morph =
                     Some(s.chars().last().and_then(|c| c.to_digit(10)).unwrap_or(5) as f32 / 10.0);
             }
@@ -2909,7 +2833,7 @@ mod tests {
         assert_eq!(bench.app.dragged_window, None);
     }
     #[test]
-    fn the_mini_player_opens_where_the_full_player_folds() {
+    fn the_mini_player_opens_in_the_corner_above_the_player_bar() {
         let mut bench = Bench::new();
         let ctx = bench.ctx.clone();
         assert_eq!(bench.app.place_for_mini(&ctx), None);
@@ -2918,11 +2842,15 @@ mod tests {
         bench.step(vec![]);
         let mini = Vec2::from(bench.app.mini_initial_size);
         let place = bench.app.place_for_mini(&ctx).unwrap();
-        assert_eq!(place + mini / 2.0, pos2(900.0, 485.0));
+        assert_eq!(place + mini, pos2(1480.0, 774.0));
 
         bench.app.queue_open = true;
         let beside_queue = bench.app.place_for_mini(&ctx).unwrap();
-        assert_eq!(place.x - beside_queue.x, QUEUE_PANEL_WIDTH / 2.0);
+        assert_eq!(place.x - beside_queue.x, QUEUE_PANEL_WIDTH);
+
+        bench.window = Some(Rect::from_min_size(pos2(300.0, 100.0), vec2(500.0, 300.0)));
+        bench.step(vec![]);
+        assert_eq!(bench.app.place_for_mini(&ctx), Some(pos2(300.0, 100.0)));
     }
     #[test]
     fn a_delayed_sign_in_says_why_instead_of_loading() {
@@ -3442,44 +3370,34 @@ mod tests {
         }
     }
     #[test]
-    fn the_full_player_grows_from_where_the_mini_player_is() {
-        let ctx = egui::Context::default();
-        let show = |window, place: Option<Rect>, scale| {
-            let mut input = egui::RawInput {
-                viewport_id: window,
-                ..Default::default()
-            };
-            let info = input.viewports.entry(window).or_default();
-            info.inner_rect = place;
-            info.native_pixels_per_point = Some(scale);
-            ctx.run_ui(input, |_| {}).textures_delta.clear();
-        };
-        let at = |x, y, w, h| Some(Rect::from_min_size(pos2(x, y), vec2(w, h)));
-        // The mini player is on a screen that is twice as sharp.
-        show(ViewportId::ROOT, at(100.0, 50.0, 1200.0, 770.0), 1.0);
-        show(mini_viewport_id(), at(400.0, 100.0, 340.0, 450.0), 2.0);
-        assert_eq!(mini_in_big_window(&ctx), at(700.0, 150.0, 680.0, 900.0));
-        // On another screen, it comes in from the nearest edge.
-        for (place, seen) in [
-            (
-                at(1500.0, 100.0, 340.0, 450.0),
-                at(1140.0, 150.0, 680.0, 900.0),
-            ),
-            (
-                at(-2000.0, 100.0, 340.0, 450.0),
-                at(-620.0, 150.0, 680.0, 900.0),
-            ),
-            (
-                at(400.0, -2000.0, 340.0, 450.0),
-                at(700.0, -840.0, 680.0, 900.0),
-            ),
-        ] {
-            show(mini_viewport_id(), place, 2.0);
-            assert_eq!(mini_in_big_window(&ctx), seen);
+    fn the_mini_player_rests_only_while_the_full_one_slides() {
+        let mut bench = Bench::new();
+        bench.step(vec![]);
+        assert!(!bench.app.is_player_sliding());
+        bench.app.player_open = true;
+        bench.step(vec![]);
+        bench.step(vec![]);
+        assert!(bench.app.is_player_sliding());
+        for _ in 0..20 {
+            bench.step(vec![]);
         }
-        // Wayland doesn't tell.
-        show(mini_viewport_id(), None, 2.0);
-        assert_eq!(mini_in_big_window(&ctx), None);
+        assert!(bench.app.player_open && !bench.app.is_player_sliding());
+    }
+    #[test]
+    fn the_full_player_stays_open_beside_the_mini_one() {
+        let mut bench = Bench::new();
+        let ctx = bench.ctx.clone();
+        bench.app.player_open = true;
+        for _ in 0..20 {
+            bench.step(vec![]);
+        }
+        for is_mini in [true, false] {
+            bench.app.set_mini(&ctx, is_mini);
+            for _ in 0..20 {
+                bench.step(vec![]);
+            }
+            assert!(bench.app.player_open);
+        }
     }
     #[test]
     fn the_big_player_opened_from_the_mini_one_closes_like_any_other() {
@@ -3549,7 +3467,7 @@ mod tests {
             for _ in 0..20 {
                 bench.step(vec![]);
             }
-            assert!(bench.app.player_open && !bench.app.folding_to_mini);
+            assert!(bench.app.player_open);
             assert_eq!(press(&mut bench), grow, "open, from mini: {from_mini}");
             for _ in 0..20 {
                 bench.step(vec![]);
@@ -3561,7 +3479,7 @@ mod tests {
                 repeat: false,
                 modifiers: Default::default(),
             }]);
-            assert!(!bench.app.player_open && !bench.app.folding_to_mini);
+            assert!(!bench.app.player_open);
             assert_eq!(press(&mut bench), grow, "closing, from mini: {from_mini}");
         }
     }

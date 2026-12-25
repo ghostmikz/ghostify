@@ -26,7 +26,6 @@ pub const WINDOW_CORNER_RADIUS: u8 = 12;
 /// The desktop moves windows by itself.
 pub const DRAWING_HOLDS_UP_DRAGGING: bool = false;
 pub const MINI_PLAYER_FADES: bool = true;
-pub const RESTORING_TAKES: std::time::Duration = std::time::Duration::ZERO;
 /// Whether the window can be resized by its edges without our help.
 pub const WINDOW_RESIZES_ITSELF: bool = false;
 /// The key held for shortcuts.

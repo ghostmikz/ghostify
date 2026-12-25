@@ -619,18 +619,14 @@ impl App {
             })
     }
 
-    /// `t` animates from 0, the shape of `from` (the bar or mini player), to 1, the full window.
+    /// `t` animates from 0, the shape of `from` (the player bar), to 1, the full window.
     pub fn now_playing(&mut self, ui: &mut Ui, view: Rect, from: Rect, t: f32) {
         let round = self.corner_radius(ui.ctx()) as f32;
         let sheet = lerp_rect(from, view, t);
-        let start = if self.folding_to_mini { 12.0 } else { 22.0 };
         let right = if self.queue_open { 0.0 } else { round };
-        let corner = |end: f32| egui::lerp(start..=end, t) as u8;
+        let corner = |end: f32| egui::lerp(22.0..=end, t) as u8;
         ui.set_clip_rect(sheet);
-        // Fade out as the mini player appears, or stay until it takes this place all at once.
-        let is_solid = self.folding_to_mini && !platform::MINI_PLAYER_FADES;
-        let fade = if self.folding_to_mini { 8.0 } else { 14.0 };
-        ui.set_opacity(if is_solid { 1.0 } else { (t * fade).min(1.0) });
+        ui.set_opacity((t * 14.0).min(1.0));
         self.paint_backdrop(
             ui,
             sheet,
@@ -641,7 +637,7 @@ impl App {
                 se: corner(right),
             },
         );
-        if !self.folding_to_mini && t < 1.0 {
+        if t < 1.0 {
             ui.painter().rect_filled(
                 sheet,
                 corner(round),
@@ -737,11 +733,7 @@ impl App {
                 );
             }
         });
-        let was = if self.folding_to_mini {
-            self.mini_art(from, MiniShape::for_size(from.size()))
-        } else {
-            bar_cover_rect(from)
-        };
+        let was = bar_cover_rect(from);
         let rest = ui.ctx().animate_bool_with_time_and_easing(
             Id::unique("rest"),
             !self.playback.playing,
@@ -754,29 +746,18 @@ impl App {
                 self.song_cover(ui, place, egui::lerp(13.0..=16.0, t), t);
             }
             Look::Vinyl => {
-                let place = if self.folding_to_mini {
-                    lerp_rect(was, art, t)
-                } else {
-                    let end = record::RecordLayout::new(art).label();
-                    // The bar's cover becomes the record's label.
-                    let rect = lerp_rect(was, end, t);
-                    if t < 1.0 {
-                        ui.scope(|ui| {
-                            ui.set_opacity((1.0 - come) * still);
-                            self.song_cover(
-                                ui,
-                                rect,
-                                egui::lerp(13.0..=rect.width() / 2.0, t),
-                                0.0,
-                            );
-                        });
-                    }
-                    record::RecordLayout::area_for_label(rect)
-                };
+                let end = record::RecordLayout::new(art).label();
+                // The bar's cover becomes the record's label.
+                let rect = lerp_rect(was, end, t);
+                if t < 1.0 {
+                    ui.scope(|ui| {
+                        ui.set_opacity((1.0 - come) * still);
+                        self.song_cover(ui, rect, egui::lerp(13.0..=rect.width() / 2.0, t), 0.0);
+                    });
+                }
+                let place = record::RecordLayout::area_for_label(rect);
                 ui.scope(|ui| {
-                    if !self.folding_to_mini {
-                        ui.set_opacity(come * still);
-                    }
+                    ui.set_opacity(come * still);
                     self.record(ui, "big", place, &track);
                 });
             }
@@ -921,12 +902,12 @@ impl App {
                 Icon::Mini,
                 pos2(x, y),
                 17.0,
-                soft,
+                if self.mini { white(1.0) } else { soft },
                 &format!("Mini player ({COMMAND_KEY}+M)"),
             )
             .clicked()
         {
-            self.set_mini(ui.ctx(), true);
+            self.set_mini(ui.ctx(), !self.mini || self.mini_closing_at.is_some());
         }
         x -= 34.0;
         self.device_button(ui, "np-devices", pos2(x, y), 17.0);

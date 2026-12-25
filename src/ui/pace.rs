@@ -10,6 +10,8 @@ pub enum FrameRate {
     Half,
 }
 const HALF_RATE: Duration = Duration::from_millis(33);
+/// The big window wakes the mini player after a slide. This is for when it is hidden before that.
+const LONGEST_REST: Duration = Duration::from_millis(500);
 
 const BEAT: Duration = Duration::from_micros(1_000_000 / 30);
 const DRAGGED_BEAT: Duration = Duration::from_micros(1_000_000 / 24);
@@ -62,6 +64,10 @@ fn next_beat(last: Instant, now: Instant, interval: Duration) -> Instant {
 impl App {
     /// Asks for the next frame of something that keeps moving.
     pub fn request_next_frame(&mut self, ctx: &egui::Context, rate: FrameRate) {
+        if ctx.viewport_id() != ViewportId::ROOT && self.is_player_sliding() {
+            // Each frame of the mini player would hold up one of the slide.
+            return ctx.request_repaint_after(LONGEST_REST);
+        }
         if platform::DRAWING_HOLDS_UP_DRAGGING {
             let interval = self.beat_length(ctx);
             return self.pacer.request_frame(ctx, interval);
@@ -70,6 +76,11 @@ impl App {
             FrameRate::Full => ctx.request_repaint(),
             FrameRate::Half => ctx.request_repaint_after(HALF_RATE),
         }
+    }
+    /// A window hidden halfway draws no more frames, so an old one doesn't count.
+    pub fn is_player_sliding(&self) -> bool {
+        self.slid_at
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(100))
     }
     fn beat_length(&mut self, ctx: &egui::Context) -> Duration {
         match self.current_drag(ctx) {

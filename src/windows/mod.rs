@@ -67,8 +67,6 @@ pub const WINDOW_CORNER_RADIUS: u8 = 0;
 pub const DRAWING_HOLDS_UP_DRAGGING: bool = true;
 /// Windows can paint the see-through parts of a window black.
 pub const MINI_PLAYER_FADES: bool = false;
-/// Windows plays an animation of its own when a minimized window comes back.
-pub const RESTORING_TAKES: Duration = Duration::from_millis(300);
 /// Whether the window can be resized by its edges without our help.
 pub const WINDOW_RESIZES_ITSELF: bool = false;
 /// The key held for shortcuts.

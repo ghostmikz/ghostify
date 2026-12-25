@@ -16,8 +16,8 @@ const OPENING_SECONDS: f32 = 0.42;
 /// After a late frame the player goes on from where it was, instead of skipping the animation.
 const LONGEST_STEP: f32 = 0.05;
 
-/// How far the full player has opened, from 0 to 1. It stays where it is while `is_held`.
-pub fn animate_opening(ctx: &egui::Context, is_open: bool, is_held: bool) -> f32 {
+/// How far the full player has opened, from 0 to 1.
+pub fn animate_opening(ctx: &egui::Context, is_open: bool) -> f32 {
     let (now, dt) = ctx.input(|i| (i.time, i.stable_dt));
     let end = if is_open { 1.0 } else { 0.0 };
     let id = Id::unique("open");
@@ -25,9 +25,7 @@ pub fn animate_opening(ctx: &egui::Context, is_open: bool, is_held: bool) -> f32
         .data(|d| d.get_temp::<(f32, f64)>(id))
         .unwrap_or((end, now));
     let step = ((now - drawn_at) as f32).min(dt).min(LONGEST_STEP) / OPENING_SECONDS;
-    if !is_held {
-        part = if is_open { part + step } else { part - step }.clamp(0.0, 1.0);
-    }
+    part = if is_open { part + step } else { part - step }.clamp(0.0, 1.0);
     ctx.data_mut(|d| d.insert_temp(id, (part, now)));
     if part != end {
         ctx.request_repaint();
@@ -406,32 +404,29 @@ mod tests {
     fn a_late_frame_does_not_skip_the_opening_of_the_player() {
         let ctx = egui::Context::default();
         let mut time = 0.0;
-        let mut draw = |wait: f64, is_open, is_held| {
+        let mut draw = |wait: f64, is_open| {
             time += wait;
             let input = egui::RawInput {
                 time: Some(time),
                 ..Default::default()
             };
             let mut t = 0.0;
-            let mut out = ctx.run_ui(input, |ui| t = animate_opening(ui.ctx(), is_open, is_held));
+            let mut out = ctx.run_ui(input, |ui| t = animate_opening(ui.ctx(), is_open));
             out.textures_delta.clear();
             t
         };
-        assert_eq!(draw(0.0, false, false), 0.0);
-        for _ in 0..3 {
-            assert_eq!(draw(0.1, true, true), 0.0);
-        }
+        assert_eq!(draw(0.0, false), 0.0);
         let mut last = 0.0;
         for _ in 0..4 {
-            let t = draw(0.6, true, false);
+            let t = draw(0.6, true);
             assert!(t > last && t < 1.0, "{last} {t}");
             last = t;
         }
         for _ in 0..10 {
-            last = draw(0.6, true, false);
+            last = draw(0.6, true);
         }
         assert_eq!(last, 1.0);
-        assert!(draw(0.6, false, false) > 0.8);
+        assert!(draw(0.6, false) > 0.8);
     }
 
     #[test]
