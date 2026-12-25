@@ -92,6 +92,7 @@ pub fn dirs() -> anyhow::Result<Dirs> {
 }
 pub fn wait_for_screen(_: bool) {}
 pub fn skip_window_animations() {}
+pub fn keep_off_screen(_: bool) {}
 pub fn ignore_raw_mouse_movement() {}
 /// Whether a minimized window can be brought back.
 pub fn can_unminimize() -> bool {

@@ -44,6 +44,8 @@ const PLAYER_BAR_HEIGHT: f32 = 96.0;
 /// The tray icon tries again every ten seconds, so this gives it a few chances.
 const TRAY_WAIT: Duration = Duration::from_secs(35);
 const QUEUE_PANEL_WIDTH: f32 = 310.0;
+/// The first frame opens the window, the next two fill it, and the last one shows it.
+const MINI_WARM_UP: u32 = 4;
 /// A big window that misses more draws in a row than this, in about a second, isn't on the screen.
 const MISSED_DRAWS_ALLOWED: u32 = 2;
 
@@ -211,8 +213,8 @@ pub struct App {
     folding_to_mini: bool,
     /// Open the mini player once the collapse animation ends.
     mini_opening: bool,
-    /// Until its first picture is ready.
-    mini_hidden: bool,
+    /// Frames the mini window still has to draw before it may be seen.
+    mini_hidden_frames: u32,
     /// It is closed, but keeps its picture until the big window has drawn what comes after it.
     mini_lingers: bool,
     mini_visibility: f32,
@@ -360,7 +362,7 @@ impl App {
             needle_held: false,
             folding_to_mini: false,
             mini_opening: false,
-            mini_hidden: false,
+            mini_hidden_frames: 0,
             mini_lingers: false,
             mini_visibility: 0.0,
             mini_closing_at: None,
@@ -1329,7 +1331,11 @@ impl App {
         self.mini = true;
         self.mini_initial_size = self.settings.sizes.sanitized().mini;
         self.mini_initial_position = self.place_for_mini(ctx);
-        self.mini_hidden = !platform::MINI_PLAYER_FADES;
+        self.mini_hidden_frames = if platform::MINI_PLAYER_FADES {
+            0
+        } else {
+            MINI_WARM_UP
+        };
         self.mini_lingers = false;
         self.mini_visibility = if platform::MINI_PLAYER_FADES {
             0.0
@@ -1355,7 +1361,7 @@ impl App {
     }
     fn update_mini_closing(&mut self, ctx: &egui::Context) {
         self.mini = false;
-        self.mini_hidden = false;
+        self.mini_hidden_frames = 0;
         self.mini_lingers = !platform::MINI_PLAYER_FADES;
         self.mini_closing_at = None;
         self.mini_alive.store(false, Ordering::Relaxed);
@@ -2112,7 +2118,7 @@ impl App {
             self.open_mini(&ctx);
         }
         // The folded player stands in for the mini player until that one shows.
-        let stands_in = self.folding_to_mini && (self.mini_hidden || self.mini_lingers);
+        let stands_in = self.folding_to_mini && (self.mini_hidden_frames > 0 || self.mini_lingers);
         if t == 0.0 && !self.player_open && !self.mini_opening && !stands_in
             || t == 1.0 && self.player_open
         {
@@ -2166,19 +2172,31 @@ impl App {
                 }
             });
     }
-    /// Takes effect right after this frame is drawn, so the window never shows up empty.
+    /// Windows throws away what a hidden window draws, so open it off the screen first. Otherwise it
+    /// would show up blank.
     fn reveal_mini(&mut self, ui: &Ui) {
-        if !std::mem::take(&mut self.mini_hidden) {
+        if self.mini_hidden_frames == 0 {
+            return;
+        }
+        let is_first = self.mini_hidden_frames == MINI_WARM_UP;
+        self.mini_hidden_frames -= 1;
+        let is_ready = self.mini_hidden_frames == 0;
+        ui.ctx().request_repaint();
+        if !is_first && !is_ready {
             return;
         }
         ui.painter().add(egui::PaintCallback {
             rect: ui.max_rect(),
-            callback: Arc::new(egui_glow::CallbackFn::new(|_, _| {
+            callback: Arc::new(egui_glow::CallbackFn::new(move |_, _| {
                 platform::skip_window_animations();
+                platform::keep_off_screen(!is_ready);
             })),
         });
-        ui.ctx().send_viewport_cmd(ViewportCommand::Visible(true));
-        ui.ctx().request_repaint_of(ViewportId::ROOT);
+        if is_first {
+            ui.ctx().send_viewport_cmd(ViewportCommand::Visible(true));
+        } else {
+            ui.ctx().request_repaint_of(ViewportId::ROOT);
+        }
     }
     fn draw_mini_window(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();

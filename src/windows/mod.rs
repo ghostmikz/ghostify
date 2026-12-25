@@ -27,7 +27,10 @@ use windows::{
     Win32::{
         Foundation::HANDLE,
         Graphics::{
-            Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute},
+            Dwm::{
+                DWMWA_CLOAK, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWINDOWATTRIBUTE,
+                DwmSetWindowAttribute,
+            },
             Gdi::WindowFromDC,
             OpenGL::{wglGetCurrentDC, wglGetProcAddress},
         },
@@ -197,18 +200,25 @@ pub fn wait_for_screen(waits: bool) {
 }
 /// Windows would play its own animation, with an empty window, when the current one opens or closes.
 pub fn skip_window_animations() {
+    set_window_option(DWMWA_TRANSITIONS_FORCEDISABLED, true);
+}
+/// The current window stays open and keeps drawing, but can't be seen.
+pub fn keep_off_screen(off: bool) {
+    set_window_option(DWMWA_CLOAK, off);
+}
+fn set_window_option(option: DWMWINDOWATTRIBUTE, on: bool) {
     let window = unsafe { WindowFromDC(wglGetCurrentDC()) };
-    let skip = BOOL::from(true);
+    let on = BOOL::from(on);
     let result = unsafe {
         DwmSetWindowAttribute(
             window,
-            DWMWA_TRANSITIONS_FORCEDISABLED,
-            (&raw const skip).cast(),
+            option,
+            (&raw const on).cast(),
             size_of::<BOOL>() as u32,
         )
     };
     if let Err(error) = result {
-        log::warn!("Windows still animates the mini player: {error}");
+        log::warn!("The mini player may flash when it opens or closes: {error}");
     }
 }
 /// The window library asks Windows for every movement of the mouse, and draws a frame for each one
