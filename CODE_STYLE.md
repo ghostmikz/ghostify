@@ -10,7 +10,8 @@ Run `./check.sh` before every commit. It must pass: formatting, lints and tests.
 ## Names
 
 - A name says what the thing is or does: `cancel_autoplay`, not `hands_off`.
-- Functions that do something start with a verb: `load_library`, `parse_devices`. Ones that only return a value may be named after it: `final_track`. Yes-or-no questions start with `is_` or `has_`.
+- Functions that do something start with a verb: `load_library`, `parse_devices`. Ones that only return a value may be named after it: `final_track`. Yes-or-no names read like a question or a fact: `is_playing`, `has_room`, `can_remove`, `stays_in_tray`.
+- A function that draws a part of the window may be named after that part: `sidebar`, `title_bar`.
 - Times end in `_at`, durations in milliseconds in `_ms`.
 - One-letter names are only for coordinates (`x`, `y`), animation progress (`t`), loop counters (`i`) and one-line closures.
 - Don't rename fields of types that derive `Serialize`. They are the names in people's saved settings and pages.
@@ -24,7 +25,12 @@ Run `./check.sh` before every commit. It must pass: formatting, lints and tests.
 ## Functions
 
 - One function does one job. Split it when it grows past about 100 lines.
-- Give repeated or unexplained numbers a named constant.
+- Give a number a named constant when it is repeated or its meaning isn't obvious. One-off positions and sizes in drawing code can stay as they are.
+
+## Files
+
+- One file covers one subject. Split it when things in it get hard to find.
+- When the tests make a file hard to read, move them to a file of their own.
 
 ## Linux, macOS and Windows
 
