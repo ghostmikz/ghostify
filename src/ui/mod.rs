@@ -219,6 +219,8 @@ pub struct App {
     mini_lingers: bool,
     /// When a minimized big window is back on the screen, and the full player can unfold.
     unfolds_at: Option<Instant>,
+    /// Where the mini player was, inside the big window. Wayland keeps that a secret.
+    unfolds_from: Option<Rect>,
     mini_visibility: f32,
     mini_closing_at: Option<Instant>,
     mini_frame_at: Instant,
@@ -367,6 +369,7 @@ impl App {
             mini_hidden_frames: 0,
             mini_lingers: false,
             unfolds_at: None,
+            unfolds_from: None,
             mini_visibility: 0.0,
             mini_closing_at: None,
             mini_frame_at: Instant::now(),
@@ -1320,6 +1323,7 @@ impl App {
             // Collapse the full player into the mini player's shape first.
             self.player_open = false;
             self.folding_to_mini = true;
+            self.unfolds_from = None;
             self.mini_opening = true;
         } else if !self.mini {
             self.open_mini(ctx);
@@ -1393,6 +1397,7 @@ impl App {
         let is_minimized =
             ctx.input_for(ViewportId::ROOT, |i| i.viewport().minimized == Some(true));
         self.unfolds_at = is_minimized.then(|| Instant::now() + platform::RESTORING_TAKES);
+        self.unfolds_from = mini_in_big_window(ctx);
         self.set_mini(ctx, false);
         self.folding_to_mini = true;
         self.player_open = true;
@@ -2121,6 +2126,10 @@ impl App {
         if self.mini_opening && has_folded {
             self.open_mini(&ctx);
         }
+        if self.mini_lingers {
+            // A minimized window has no real place until it is back.
+            self.unfolds_from = mini_in_big_window(&ctx);
+        }
         // The folded player stands in for the mini player until that one shows.
         let stands_in = self.folding_to_mini && (self.mini_hidden_frames > 0 || self.mini_lingers);
         if t == 0.0 && !self.player_open && !self.mini_opening && !stands_in
@@ -2136,10 +2145,12 @@ impl App {
     fn draw_open_player(&mut self, ui: &mut Ui, window: Rect, panel: f32, t: f32) {
         let view = Rect::from_min_max(window.min, window.max - vec2(panel, 0.0));
         let from = if self.folding_to_mini {
-            Rect::from_center_size(
-                view.center(),
-                Vec2::from(self.settings.sizes.sanitized().mini).min(view.size()),
-            )
+            self.unfolds_from.unwrap_or_else(|| {
+                Rect::from_center_size(
+                    view.center(),
+                    Vec2::from(self.settings.sizes.sanitized().mini).min(view.size()),
+                )
+            })
         } else {
             player::bar_rect(Rect::from_min_max(
                 pos2(window.left(), window.bottom() - PLAYER_BAR_HEIGHT),
@@ -2271,6 +2282,18 @@ impl App {
 
 pub fn mini_viewport_id() -> ViewportId {
     ViewportId::from_hash_of("mini")
+}
+/// Each window measures the screen in points of its own size, so compare them in pixels.
+fn mini_in_big_window(ctx: &egui::Context) -> Option<Rect> {
+    let place = |window| {
+        ctx.input_for(window, |i| {
+            let scale = i.pixels_per_point();
+            Some((i.viewport().inner_rect? * scale, scale))
+        })
+    };
+    let (big, scale) = place(ViewportId::ROOT)?;
+    let (mini, _) = place(mini_viewport_id())?;
+    Some(mini.translate(-big.min.to_vec2()) / scale)
 }
 /// Shares the app between its two windows.
 pub struct Windows(pub Arc<Mutex<App>>);
@@ -3402,6 +3425,28 @@ mod tests {
                 assert_eq!(app.player_open, from_mini);
             }
         }
+    }
+    #[test]
+    fn the_full_player_grows_from_where_the_mini_player_is() {
+        let ctx = egui::Context::default();
+        let show = |window, place: Option<Rect>, scale| {
+            let mut input = egui::RawInput {
+                viewport_id: window,
+                ..Default::default()
+            };
+            let info = input.viewports.entry(window).or_default();
+            info.inner_rect = place;
+            info.native_pixels_per_point = Some(scale);
+            ctx.run_ui(input, |_| {}).textures_delta.clear();
+        };
+        let at = |x, y, w, h| Some(Rect::from_min_size(pos2(x, y), vec2(w, h)));
+        // The mini player is on a screen that is twice as sharp.
+        show(ViewportId::ROOT, at(100.0, 50.0, 1200.0, 770.0), 1.0);
+        show(mini_viewport_id(), at(400.0, 100.0, 340.0, 450.0), 2.0);
+        assert_eq!(mini_in_big_window(&ctx), at(700.0, 150.0, 680.0, 900.0));
+        // Wayland doesn't tell.
+        show(mini_viewport_id(), None, 2.0);
+        assert_eq!(mini_in_big_window(&ctx), None);
     }
     #[test]
     fn the_big_player_opened_from_the_mini_one_closes_like_any_other() {
