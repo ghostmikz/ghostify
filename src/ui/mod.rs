@@ -157,6 +157,7 @@ pub struct App {
     seeking: Option<f32>,
     /// The window the user drags in to move through the song.
     seeking_in: ViewportId,
+    last_jump: Option<Jump>,
     volume_hold: Option<Instant>,
     queue: Vec<Track>,
     liked: HashMap<String, bool>,
@@ -318,6 +319,7 @@ impl App {
             playback_updated_at: Instant::now(),
             seeking: None,
             seeking_in: ViewportId::ROOT,
+            last_jump: None,
             volume_hold: None,
             queue: vec![],
             liked: HashMap::new(),
@@ -619,9 +621,25 @@ impl App {
         });
     }
     fn seek(&mut self, ms: u64) {
+        self.last_jump = Some(Jump {
+            at: Instant::now(),
+            from_ms: self.position(),
+        });
         self.playback.position_ms = ms;
         self.playback_updated_at = Instant::now();
         self.send_command(Cmd::Seek(ms));
+    }
+    /// The player may still report the old place for a moment after a jump, which would move the
+    /// position back and forth.
+    fn is_from_before_jump(&self, reported_ms: u64) -> bool {
+        const PLAYER_CATCHES_UP_IN: Duration = Duration::from_secs(2);
+        const PLAYED_ON_MS: u64 = 3_000;
+        self.last_jump.as_ref().is_some_and(|jump| {
+            let from_old_place = reported_ms.abs_diff(jump.from_ms);
+            jump.at.elapsed() < PLAYER_CATCHES_UP_IN
+                && from_old_place < PLAYED_ON_MS
+                && from_old_place < reported_ms.abs_diff(self.position())
+        })
     }
     fn set_volume(&mut self, volume: u8, done: bool) {
         if volume != self.playback.volume {
@@ -1161,7 +1179,16 @@ impl App {
             self.settings.volume = volume;
             self.save_settings();
         }
-        self.playback = Playback { volume, ..state };
+        let position_ms = if !changed && self.is_from_before_jump(state.position_ms) {
+            self.position()
+        } else {
+            state.position_ms
+        };
+        self.playback = Playback {
+            volume,
+            position_ms,
+            ..state
+        };
         self.playback_updated_at = Instant::now();
         if changed {
             self.on_track_change();
@@ -2312,6 +2339,11 @@ enum MoreResults {
     Loading,
     Failed,
 }
+/// The last time the user moved to another place in the song.
+struct Jump {
+    at: Instant,
+    from_ms: u64,
+}
 struct DraggedTracks {
     key: String,
     at: Vec<usize>,
@@ -2894,6 +2926,31 @@ mod tests {
             .run_ui(input, |ui| app.draw_mini_window(ui))
             .textures_delta
             .clear();
+    }
+    #[test]
+    fn a_report_from_before_a_jump_doesnt_undo_it() {
+        let mut bench = Bench::new();
+        let report = |position_ms| Playback {
+            track: Some(Track {
+                uri: "spotify:track:1".into(),
+                duration_ms: 200_000,
+                ..Default::default()
+            }),
+            position_ms,
+            ..Default::default()
+        };
+        bench.app.apply_playback(report(10_000));
+        bench.app.seek(150_000);
+        bench.app.apply_playback(report(10_500));
+        assert_eq!(bench.app.position(), 150_000);
+
+        bench.app.apply_playback(report(150_300));
+        assert_eq!(bench.app.position(), 150_300);
+
+        // A song on repeat starts again right after a jump to its end.
+        bench.app.seek(199_500);
+        bench.app.apply_playback(report(0));
+        assert_eq!(bench.app.position(), 0);
     }
     #[test]
     fn the_mini_player_opens_in_the_corner_above_the_player_bar() {
