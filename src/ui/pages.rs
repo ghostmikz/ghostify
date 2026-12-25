@@ -18,6 +18,7 @@ const CHOICE_WIDTH: f32 = 280.0;
 const SETTING_BUTTON_WIDTH: f32 = 110.0;
 pub const HEADER_RADIUS: f32 = 16.0;
 pub const TILE_RADIUS: f32 = 14.0;
+const TILE_GAP: f32 = 18.0;
 
 enum RecentAction {
     Search,
@@ -33,12 +34,15 @@ struct Pick<'a> {
     art: &'a str,
 }
 
+/// From 0, the smallest header, to 1, the full one.
+fn header_growth(page_width: f32) -> f32 {
+    egui::remap_clamp(page_width, 400.0..=COMFORTABLE_PAGE_WIDTH, 0.0..=1.0)
+}
 fn header_cover_rect(page_corner: Pos2, page_width: f32) -> Rect {
-    let size = if page_width < COMFORTABLE_PAGE_WIDTH {
-        SMALL_HEADER_COVER_SIZE
-    } else {
-        HEADER_COVER_SIZE
-    };
+    let size = egui::lerp(
+        SMALL_HEADER_COVER_SIZE..=HEADER_COVER_SIZE,
+        header_growth(page_width),
+    );
     Rect::from_min_size(page_corner + vec2(PAGE_PADDING, 14.0), Vec2::splat(size))
 }
 /// The widths of Play, Shuffle and Save. The ones that don't fit lose their text.
@@ -59,6 +63,78 @@ fn header_button_widths(space: f32, save: f32, has_more: bool) -> [f32; 3] {
     widths
 }
 
+/// Where the parts of a song's row begin. The time ends at its place instead.
+struct SongColumns {
+    names: f32,
+    album: f32,
+    time: f32,
+    album_shown: f32,
+}
+/// Where the cards of a page go.
+struct CardGrid {
+    /// A fraction between two layouts.
+    columns: f32,
+    /// From one card to the next.
+    step: Vec2,
+}
+/// The card at the top of the screen, which stays there while the others move.
+#[derive(Clone, Copy)]
+struct ScrollAnchor {
+    card: usize,
+    /// How much of it is above the screen, as a part of its height.
+    hidden: f32,
+    page_width: f32,
+    columns: f32,
+}
+impl CardGrid {
+    fn place(&self, card: usize) -> Vec2 {
+        let place = |columns: f32| {
+            let columns = columns as usize;
+            vec2((card % columns) as f32, (card / columns) as f32) * self.step
+        };
+        let (fewer, more) = (place(self.columns.floor()), place(self.columns.ceil()));
+        fewer + (more - fewer) * self.columns.fract()
+    }
+    fn rows(&self, cards: usize) -> f32 {
+        let rows = |columns: f32| cards.div_ceil(columns as usize) as f32;
+        let (fewer, more) = (rows(self.columns.floor()), rows(self.columns.ceil()));
+        egui::lerp(fewer..=more, self.columns.fract())
+    }
+    /// Returns how much further to scroll, so that the same cards stay on the screen when the window
+    /// gets another size.
+    fn keep_place(&self, ui: &Ui, id: Id, cards: usize, top: f32, page_width: f32) -> f32 {
+        let screen_top = ui.clip_rect().top();
+        let hidden = |card: usize| (screen_top - top - self.place(card).y) / self.step.y;
+        let kept = ui
+            .data(|d| d.get_temp::<Option<ScrollAnchor>>(id))
+            .flatten();
+        let is_moving = self.columns.fract() > 0.0
+            || kept.is_some_and(|k| (k.page_width, k.columns) != (page_width, self.columns));
+        let mut moved = 0.0;
+        let anchor = if is_moving {
+            kept.map(|kept| {
+                moved = (kept.hidden - hidden(kept.card)) * self.step.y;
+                ScrollAnchor {
+                    page_width,
+                    columns: self.columns,
+                    ..kept
+                }
+            })
+        } else {
+            let row = ((screen_top - top) / self.step.y).round().max(0.0);
+            let card = row as usize * self.columns as usize;
+            (screen_top > top && card < cards).then(|| ScrollAnchor {
+                card,
+                hidden: hidden(card),
+                page_width,
+                columns: self.columns,
+            })
+        };
+        ui.data_mut(|d| d.insert_temp(id, anchor));
+        moved
+    }
+}
+
 impl App {
     pub fn show_page(&mut self, ui: &mut Ui, area: Rect) {
         let key = self.page().to_owned();
@@ -67,9 +143,87 @@ impl App {
         } else {
             key
         };
+        self.paint_page_tint(ui, &key, area);
+        let full_body = Rect::from_min_max(
+            area.min + vec2(0.0, TOP_BAR_HEIGHT),
+            area.max - vec2(2.0, 0.0),
+        );
+        // The queue may cover a part.
+        let clip = full_body.intersect(ui.clip_rect());
+        if self.page_transition.0 != self.page() {
+            self.page_transition = (self.page().to_owned(), Instant::now());
+        }
+        let come = ease_out(self.page_transition.1.elapsed().as_secs_f32() / 0.24);
+        if come < 1.0 {
+            ui.ctx().request_repaint();
+        }
+        let body = full_body.translate(vec2(0.0, (1.0 - come) * 18.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(body).id_salt(&key), |ui| {
+            ui.set_clip_rect(clip);
+            ui.set_opacity(come);
+            let mut scroll_area = egui::ScrollArea::vertical()
+                .id_salt(&key)
+                .auto_shrink(false);
+            if let Some((page, offset)) = self.next_scroll.take()
+                && page == key
+            {
+                scroll_area = scroll_area.vertical_scroll_offset(offset);
+            }
+            let scrolled = scroll_area.show(ui, |ui| {
+                ui.set_width(body.width());
+                match key.as_str() {
+                    "settings" => self.settings_page(ui),
+                    "search" => {
+                        let rect = allocate_space(ui, 220.0);
+                        text_line(
+                            ui,
+                            rect.center(),
+                            Align2::CENTER_CENTER,
+                            rect.width(),
+                            "Find songs, artists, albums and playlists.",
+                            regular(15.0),
+                            dim(),
+                        );
+                    }
+                    k if k.starts_with("replay:") => self.replay_page(ui, &key),
+                    _ => self.content(ui, &key),
+                }
+                allocate_space(ui, 28.0);
+            });
+            let further = std::mem::take(&mut self.scroll_further);
+            if further != 0.0 {
+                let furthest = (scrolled.content_size.y - scrolled.inner_rect.height()).max(0.0);
+                let offset = scrolled.state.clamped_offset().y + further;
+                self.next_scroll = Some((key.clone(), offset.clamp(0.0, furthest)));
+                ui.ctx().request_repaint();
+            }
+        });
+        let has_results = key.starts_with("search:")
+            && self
+                .pages
+                .get(&key)
+                .is_some_and(|page| !page.tracks.is_empty() || !page.shelves.is_empty());
+        if has_results
+            && ui.rect_contains_pointer(clip)
+            && ui.input(|i| i.pointer.primary_clicked())
+        {
+            self.remember_search();
+        }
+        ui.scope(|ui| {
+            ui.set_clip_rect(clip);
+            self.paint_cover_flight(
+                ui,
+                &key,
+                header_cover_rect(full_body.min, full_body.width()),
+            );
+        });
+        self.top_bar(ui, area);
+    }
+    /// The color of the cover, fading out below the top of the page.
+    fn paint_page_tint(&mut self, ui: &Ui, key: &str, area: Rect) {
         if let Some(cover) = self
             .pages
-            .get(&key)
+            .get(key)
             .map(|p| p.card.art.large.clone())
             .and_then(|u| self.covers.get(&u))
         {
@@ -86,65 +240,9 @@ impl App {
             mesh.add_triangle(0, 1, 2);
             mesh.add_triangle(1, 2, 3);
             ui.painter()
-                .with_clip_rect(area.shrink2(vec2(1.0, 1.0)))
+                .with_clip_rect(area.shrink2(vec2(1.0, 1.0)).intersect(ui.clip_rect()))
                 .add(mesh);
         }
-        let clip = Rect::from_min_max(
-            area.min + vec2(0.0, TOP_BAR_HEIGHT),
-            area.max - vec2(2.0, 0.0),
-        );
-        if self.page_transition.0 != self.page() {
-            self.page_transition = (self.page().to_owned(), Instant::now());
-        }
-        let come = ease_out(self.page_transition.1.elapsed().as_secs_f32() / 0.24);
-        if come < 1.0 {
-            ui.ctx().request_repaint();
-        }
-        let body = clip.translate(vec2(0.0, (1.0 - come) * 18.0));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(body).id_salt(&key), |ui| {
-            ui.set_clip_rect(clip);
-            ui.set_opacity(come);
-            egui::ScrollArea::vertical()
-                .id_salt(&key)
-                .auto_shrink(false)
-                .show(ui, |ui| {
-                    ui.set_width(body.width());
-                    match key.as_str() {
-                        "settings" => self.settings_page(ui),
-                        "search" => {
-                            let rect = allocate_space(ui, 220.0);
-                            text_line(
-                                ui,
-                                rect.center(),
-                                Align2::CENTER_CENTER,
-                                rect.width(),
-                                "Find songs, artists, albums and playlists.",
-                                regular(15.0),
-                                dim(),
-                            );
-                        }
-                        k if k.starts_with("replay:") => self.replay_page(ui, &key),
-                        _ => self.content(ui, &key),
-                    }
-                    allocate_space(ui, 28.0);
-                });
-        });
-        let has_results = key.starts_with("search:")
-            && self
-                .pages
-                .get(&key)
-                .is_some_and(|page| !page.tracks.is_empty() || !page.shelves.is_empty());
-        if has_results
-            && ui.rect_contains_pointer(clip)
-            && ui.input(|i| i.pointer.primary_clicked())
-        {
-            self.remember_search();
-        }
-        ui.scope(|ui| {
-            ui.set_clip_rect(clip);
-            self.paint_cover_flight(ui, &key, header_cover_rect(clip.min, clip.width()));
-        });
-        self.top_bar(ui, area);
     }
 
     /// Called when a result is clicked or Enter is pressed, so half-typed words aren't kept.
@@ -675,7 +773,7 @@ impl App {
         let art_size = header_cover_rect(Pos2::ZERO, ui.available_width()).height();
         let row_rect = allocate_space(ui, art_size + 40.0);
         let art = header_cover_rect(row_rect.min, row_rect.width());
-        let small = art_size < HEADER_COVER_SIZE;
+        let growth = header_growth(row_rect.width());
         let radius = if uri_kind(key) == "artist" {
             art_size / 2.0
         } else {
@@ -695,19 +793,30 @@ impl App {
                 .add(motion::cover_shadow(1.0).as_shape(art, radius));
             self.cover(ui, art, &page.card.art.large, radius);
         }
-        let x = art.right() + if small { 20.0 } else { 30.0 };
+        let x = art.right() + egui::lerp(20.0..=30.0, growth);
         let width = row_rect.right() - x - PAGE_PADDING;
         self.header_names(
             ui,
             key,
             page,
             Rect::from_min_size(pos2(x, art.top()), vec2(width, art_size)),
+            growth,
         );
-        let y = art.bottom() - if small { HEADER_BUTTON_HEIGHT } else { 46.0 };
+        let y = art.bottom() - egui::lerp(HEADER_BUTTON_HEIGHT..=46.0, growth);
         let used = self.header_buttons(ui, key, page, pos2(x, y), width);
-        if uri_kind(key) != "artist" && page.tracks.len() > 12 && width > used + 130.0 {
-            let size = vec2((width - used).min(220.0), HEADER_BUTTON_HEIGHT);
-            self.filter_field(ui, key, Rect::from_min_size(pos2(x + used, y), size));
+        if uri_kind(key) != "artist" && page.tracks.len() > 12 {
+            let shown = ui.ctx().animate_bool_with_time(
+                Id::unique(("filter-fits", key)),
+                width > used + 130.0,
+                REFLOW_TIME,
+            );
+            if shown > 0.0 {
+                let size = vec2((width - used).clamp(60.0, 220.0), HEADER_BUTTON_HEIGHT);
+                ui.scope(|ui| {
+                    ui.multiply_opacity(shown);
+                    self.filter_field(ui, key, Rect::from_min_size(pos2(x + used, y), size));
+                });
+            }
         }
     }
     /// Returns where the next thing beside the buttons goes.
@@ -722,7 +831,12 @@ impl App {
         let own = self.playlists.iter().find(|c| c.uri == key).cloned();
         let saved = self.is_saved(key);
         let save_width = saved.map_or(0.0, |saved| save_button_look(key, saved).1);
-        let [play, shuffle, save] = header_button_widths(space, save_width, own.is_some());
+        let mut widths = header_button_widths(space, save_width, own.is_some());
+        for (i, width) in widths.iter_mut().enumerate() {
+            let id = Id::unique(("header-button", key, i));
+            *width = ui.ctx().animate_value_with_time(id, *width, REFLOW_TIME);
+        }
+        let [play, shuffle, save] = widths;
         self.header_play_buttons(ui, key, page, at, [play, shuffle]);
         let mut used = play + shuffle + HEADER_GAP * 2.0;
         if let Some(saved) = saved {
@@ -748,25 +862,15 @@ impl App {
         }
         used
     }
-    fn header_names(&mut self, ui: &mut Ui, key: &str, page: &Content, area: Rect) {
+    fn header_names(&mut self, ui: &mut Ui, key: &str, page: &Content, area: Rect, growth: f32) {
         let (Pos2 { x, y: top }, width) = (area.min, area.width());
-        let long = page.card.name.chars().count() > 24;
-        let small = area.height() < HEADER_COVER_SIZE;
-        let (size, smaller) = match (small, long) {
-            (true, _) => (22.0, 18.0),
-            (_, true) => (28.0, 22.0),
-            _ => (40.0, 28.0),
-        };
-        let name = page.card.name.clone();
-        let full = ui.painter().layout_no_wrap(name, heavy(size), fg());
-        let size = if full.size().x > width { smaller } else { size };
-        let [name_y, album_artist_y, subtitle_y, facts_y] = if small {
-            [14.0, 28.0, 38.0, 58.0]
-        } else {
-            [50.0, 80.0, 90.0, 116.0]
-        }
-        .map(|y| top + y);
-        let subtitle_font = medium(if small { 14.0 } else { 16.0 });
+        let is_long = page.card.name.chars().count() > 24;
+        let largest = egui::lerp(22.0..=if is_long { 28.0 } else { 40.0 }, growth);
+        let size = fitting_size(ui, &page.card.name, heavy, (18.0, largest.round()), width);
+        let [name_y, album_artist_y, subtitle_y, facts_y] =
+            [(14.0, 50.0), (28.0, 80.0), (38.0, 90.0), (58.0, 116.0)]
+                .map(|(small, full)| top + egui::lerp(small..=full, growth));
+        let subtitle_font = medium(egui::lerp(14.0..=16.0, growth).round());
         text_line(
             ui,
             pos2(x, name_y),
@@ -810,7 +914,7 @@ impl App {
                 Align2::LEFT_CENTER,
                 width,
                 &header_facts(key, page).join("  ·  "),
-                regular(if small { 12.5 } else { 14.0 }),
+                regular(egui::lerp(12.5..=14.0, growth).round()),
                 overlay(0.6),
             );
         }
@@ -913,10 +1017,20 @@ impl App {
 
     fn top_picks(&mut self, ui: &mut Ui, page: &Content) {
         section_title(ui, "Top Picks for You");
-        let picks = find_picks(page, ui.available_width() > 1020.0);
+        let picks = find_picks(page);
+        let page_width = ui.available_width();
+        let fitting = match page_width {
+            ..540.0 => 2,
+            ..=1020.0 => 3,
+            _ => 4,
+        };
+        let columns = ui.ctx().animate_value_with_time(
+            Id::unique("pick-columns"),
+            fitting.min(picks.len()) as f32,
+            REFLOW_TIME,
+        );
         let gap = 18.0;
-        let width = (ui.available_width() - PAGE_PADDING * 2.0 - gap * (picks.len() - 1) as f32)
-            / picks.len() as f32;
+        let width = (page_width - PAGE_PADDING * 2.0 + gap) / columns - gap;
         let height = (width * 0.92).clamp(200.0, 300.0);
         let row_rect = allocate_space(ui, height + 10.0);
         let shade = self.cached_texture(ui.ctx(), "shade", || {
@@ -931,13 +1045,19 @@ impl App {
                     .collect(),
             )
         });
-        for (i, pick) in picks.iter().enumerate() {
-            let rect = Rect::from_min_size(
-                row_rect.min + vec2(PAGE_PADDING + i as f32 * (width + gap), 0.0),
-                vec2(width, height),
-            );
-            self.top_pick(ui, i, rect, pick, shade);
-        }
+        ui.scope(|ui| {
+            // A card without a place slides out here.
+            let mut visible = ui.clip_rect();
+            visible.max.x = visible.max.x.min(row_rect.right() - PAGE_PADDING + 1.0);
+            ui.set_clip_rect(visible);
+            for (i, pick) in picks.iter().take(columns.ceil() as usize).enumerate() {
+                let rect = Rect::from_min_size(
+                    row_rect.min + vec2(PAGE_PADDING + i as f32 * (width + gap), 0.0),
+                    vec2(width, height),
+                );
+                self.top_pick(ui, i, rect, pick, shade);
+            }
+        });
     }
     fn top_pick(&mut self, ui: &mut Ui, i: usize, rect: Rect, pick: &Pick, shade: egui::TextureId) {
         let Pick {
@@ -1029,16 +1149,67 @@ impl App {
     fn shelf(&mut self, ui: &mut Ui, name: &str, cards: &[Card], all: bool) {
         let head = section_title(ui, name);
         let wide = head.width() - PAGE_PADDING * 2.0;
-        let columns = ((wide + 18.0) / 186.0).floor().max(2.0) as usize;
-        let size = (wide - 18.0 * (columns - 1) as f32) / columns as f32;
-        let height = size + 58.0;
+        let columns = ((wide + TILE_GAP) / 186.0).floor().max(2.0) as usize;
         let id = Id::unique(("shelf", self.page().to_owned(), name));
-        let pages = cards.len().div_ceil(columns);
+        // A fraction while the cards move to their places in another number of columns.
+        let shown_columns =
+            ui.ctx()
+                .animate_value_with_time(id.with("columns"), columns as f32, REFLOW_TIME);
+        let size = (wide + TILE_GAP) / shown_columns - TILE_GAP;
+        let grid = CardGrid {
+            columns: shown_columns,
+            step: vec2(size + TILE_GAP, size + 58.0),
+        };
+        let at = if all {
+            0
+        } else {
+            self.shelf_buttons(ui, id, head, cards.len().div_ceil(columns))
+        };
+        let rows = if all { grid.rows(cards.len()) } else { 1.0 };
+        let row_rect = allocate_space(ui, rows * grid.step.y);
+        let slide = if all {
+            0.0
+        } else {
+            ui.ctx()
+                .animate_value_with_time(id.with("slide"), at as f32, 0.22)
+                * (wide + TILE_GAP)
+        };
+        let higher = if all {
+            grid.keep_place(ui, id.with("anchor"), cards.len(), row_rect.top(), wide)
+        } else {
+            0.0
+        };
+        // The scrolling shows in the next frame, so this one draws the cards higher.
+        self.scroll_further += higher;
+        let clip = ui.clip_rect();
+        let window = Rect::from_min_max(
+            pos2(row_rect.left() + PAGE_PADDING - 1.0, clip.top()),
+            pos2(row_rect.right() - PAGE_PADDING + 1.0, clip.bottom()),
+        );
+        ui.scope(|ui| {
+            ui.set_clip_rect(window.intersect(clip));
+            for (i, card) in cards.iter().enumerate() {
+                let place = if all {
+                    grid.place(i)
+                } else {
+                    vec2(i as f32 * grid.step.x - slide, 0.0)
+                };
+                let min = row_rect.min + vec2(PAGE_PADDING, -higher) + place;
+                let rect = Rect::from_min_size(min, vec2(size, grid.step.y - 8.0));
+                if !ui.is_rect_visible(rect) {
+                    continue;
+                }
+                self.card_tile(ui, id.with(&card.uri), rect, card);
+            }
+        });
+    }
+    /// The buttons that turn a shelf's pages. Returns which page to show.
+    fn shelf_buttons(&mut self, ui: &mut Ui, id: Id, head: Rect, pages: usize) -> usize {
         let mut at = ui
             .data(|d| d.get_temp::<usize>(id))
             .unwrap_or(0)
             .min(pages.saturating_sub(1));
-        if !all && pages > 1 {
+        if pages > 1 {
             let y = head.bottom() - 22.0;
             if at > 0
                 && self
@@ -1072,39 +1243,7 @@ impl App {
             }
             ui.data_mut(|d| d.insert_temp(id, at));
         }
-        let rows = if all { pages } else { 1 };
-        let row_rect = allocate_space(ui, rows as f32 * height);
-        let slide = if all {
-            0.0
-        } else {
-            ui.ctx()
-                .animate_value_with_time(id.with("slide"), at as f32, 0.22)
-                * (wide + 18.0)
-        };
-        let clip = ui.clip_rect();
-        let window = Rect::from_min_max(
-            pos2(row_rect.left() + PAGE_PADDING - 1.0, clip.top()),
-            pos2(row_rect.right() - PAGE_PADDING + 1.0, clip.bottom()),
-        );
-        ui.scope(|ui| {
-            ui.set_clip_rect(window.intersect(clip));
-            for (i, card) in cards.iter().enumerate() {
-                let (row, column) = if all {
-                    (i / columns, i % columns)
-                } else {
-                    (0, i)
-                };
-                let min = pos2(
-                    row_rect.left() + PAGE_PADDING + column as f32 * (size + 18.0) - slide,
-                    row_rect.top() + row as f32 * height,
-                );
-                let rect = Rect::from_min_size(min, vec2(size, height - 8.0));
-                if !ui.is_rect_visible(rect) {
-                    continue;
-                }
-                self.card_tile(ui, id.with(&card.uri), rect, card);
-            }
-        });
+        at
     }
     fn card_menu(&mut self, ui: &mut Ui, card: &Card) {
         let artist = uri_kind(&card.uri) == "artist";
@@ -1212,16 +1351,22 @@ impl App {
         }
     }
 
-    /// Columns: number, cover, names, album, time.
-    fn column_positions(left: f32, right: f32, album: bool) -> (f32, f32, f32) {
+    fn song_columns(ctx: &egui::Context, left: f32, right: f32, album: bool) -> SongColumns {
         let names = left + 42.0 + if album { 0.0 } else { 54.0 };
         let time = right - 40.0;
-        let second = if album || right - left < 620.0 {
-            time - 50.0
+        let names_end = time - 50.0;
+        let album_shown = if album {
+            0.0
         } else {
-            names + (time - 50.0 - names) * 0.55
+            let has_room = right - left >= 620.0;
+            ctx.animate_bool_with_time(Id::unique("album-column"), has_room, REFLOW_TIME)
         };
-        (names, second, time)
+        SongColumns {
+            names,
+            album: egui::lerp(names_end..=egui::lerp(names..=names_end, 0.55), album_shown),
+            time,
+            album_shown,
+        }
     }
     fn column_headers(&mut self, ui: &mut Ui, key: &str) {
         let rect = allocate_space(ui, 32.0);
@@ -1230,7 +1375,8 @@ impl App {
             rect.right() - PAGE_PADDING + 8.0,
         );
         let album = uri_kind(key) == "album";
-        let (names, second, time) = Self::column_positions(left, right, album);
+        let columns = Self::song_columns(ui.ctx(), left, right, album);
+        let (names, time) = (columns.names, columns.time);
         let y = rect.center().y - 2.0;
         text_line(
             ui,
@@ -1244,8 +1390,11 @@ impl App {
         let title = if album { names } else { names - 54.0 };
         self.column_header(ui, title, y, false, "Title", Sort::Title);
         self.column_header(ui, title + 62.0, y, false, "Artist", Sort::Artist);
-        if second < time - 51.0 {
-            self.column_header(ui, second, y, false, "Album", Sort::Album);
+        if columns.album_shown > 0.0 {
+            ui.scope(|ui| {
+                ui.multiply_opacity(columns.album_shown);
+                self.column_header(ui, columns.album, y, false, "Album", Sort::Album);
+            });
         }
         self.column_header(ui, time, y, true, "Time", Sort::Time);
         ui.painter().hline(
@@ -1445,7 +1594,8 @@ impl App {
             .is_some_and(|t| t.uri == track.uri);
         let y = rect.center().y;
         let album = uri_kind(key) == "album";
-        let (names, second, time) = Self::column_positions(rect.left(), rect.right(), album);
+        let columns = Self::song_columns(ui.ctx(), rect.left(), rect.right(), album);
+        let (names, time) = (columns.names, columns.time);
         let shown_number = 1 + if key.starts_with("replay:") { row } else { at };
         let number = pos2(rect.left() + 20.0, y);
         let started = self.row_number(ui, id, number, shown_number, over, current);
@@ -1457,16 +1607,16 @@ impl App {
                 9.0,
             );
         }
-        self.row_names(ui, id, track, pos2(names, y), second - 16.0, current);
-        if second < time - 51.0
+        self.row_names(ui, id, track, pos2(names, y), columns.album - 16.0, current);
+        if columns.album_shown > 0.0
             && text_link(
                 ui,
                 id.with("album"),
-                pos2(second, y - 8.0),
-                time - 66.0 - second,
+                pos2(columns.album, y - 8.0),
+                time - 66.0 - columns.album,
                 &track.album.name,
                 regular(13.5),
-                dim(),
+                fade(dim(), columns.album_shown),
             )
             .clicked()
         {
@@ -1828,16 +1978,18 @@ impl App {
         );
         let at = SPANS.iter().position(|(_, k)| *k == key).unwrap_or(0);
         const STRIP: Vec2 = vec2(285.0, 38.0);
-        let strip = if rect.width() < COMFORTABLE_PAGE_WIDTH {
-            let below = allocate_space(ui, STRIP.y + 8.0);
-            Rect::from_min_size(below.min + vec2(PAGE_PADDING, 0.0), STRIP)
-        } else {
-            let corner = pos2(
-                rect.right() - PAGE_PADDING - STRIP.x,
-                rect.center().y - 21.0,
-            );
-            Rect::from_min_size(corner, STRIP)
-        };
+        let below = ui.ctx().animate_bool_with_time(
+            Id::unique("span-below"),
+            rect.width() < COMFORTABLE_PAGE_WIDTH,
+            REFLOW_TIME,
+        );
+        allocate_space(ui, (STRIP.y + 8.0) * below);
+        let corner = pos2(
+            rect.right() - PAGE_PADDING - STRIP.x,
+            rect.center().y - 21.0,
+        )
+        .lerp(rect.left_bottom() + vec2(PAGE_PADDING, 0.0), below);
+        let strip = Rect::from_min_size(corner, STRIP);
         if let Some(i) = self.segmented_control(ui, "span", strip, &SPANS.map(|s| s.0), at) {
             // All time ranges share one step in the back history.
             self.back_stack.pop();
@@ -2251,7 +2403,7 @@ impl App {
     }
 }
 
-fn find_picks(page: &Content, has_room: bool) -> Vec<Pick<'_>> {
+fn find_picks(page: &Content) -> Vec<Pick<'_>> {
     let mut picks = vec![Pick {
         small: "Shuffle",
         big: "Liked Songs",
@@ -2286,12 +2438,11 @@ fn find_picks(page: &Content, has_room: bool) -> Vec<Pick<'_>> {
             art: &card.art.large,
         });
     }
-    if has_room
-        && let Some(card) = page
-            .shelves
-            .iter()
-            .find(|(n, _)| n == "Recently Played")
-            .and_then(|(_, c)| c.iter().find(|c| picks.iter().all(|p| p.uri != c.uri)))
+    if let Some(card) = page
+        .shelves
+        .iter()
+        .find(|(n, _)| n == "Recently Played")
+        .and_then(|(_, c)| c.iter().find(|c| picks.iter().all(|p| p.uri != c.uri)))
     {
         picks.push(Pick {
             small: "Pick up where you left off",
@@ -2427,7 +2578,10 @@ fn setting_row(ui: &mut Ui, name: &str, about: &str, control: f32) -> Rect {
         .painter()
         .layout(about.to_owned(), regular(12.0), dim(), text_width);
     let text_height = 21.0 + galley.size().y;
-    let below = if stacked { CONTROL_HEIGHT + 12.0 } else { 0.0 };
+    let stacking =
+        ui.ctx()
+            .animate_bool_with_time(Id::unique(("stacked", name)), stacked, REFLOW_TIME);
+    let below = (CONTROL_HEIGHT + 12.0) * stacking;
     let height = (text_height + below + 24.0).max(66.0);
 
     let rect = allocate_space(ui, height + 6.0);
@@ -2448,10 +2602,8 @@ fn setting_row(ui: &mut Ui, name: &str, about: &str, control: f32) -> Rect {
     );
     ui.painter().galley(text + vec2(0.0, 21.0), galley, dim());
     let size = vec2(control.min(inner), CONTROL_HEIGHT);
-    if stacked {
-        Rect::from_min_size(text + vec2(0.0, text_height + 12.0), size)
-    } else {
-        let right = pos2(card.right() - 20.0, card.center().y);
-        Align2::RIGHT_CENTER.anchor_size(right, size)
-    }
+    let right = pos2(card.right() - 20.0, card.center().y);
+    let beside = Align2::RIGHT_CENTER.anchor_size(right, size);
+    let under = Rect::from_min_size(text + vec2(0.0, text_height + 12.0), size);
+    lerp_rect(beside, under, stacking)
 }

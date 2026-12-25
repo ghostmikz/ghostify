@@ -53,6 +53,21 @@ pub fn text_link(
     }
     response
 }
+/// The largest size up to `max` that fits the text in `width`. Below `min` it gets cut off instead.
+pub fn fitting_size(
+    ui: &Ui,
+    text: &str,
+    font: fn(f32) -> FontId,
+    (min, max): (f32, f32),
+    width: f32,
+) -> f32 {
+    let full = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font(max), fg());
+    // Half steps, as every size of a letter takes up memory.
+    let size = (max * width / full.size().x.max(1.0) * 2.0).floor() / 2.0;
+    size.min(max).max(min)
+}
 pub fn fade(color: Color32, alpha: f32) -> Color32 {
     color.gamma_multiply(alpha.clamp(0.0, 1.0))
 }
@@ -177,7 +192,7 @@ impl App {
         };
         ui.painter().rect_filled(rect, rect.height() / 2.0, fill);
         if let Some(icon) = icon
-            && rect.width() <= rect.height()
+            && rect.width() < rect.height() + 1.0
         {
             self.icons
                 .paint(ui.painter(), icon, rect.center(), 16.0, ink);
@@ -187,21 +202,34 @@ impl App {
             .painter()
             .layout_no_wrap(text.to_owned(), semibold(14.5), ink);
         let gap = if icon.is_some() { 22.0 } else { 0.0 };
-        let left = rect.center().x - (galley.size().x + gap) / 2.0;
+        let text_width = galley.size().x + gap;
+        let left = rect.center().x - text_width / 2.0;
+        let mut room = 1.0;
         if let Some(icon) = icon {
+            // On its way to a round one, the text fades and the icon goes to the middle.
+            room = egui::remap_clamp(
+                rect.width(),
+                rect.height()..=rect.height().max(text_width + 12.0) + 1.0,
+                0.0..=1.0,
+            );
             self.icons.paint(
                 ui.painter(),
                 icon,
-                pos2(left + 7.0, rect.center().y),
+                pos2(
+                    egui::lerp(rect.center().x..=left + 7.0, room),
+                    rect.center().y,
+                ),
                 14.0,
                 ink,
             );
         }
-        ui.painter().galley(
-            pos2(left + gap, rect.center().y - galley.size().y / 2.0),
-            galley,
-            ink,
-        );
+        ui.painter()
+            .with_clip_rect(rect.intersect(ui.clip_rect()))
+            .galley_with_override_text_color(
+                pos2(left + gap, rect.center().y - galley.size().y / 2.0),
+                galley,
+                fade(ink, room),
+            );
         response
     }
     /// Returns the newly selected index.
@@ -242,7 +270,7 @@ impl App {
                 ui,
                 slot(i as f32).center(),
                 Align2::CENTER_CENTER,
-                width - 8.0,
+                width - 4.0,
                 name,
                 font.clone(),
                 color,

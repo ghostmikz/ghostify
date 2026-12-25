@@ -225,7 +225,7 @@ impl Default for Sizes {
     }
 }
 impl Sizes {
-    pub const MIN_MAIN: [f32; 2] = [780.0, 560.0];
+    pub const MIN_MAIN: [f32; 2] = [560.0, 560.0];
     pub const MIN_MINI: [f32; 2] = [140.0, 72.0];
     /// Replaces impossible sizes with the defaults.
     pub fn sanitized(self) -> Self {
@@ -307,7 +307,7 @@ mod tests {
         assert_eq!(
             sizes,
             Sizes {
-                main: [780.0, 900.0],
+                main: [Sizes::MIN_MAIN[0], 900.0],
                 maximized: true,
                 mini: [340.0, 452.0]
             }

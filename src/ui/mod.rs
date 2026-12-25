@@ -40,10 +40,16 @@ use std::{
 use theme::*;
 
 const SIDEBAR_WIDTH: f32 = 236.0;
+/// Below this, the sidebar goes on to its slim width.
+const MIN_SIDEBAR_WIDTH: f32 = 180.0;
 /// The sidebar with only its icons and covers.
 const SLIM_SIDEBAR_WIDTH: f32 = 72.0;
-/// The sidebar turns slim when a page would get less than this.
+/// The sidebar shrinks before a page gets less than this.
 const COMFORTABLE_PAGE_WIDTH: f32 = 560.0;
+/// In a smaller window, the queue covers part of the page.
+const MIN_PAGE_WIDTH: f32 = 380.0;
+/// How long things take to get to their new places when the window gets another size.
+const REFLOW_TIME: f32 = 0.22;
 /// The lyrics need this much, so they make way for the queue in a smaller window.
 const LYRICS_MIN_WIDTH: f32 = 640.0;
 const TOP_BAR_HEIGHT: f32 = 52.0;
@@ -186,6 +192,10 @@ pub struct App {
     side_panel: Side,
     /// Whether the window is wide enough for the lyrics, beside the queue if that is open.
     lyrics_fit: bool,
+    /// How much the page has to scroll to stay in its place.
+    scroll_further: f32,
+    /// The page and where it has to be scrolled to in the next frame.
+    next_scroll: Option<(String, f32)>,
     queue_open: bool,
     /// Page key and selected rows.
     selection: (String, BTreeSet<usize>),
@@ -334,6 +344,8 @@ impl App {
             player_open: false,
             side_panel: Side::Lyrics,
             lyrics_fit: true,
+            scroll_further: 0.0,
+            next_scroll: None,
             queue_open: false,
             selection: Default::default(),
             selection_anchor: 0,
@@ -1544,37 +1556,37 @@ impl App {
 
     fn sidebar(&mut self, ui: &mut Ui, area: Rect) {
         let x = area.left();
-        let names = has_room_for_names(area.width());
-        let middle = x + SLIM_SIDEBAR_WIDTH / 2.0;
-        let logo_x = if names { x + 30.0 } else { middle };
+        let names = sidebar_names_opacity(area.width());
+        let middle = SLIM_SIDEBAR_WIDTH / 2.0;
+        let logo_x = x + egui::lerp(middle..=30.0, names);
         self.logo(ui, pos2(logo_x, area.top() + 28.0), 29.0);
-        if names {
+        if names > 0.0 {
             text_line(
                 ui,
                 pos2(x + 52.0, area.top() + 28.0),
                 Align2::LEFT_CENTER,
-                150.0,
+                area.width() - 60.0,
                 "Ghostify",
                 heavy(19.0),
-                fg(),
+                fade(fg(), names),
             );
         }
         let mut y = area.top() + TOP_BAR_HEIGHT + 8.0;
         let page = self.page().to_owned();
         y = self.sidebar_links(ui, area, y, &page);
         y += 14.0;
-        if names {
+        if names > 0.0 {
             text_line(
                 ui,
                 pos2(x + 22.0, y + 9.0),
                 Align2::LEFT_CENTER,
-                160.0,
+                area.width() - 64.0,
                 "Playlists",
                 bold(15.0),
-                fg(),
+                fade(fg(), names),
             );
         }
-        let plus_x = if names { area.right() - 26.0 } else { middle };
+        let plus_x = area.right() - egui::lerp(middle..=26.0, names);
         if self
             .icon_button(
                 ui,
@@ -1605,7 +1617,7 @@ impl App {
     fn sidebar_links(&mut self, ui: &mut Ui, area: Rect, top: f32, page: &str) -> f32 {
         let x = area.left();
         let mut y = top;
-        let names = has_room_for_names(area.width());
+        let names = sidebar_names_opacity(area.width());
         for (icon, name, key) in [
             (Icon::Home, "Home", "home"),
             (Icon::Library, "Library", "library"),
@@ -1617,7 +1629,7 @@ impl App {
             let mut response = ui
                 .interact(rect, Id::unique(("nav", key)), Sense::click())
                 .on_hover_cursor(CursorIcon::PointingHand);
-            if !names {
+            if names < 1.0 {
                 response = response.on_hover_text(name);
             }
             response
@@ -1632,21 +1644,21 @@ impl App {
                 ui.painter(),
                 icon,
                 pos2(
-                    if names { x + 31.0 } else { rect.center().x },
+                    x + egui::lerp(SLIM_SIDEBAR_WIDTH / 2.0..=31.0, names),
                     rect.center().y,
                 ),
                 18.0,
                 color,
             );
-            if names {
+            if names > 0.0 {
                 text_line(
                     ui,
                     pos2(x + 53.0, rect.center().y),
                     Align2::LEFT_CENTER,
-                    140.0,
+                    rect.right() - x - 58.0,
                     name,
                     semibold(14.5),
-                    color,
+                    fade(color, names),
                 );
             }
             if response.clicked() {
@@ -1689,17 +1701,25 @@ impl App {
                 pos2(all.left() + 10.0, all.top() + i as f32 * LIST),
                 vec2(width - 18.0, LIST - 2.0),
             );
-            self.sidebar_playlist(ui, rect, i, &card, page);
+            let names = sidebar_names_opacity(width);
+            self.sidebar_playlist(ui, rect, i, &card, page, names);
         }
     }
     /// Row 0 is Liked Songs.
-    fn sidebar_playlist(&mut self, ui: &mut Ui, rect: Rect, i: usize, card: &Card, page: &str) {
+    fn sidebar_playlist(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        i: usize,
+        card: &Card,
+        page: &str,
+        names: f32,
+    ) {
         let clip = ui.clip_rect();
-        let names = has_room_for_names(rect.width());
         let mut response = ui
             .interact(rect, Id::unique(("list", i)), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
-        if !names {
+        if names < 1.0 {
             response = response.on_hover_text(&card.name);
         }
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &card.name));
@@ -1740,12 +1760,14 @@ impl App {
         }
         let playing = self.playback.context == card.uri
             || i == 0 && self.playback.context.ends_with(":collection");
-        if names {
+        if names > 0.0 {
             let at = pos2(art.right() + 11.0, rect.center().y);
-            paint_playlist_names(ui, card, at, rect.right() - 9.0, playing);
-        } else if playing {
+            paint_playlist_names(ui, card, at, rect.right() - 9.0, names, playing);
+        }
+        if playing && names < 1.0 {
+            let stroke = Stroke::new(2.0, fade(ACCENT, 1.0 - names));
             ui.painter()
-                .rect_stroke(art, 9.0, Stroke::new(2.0, ACCENT), StrokeKind::Outside);
+                .rect_stroke(art, 9.0, stroke, StrokeKind::Outside);
         }
         if response.clicked() {
             self.open_page(&card.uri);
@@ -2118,13 +2140,7 @@ impl App {
                 0.0
             };
         self.lyrics_fit = beside_queue >= LYRICS_MIN_WIDTH;
-        let slim = ctx.animate_bool_with_time_and_easing(
-            Id::unique("slim-sidebar"),
-            beside_queue - SIDEBAR_WIDTH < COMFORTABLE_PAGE_WIDTH,
-            0.18,
-            ease_out,
-        );
-        let sidebar = egui::lerp(SIDEBAR_WIDTH..=SLIM_SIDEBAR_WIDTH, slim);
+        let sidebar = sidebar_width(&ctx, view.width());
         let t = motion::animate_opening(&ctx, self.player_open);
         let t = self.demo_morph.unwrap_or(t);
         let was_sliding = self.is_player_sliding();
@@ -2139,7 +2155,12 @@ impl App {
                 Rect::from_min_size(window.min, vec2(sidebar, above.height())),
             );
             let content = Rect::from_min_max(pos2(window.left() + sidebar, window.top()), view.max);
-            self.show_page(ui, content);
+            ui.scope(|ui| {
+                ui.set_clip_rect(content.intersect(ui.clip_rect()));
+                let width = content.width().max(MIN_PAGE_WIDTH);
+                let page = Rect::from_min_size(content.min, vec2(width, content.height()));
+                self.show_page(ui, page);
+            });
             self.player_setup(ui, content);
         }
         if t < 1.0 {
@@ -2310,11 +2331,23 @@ impl Windows {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
-/// Whether a sidebar of this width has room for more than its icons.
-fn has_room_for_names(sidebar_width: f32) -> bool {
-    sidebar_width > 150.0
+/// It gives up its own width first, so that the page doesn't have to change.
+fn sidebar_width(ctx: &egui::Context, window_width: f32) -> f32 {
+    let left_over = (window_width - COMFORTABLE_PAGE_WIDTH).floor();
+    let slim = ctx.animate_bool_with_time_and_easing(
+        Id::unique("slim-sidebar"),
+        left_over < MIN_SIDEBAR_WIDTH,
+        REFLOW_TIME,
+        ease_out,
+    );
+    let with_names = left_over.clamp(MIN_SIDEBAR_WIDTH, SIDEBAR_WIDTH);
+    egui::lerp(with_names..=SLIM_SIDEBAR_WIDTH, slim)
 }
-fn paint_playlist_names(ui: &Ui, card: &Card, at: Pos2, end: f32, playing: bool) {
+/// How visible the names are in a sidebar that is on its way to its slim width.
+fn sidebar_names_opacity(sidebar_width: f32) -> f32 {
+    egui::remap_clamp(sidebar_width, 110.0..=MIN_SIDEBAR_WIDTH, 0.0..=1.0)
+}
+fn paint_playlist_names(ui: &Ui, card: &Card, at: Pos2, end: f32, opacity: f32, playing: bool) {
     let two = !card.subtitle.is_empty();
     text_line(
         ui,
@@ -2323,7 +2356,7 @@ fn paint_playlist_names(ui: &Ui, card: &Card, at: Pos2, end: f32, playing: bool)
         end - at.x,
         &card.name,
         medium(14.0),
-        if playing { ACCENT } else { fg() },
+        fade(if playing { ACCENT } else { fg() }, opacity),
     );
     if two {
         text_line(
@@ -2333,7 +2366,7 @@ fn paint_playlist_names(ui: &Ui, card: &Card, at: Pos2, end: f32, playing: bool)
             end - at.x,
             &card.subtitle,
             regular(12.0),
-            dim(),
+            fade(dim(), opacity),
         );
     }
 }
@@ -2833,6 +2866,7 @@ mod tests {
         size: Vec2,
         focused: bool,
         next_frame_in: Duration,
+        seconds_per_frame: f64,
     }
     impl Bench {
         fn new() -> Self {
@@ -2882,6 +2916,7 @@ mod tests {
                 size: vec2(1200.0, 770.0),
                 focused: true,
                 next_frame_in: Duration::MAX,
+                seconds_per_frame: 0.05,
             };
             bench.settle();
             bench
@@ -2904,7 +2939,7 @@ mod tests {
             texts.collect()
         }
         fn draw(&mut self, events: Vec<egui::Event>) -> Vec<egui::epaint::ClippedShape> {
-            self.time += 0.05;
+            self.time += self.seconds_per_frame;
             let mut input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
                 time: Some(self.time),
@@ -2927,7 +2962,7 @@ mod tests {
         fn settle(&mut self) {
             self.step(vec![]);
             std::thread::sleep(Duration::from_millis(500));
-            for _ in 0..2 {
+            for _ in 0..(REFLOW_TIME as f64 / self.seconds_per_frame) as usize + 2 {
                 self.step(vec![]);
             }
         }
@@ -3053,7 +3088,13 @@ mod tests {
             ..Default::default()
         });
         let mut problems = vec![];
-        for size in [vec2(780.0, 560.0), vec2(960.0, 600.0), vec2(1200.0, 770.0)] {
+        for size in [
+            vec2(560.0, 560.0),
+            vec2(640.0, 560.0),
+            vec2(768.0, 560.0),
+            vec2(960.0, 600.0),
+            vec2(1200.0, 770.0),
+        ] {
             for queue_open in [false, true] {
                 bench.size = size;
                 bench.app.queue_open = queue_open;
@@ -3073,6 +3114,126 @@ mod tests {
             }
         }
         assert!(problems.is_empty(), "{problems:#?}");
+    }
+    /// Returns the furthest that a text of the page moves while the window gets a little narrower
+    /// with every frame.
+    fn furthest_jump(bench: &mut Bench, page: &str) -> (f32, String) {
+        bench.app.open_page(page);
+        bench.size = vec2(1500.0, 800.0);
+        bench.settle();
+        let mut furthest = (0.0, String::new());
+        let mut before: HashMap<String, Pos2> = HashMap::new();
+        while bench.size.x > 560.0 {
+            bench.size.x -= 2.0;
+            let mut now = HashMap::new();
+            let mut repeated = HashSet::new();
+            for drawn in bench.draw(vec![]) {
+                if let egui::Shape::Text(t) = &drawn.shape
+                    && t.pos.y < bench.size.y - PLAYER_BAR_HEIGHT
+                {
+                    let text = t.galley.job.text.clone();
+                    if now.insert(text.clone(), t.pos).is_some() {
+                        repeated.insert(text);
+                    }
+                }
+            }
+            now.retain(|text, _| !repeated.contains(text));
+            for (text, at) in &now {
+                if let Some(was) = before.get(text)
+                    && was.distance(*at) > furthest.0
+                {
+                    furthest = (was.distance(*at), format!("{text} at {}", bench.size.x));
+                }
+            }
+            before = now;
+        }
+        furthest
+    }
+    fn many_cards(name: &str) -> Vec<Card> {
+        let card = |n| Card {
+            uri: format!("spotify:album:{name}{n}"),
+            name: format!("{name} {n}"),
+            ..Default::default()
+        };
+        (0..60).map(card).collect()
+    }
+    #[test]
+    fn nothing_jumps_while_the_window_gets_narrower() {
+        let mut bench = Bench::new();
+        bench.seconds_per_frame = 1.0 / 60.0;
+        let mut home = Content {
+            done: true,
+            shelves: vec![
+                ("Recently Played".into(), many_cards("Recent")),
+                ("Your Artists".into(), many_cards("Artist")),
+            ],
+            tracks: bench.app.pages["spotify:playlist:0"].tracks.clone(),
+            ..Default::default()
+        };
+        for (i, track) in home.tracks.iter_mut().enumerate() {
+            track.album.uri = format!("spotify:album:{i}");
+        }
+        bench
+            .app
+            .pages
+            .insert("replay:short_term".into(), home.clone());
+        bench.app.pages.insert("home".into(), home);
+        for page in [
+            "home",
+            "spotify:playlist:0",
+            "settings",
+            "replay:short_term",
+        ] {
+            let (distance, text) = furthest_jump(&mut bench, page);
+            assert!(distance < 30.0, "{page}: {text} moved {distance}");
+        }
+    }
+    #[test]
+    fn the_library_keeps_its_place_when_the_window_gets_narrower() {
+        let mut bench = Bench::new();
+        bench.seconds_per_frame = 1.0 / 60.0;
+        bench.size = vec2(1500.0, 800.0);
+        let library = Content {
+            done: true,
+            shelves: vec![("Albums".into(), many_cards("Album"))],
+            ..Default::default()
+        };
+        bench.app.pages.insert("library".into(), library);
+        bench.app.open_page("library");
+        bench.settle();
+        bench.step(vec![egui::Event::PointerMoved(pos2(700.0, 400.0))]);
+        for _ in 0..12 {
+            bench.step(vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -100.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: Default::default(),
+            }]);
+        }
+        bench.settle();
+        let height_of = |bench: &mut Bench, name: &str| {
+            bench
+                .draw(vec![])
+                .iter()
+                .find_map(|drawn| match &drawn.shape {
+                    egui::Shape::Text(t) if t.galley.text() == name => Some(t.pos.y),
+                    _ => None,
+                })
+        };
+        // The first card of the first row that is mostly on the screen.
+        let first = (6..60)
+            .step_by(6)
+            .map(|n| format!("Album {n}"))
+            .find(|name| height_of(&mut bench, name).is_some_and(|y| y > TOP_BAR_HEIGHT + 72.0))
+            .unwrap();
+        while bench.size.x > 560.0 {
+            bench.size.x -= 2.0;
+            let y = height_of(&mut bench, &first);
+            let screen = TOP_BAR_HEIGHT..bench.size.y - PLAYER_BAR_HEIGHT;
+            let is_on_screen = y.is_some_and(|y| screen.contains(&y));
+            assert!(is_on_screen, "{first} is at {y:?}, {}", bench.size.x);
+        }
     }
     #[test]
     fn the_queue_and_the_lyrics_take_turns_in_a_small_window() {
@@ -4330,7 +4491,7 @@ mod tests {
             let news = match rng.random_range(0..40) {
                 0 => {
                     size = vec2(
-                        rng.random_range(780.0..1900.0),
+                        rng.random_range(560.0..1900.0),
                         rng.random_range(560.0..1100.0),
                     );
                     None

@@ -91,6 +91,42 @@ impl PlayerLayout {
         }
     }
 }
+const BAR_TOOL_STEP: f32 = 34.0;
+/// Mute, the mini player and the devices.
+const EXTRA_BAR_TOOLS: f32 = 3.0;
+/// The parts of the player bar that depend on its width.
+struct BarLayout {
+    /// The middle of the play button.
+    center: f32,
+    /// The width of the part with the play button.
+    middle: f32,
+    /// How visible shuffle and repeat are.
+    modes: f32,
+    extra_tools: f32,
+}
+impl BarLayout {
+    /// The full player has everything that a narrow bar leaves out.
+    fn new(ctx: &egui::Context, bar: Rect) -> Self {
+        let fits = |id: &str, width: f32| {
+            ctx.animate_bool_with_time(Id::unique(id), bar.width() >= width, REFLOW_TIME)
+        };
+        let (modes, extra_tools) = (fits("bar-modes", 600.0), fits("bar-tools", 700.0));
+        let tools = 76.0 + BAR_TOOL_STEP * EXTRA_BAR_TOOLS * extra_tools;
+        // A narrow bar has the play button off the middle, to leave more for the song's name.
+        let roomy = egui::remap_clamp(bar.width(), 760.0..=940.0, 0.0..=1.0);
+        let middle = egui::lerp(
+            egui::lerp(200.0..=270.0, modes)..=(bar.width() * 0.42).clamp(260.0, 600.0),
+            roomy,
+        );
+        let beside_tools = bar.right() - tools - 14.0 - middle / 2.0;
+        Self {
+            center: egui::lerp(beside_tools..=bar.center().x, roomy),
+            middle,
+            modes,
+            extra_tools,
+        }
+    }
+}
 fn queue_heading(ui: &mut Ui, x: f32, text: &str) -> Rect {
     let row_rect = pages::allocate_space(ui, 44.0);
     text_line(
@@ -354,8 +390,12 @@ impl App {
         );
         let soft = bar_ink();
         let y = bar.center().y;
-        let center = bar.center().x;
-        let middle = (bar.width() * 0.42).clamp(260.0, 600.0);
+        let BarLayout {
+            center,
+            middle,
+            modes,
+            extra_tools,
+        } = BarLayout::new(ui.ctx(), bar);
         // Where the song's name has to end.
         let names_end = center - middle / 2.0;
         if let Some(track) = self.playback.track.clone() {
@@ -365,11 +405,16 @@ impl App {
         }
 
         self.transport(ui, "bar", pos2(center, y - 12.0), 27.0, 52.0);
-        self.shuffle_button(ui, "bar", pos2(center - 98.0, y - 12.0), 17.0, soft);
-        self.repeat_button(ui, "bar", pos2(center + 98.0, y - 12.0), 17.0, soft);
+        if modes > 0.0 {
+            ui.scope(|ui| {
+                ui.multiply_opacity(modes);
+                self.shuffle_button(ui, "bar", pos2(center - 98.0, y - 12.0), 17.0, soft);
+                self.repeat_button(ui, "bar", pos2(center + 98.0, y - 12.0), 17.0, soft);
+            });
+        }
         let seek = Rect::from_center_size(pos2(center, y + 23.0), vec2(middle - 96.0, 5.0));
         self.bar_seek(ui, seek);
-        self.bar_tools(ui, bar, center + middle / 2.0 + 14.0);
+        self.bar_tools(ui, bar, center + middle / 2.0 + 14.0, extra_tools);
     }
     fn paint_bar_backdrop(&self, ui: &Ui, bar: Rect) {
         ui.painter().rect_filled(bar, 22.0, card_fill());
@@ -499,36 +544,54 @@ impl App {
             bar_ink(),
         );
     }
-    /// The buttons on the right, from the edge inwards. `left` is where they have to end.
-    fn bar_tools(&mut self, ui: &mut Ui, bar: Rect, left: f32) {
+    /// The buttons on the right, from the edge inwards. `left` is where they have to end, and `extra`
+    /// how visible the ones are that only a wide window has.
+    fn bar_tools(&mut self, ui: &mut Ui, bar: Rect, left: f32, extra: f32) {
         let y = bar.center().y;
         let mut right = bar.right() - 28.0;
-        if right - left > 232.0 {
-            let volume =
-                Rect::from_min_max(pos2(right - 80.0, y - 2.5), pos2(right + 4.0, y + 2.5));
-            self.volume_bar(ui, "bar-volume", volume);
-            right = volume.left() - 20.0;
-        }
-        self.mute_button(ui, "bar-mute", pos2(right, y), 17.0);
         let on = |yes: bool| if yes { fg() } else { bar_ink() };
-        right -= 34.0;
-        if self
-            .icon_button(
-                ui,
-                "bar-mini",
-                Icon::Mini,
-                pos2(right, y),
-                17.0,
-                on(self.mini),
-                &format!("Mini player ({COMMAND_KEY}+M)"),
-            )
-            .clicked()
-        {
-            self.set_mini(ui.ctx(), !self.mini || self.mini_closing_at.is_some());
+        let volume_shown = ui.ctx().animate_bool_with_time(
+            Id::unique("bar-volume-fits"),
+            right - left > 232.0,
+            REFLOW_TIME,
+        );
+        ui.scope(|ui| {
+            ui.multiply_opacity(volume_shown);
+            if volume_shown > 0.0 {
+                let end = right + 4.0;
+                let volume = Rect::from_min_max(
+                    pos2(end - 84.0 * volume_shown, y - 2.5),
+                    pos2(end, y + 2.5),
+                );
+                self.volume_bar(ui, "bar-volume", volume);
+                right -= 100.0 * volume_shown;
+            }
+        });
+        if extra > 0.0 {
+            ui.scope(|ui| {
+                ui.multiply_opacity(extra);
+                self.mute_button(ui, "bar-mute", pos2(right, y), 17.0);
+                let mini = pos2(right - BAR_TOOL_STEP * extra, y);
+                let label = format!("Mini player ({COMMAND_KEY}+M)");
+                if self
+                    .icon_button(
+                        ui,
+                        "bar-mini",
+                        Icon::Mini,
+                        mini,
+                        17.0,
+                        on(self.mini),
+                        &label,
+                    )
+                    .clicked()
+                {
+                    self.set_mini(ui.ctx(), !self.mini || self.mini_closing_at.is_some());
+                }
+                let devices = pos2(right - BAR_TOOL_STEP * 2.0 * extra, y);
+                self.device_button(ui, "bar-devices", devices, 17.0);
+            });
         }
-        right -= 34.0;
-        self.device_button(ui, "bar-devices", pos2(right, y), 17.0);
-        right -= 34.0;
+        right -= BAR_TOOL_STEP * EXTRA_BAR_TOOLS * extra;
         if self
             .icon_button(
                 ui,
@@ -543,7 +606,7 @@ impl App {
         {
             self.queue_open ^= true;
         }
-        right -= 34.0;
+        right -= BAR_TOOL_STEP;
         if self
             .icon_button(
                 ui,
@@ -559,7 +622,7 @@ impl App {
             self.toggle_lyrics();
         }
         if self.sleep.is_some() && right - left > 40.0 {
-            self.sleep_button(ui, "bar-sleep", pos2(right - 34.0, y), 17.0);
+            self.sleep_button(ui, "bar-sleep", pos2(right - BAR_TOOL_STEP, y), 17.0);
         }
     }
     fn like_button(&mut self, ui: &mut Ui, id: &str, at: Pos2, size: f32, uri: &str) {
@@ -1012,30 +1075,32 @@ impl App {
             self.player_open = false;
         }
         x += 44.0;
-        self.look_button(ui, "look", pos2(x, y), 17.0);
-        x += 34.0;
-        let off = self.settings.visualizer == Visualizer::Off;
-        let label = format!("Visualizer: {}", self.settings.visualizer.name());
-        let button = self.icon_button(
-            ui,
-            "style",
-            Icon::Wave,
-            pos2(x, y),
-            17.0,
-            if off { white(0.4) } else { soft },
-            &label,
-        );
-        egui::Popup::menu(&button)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| self.visualizer_menu(ui));
-        x += 34.0;
-        self.sleep_button(ui, "np-sleep", pos2(x, y), 17.0);
-
         // Leave room for the window buttons, unless the queue is there.
-        let mut x = view.right() - if self.queue_open { 24.0 } else { 146.0 };
-        let volume = Rect::from_min_max(pos2(x - 104.0, y - 2.5), pos2(x, y + 2.5));
-        self.volume_bar(ui, "np-volume", volume);
-        x = volume.left() - 20.0;
+        let queue = ui.ctx().content_rect().right() - view.right();
+        let end = view.right() - (146.0 - queue).max(24.0);
+        let fits = |id: &str, space: f32| {
+            ui.ctx()
+                .animate_bool_with_time(Id::unique(id), end - view.left() >= space, REFLOW_TIME)
+        };
+        let (volume_shown, looks_shown) =
+            (fits("np-volume-fits", 440.0), fits("np-looks-fit", 320.0));
+        if looks_shown > 0.0 {
+            ui.scope(|ui| {
+                ui.multiply_opacity(looks_shown);
+                self.player_look_buttons(ui, pos2(x, y), soft);
+            });
+        }
+
+        let mut x = end;
+        if volume_shown > 0.0 {
+            ui.scope(|ui| {
+                ui.multiply_opacity(volume_shown);
+                let left = end - 104.0 * volume_shown;
+                let volume = Rect::from_min_max(pos2(left, y - 2.5), pos2(end, y + 2.5));
+                self.volume_bar(ui, "np-volume", volume);
+            });
+            x -= 124.0 * volume_shown;
+        }
         self.mute_button(ui, "np-mute", pos2(x, y), 17.0);
         x -= 36.0;
         if self
@@ -1074,6 +1139,25 @@ impl App {
             &format!("Lyrics ({COMMAND_KEY}+L)"),
             Self::toggle_lyrics,
         );
+    }
+    fn player_look_buttons(&mut self, ui: &mut Ui, at: Pos2, color: Color32) {
+        let step = vec2(34.0, 0.0);
+        self.look_button(ui, "look", at, 17.0);
+        let off = self.settings.visualizer == Visualizer::Off;
+        let label = format!("Visualizer: {}", self.settings.visualizer.name());
+        let button = self.icon_button(
+            ui,
+            "style",
+            Icon::Wave,
+            at + step,
+            17.0,
+            if off { white(0.4) } else { color },
+            &label,
+        );
+        egui::Popup::menu(&button)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| self.visualizer_menu(ui));
+        self.sleep_button(ui, "np-sleep", at + step * 2.0, 17.0);
     }
     fn visualizer_menu(&mut self, ui: &mut Ui) {
         let _menu = on_cover(false);
@@ -1245,13 +1329,16 @@ impl App {
             y += 28.0;
         }
         let names = width - 78.0;
+        let smallest = if full { 24.0 } else { 17.0 };
+        let title_size = fitting_size(ui, &track.name, bold, (smallest, big), names);
         if text_link(
             ui,
             Id::unique((id, "title")),
-            pos2(x, y),
+            // A smaller title stands on the same line.
+            pos2(x, y + (big - title_size) * 0.9),
             names,
             &track.name,
-            bold(big),
+            bold(title_size),
             fg(),
         )
         .clicked()
