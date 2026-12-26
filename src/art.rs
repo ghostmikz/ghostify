@@ -8,7 +8,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_LOADED_COVERS: usize = 220;
+/// About a hundred covers of the usual size.
+const MAX_LOADED_BYTES: usize = 64 << 20;
+/// Covers drawn in one of the last frames may still be on the screen. The mini player can draw many
+/// frames between two of the big window.
+const RECENT_FRAMES: u64 = 60;
 const MAX_CACHE_BYTES: u64 = 300 << 20;
 
 pub struct Cover {
@@ -18,9 +22,17 @@ pub struct Cover {
     pub tint: Color32,
 }
 
+impl Cover {
+    fn bytes(&self) -> usize {
+        // The smaller copies for drawing it small take up a third more.
+        self.texture.byte_size() * 4 / 3 + self.backdrop.byte_size()
+    }
+}
+
 enum Slot {
     Waiting,
-    Ready(Arc<Cover>, Instant),
+    /// With the last frame that drew it.
+    Ready(Arc<Cover>, u64),
     Failed(Instant),
 }
 
@@ -33,6 +45,7 @@ pub struct Covers {
     slots: HashMap<String, Slot>,
     asks: mpsc::Sender<String>,
     ready: mpsc::Receiver<Decoded>,
+    frame: u64,
 }
 
 impl Covers {
@@ -86,11 +99,13 @@ impl Covers {
             slots: HashMap::new(),
             asks,
             ready,
+            frame: 0,
         }
     }
 
     /// Uploads only a few covers per frame to keep scrolling smooth.
     pub fn update(&mut self, ctx: &egui::Context) {
+        self.frame += 1;
         for _ in 0..6 {
             let Ok(done) = self.ready.try_recv() else {
                 break;
@@ -111,30 +126,36 @@ impl Covers {
                             ),
                             tint,
                         }),
-                        Instant::now(),
+                        self.frame,
                     )
                 }
                 None => Slot::Failed(Instant::now()),
             };
             self.slots.insert(done.url, slot);
+            self.make_room();
             ctx.request_repaint();
         }
-        if self.slots.len() > MAX_LOADED_COVERS + 40 {
-            let mut old: Vec<_> = self
-                .slots
-                .iter()
-                .filter_map(|(u, s)| match s {
-                    Slot::Ready(_, at) => Some((*at, u.clone())),
-                    _ => None,
-                })
-                .collect();
-            old.sort();
-            for (_, url) in old
-                .into_iter()
-                .take(self.slots.len().saturating_sub(MAX_LOADED_COVERS))
-            {
-                self.slots.remove(&url);
+    }
+
+    /// Drops the covers that weren't drawn for the longest time. They are still on disk.
+    fn make_room(&mut self) {
+        let mut loaded = 0;
+        let mut old = vec![];
+        for (url, slot) in &self.slots {
+            if let Slot::Ready(cover, drawn_in) = slot {
+                loaded += cover.bytes();
+                if drawn_in + RECENT_FRAMES < self.frame {
+                    old.push((*drawn_in, cover.bytes(), url.clone()));
+                }
             }
+        }
+        old.sort();
+        for (_, bytes, url) in old {
+            if loaded <= MAX_LOADED_BYTES {
+                break;
+            }
+            loaded -= bytes;
+            self.slots.remove(&url);
         }
     }
 
@@ -143,8 +164,8 @@ impl Covers {
             return None;
         }
         match self.slots.get_mut(url) {
-            Some(Slot::Ready(cover, seen)) => {
-                *seen = Instant::now();
+            Some(Slot::Ready(cover, drawn_in)) => {
+                *drawn_in = self.frame;
                 return Some(cover.clone());
             }
             Some(Slot::Waiting) => return None,
@@ -320,6 +341,34 @@ mod tests {
             }
         }
         assert!(!folder.join("broken").exists());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn covers_that_are_out_of_sight_make_room_for_new_ones() {
+        let ctx = egui::Context::default();
+        let folder =
+            std::env::temp_dir().join(format!("ghostify-room-{:016x}", rand::random::<u64>()));
+        let mut covers = Covers::new(folder.clone(), ctx.clone());
+        let picture = |side| ColorImage::filled([side; 2], Color32::WHITE);
+        let one = Arc::new(Cover {
+            texture: ctx.load_texture("cover", picture(640), TextureOptions::LINEAR),
+            backdrop: ctx.load_texture("backdrop", picture(128), TextureOptions::LINEAR),
+            tint: Color32::WHITE,
+        });
+        let fitting = MAX_LOADED_BYTES / one.bytes();
+        for n in 0..fitting + 10 {
+            let slot = Slot::Ready(one.clone(), n as u64);
+            covers.slots.insert(n.to_string(), slot);
+        }
+        covers.make_room();
+        assert_eq!(covers.slots.len(), fitting + 10, "all may be on the screen");
+        covers.frame = 1000;
+        covers.get("0");
+        covers.make_room();
+        assert_eq!(covers.slots.len(), fitting);
+        assert!(covers.slots.contains_key("0") && !covers.slots.contains_key("1"));
+        ctx.tex_manager().write().take_delta().clear();
         std::fs::remove_dir_all(folder).unwrap();
     }
 }
