@@ -25,7 +25,7 @@ The player takes its colours from the album you're listening to.
 
 <img src="docs/readme/player.webp" width="100%" alt="The full player: a spinning record, lyrics that follow the song and a visualizer, changing colour with each album">
 
-Lyrics follow the song, and clicking a line jumps to it. The record turns while the music plays, and you can pick up the needle and put it down anywhere in the song.
+Lyrics follow the song, word by word if their times are known, and clicking a line jumps to it. The record turns while the music plays, and you can pick up the needle and put it down anywhere in the song.
 
 <br>
 
@@ -49,7 +49,7 @@ A window of its own that shows the line being sung. Shrink it down to just the c
     <td width="50%"><img src="docs/readme/queue.webp" alt="The queue beside a playlist, in the light theme"></td>
   </tr>
   <tr>
-    <td valign="top"><b>Playlists</b><br>Make, rename, sort, filter and delete them. Save albums and follow artists.</td>
+    <td valign="top"><b>Playlists</b><br>Make, sort, filter and delete them, or change their name, description and cover. Save albums and follow artists.</td>
     <td valign="top"><b>Queue, light or dark</b><br>Rearrange what's next, or drop a song in with "Play next". The theme can follow your desktop.</td>
   </tr>
   <tr>
@@ -66,9 +66,11 @@ A window of its own that shows the line being sung. Shrink it down to just the c
 
 - **Lossless sound**, if your plan has it
 - **Radio**: right-click a song, album, artist or playlist for a mix of songs like it
+- **Share as picture**: save or copy a picture of the song, with a line of its lyrics if you like
 - **Keeps playing** similar songs when the music runs out, unless you turn that off
 - **Other devices**: send the music to your phone or speakers
 - **Sleep timer**, media keys and a top bar icon, so closing the window doesn't stop the music
+- **New versions**: Ghostify tells you when there is one and what's new, unless you turn that off
 - **A backup**: if Spotify's player component won't run, Ghostify can use Spotify's own app instead
 
 ## Install
@@ -77,7 +79,20 @@ You need **Spotify Premium**. Linux and Windows need a 64-bit Intel or AMD compu
 
 ### Linux
 
-You also need a desktop with **PipeWire**, and **Rust 1.95** or newer.
+You also need a desktop with **PipeWire**.
+
+On **Debian 13, Ubuntu 24.04, Mint 22** or newer, download the file ending in `.deb` from the [releases](https://github.com/ghostmikz/ghostify/releases) and install it:
+
+```sh
+sudo apt install ./ghostify_*_amd64.deb
+```
+
+To update, do the same with the newer file. `sudo apt remove ghostify` takes it out again. If you used `./install.sh` before, run `./install.sh remove` first.
+
+<details>
+<summary>Build it yourself, on any Linux</summary>
+
+You need **Rust 1.95** or newer.
 
 ```sh
 git clone https://github.com/ghostmikz/ghostify
@@ -85,7 +100,9 @@ cd ghostify
 ./install.sh
 ```
 
-Ghostify then appears among your apps. `./install.sh remove` takes it out again.
+Ghostify then appears among your apps. `./install.sh remove` takes it out again. `./make-linux-deb.sh` makes the `.deb`, which ends up in `target/linux/`.
+
+</details>
 
 ### Windows
 
@@ -185,7 +202,7 @@ The sound comes from Soloist, Spotify's own player. Ghostify downloads it, start
 | `src/spotify.rs` | Signs in and talks to Spotify's Web API |
 | `src/core/` | Connects those to the window: playing, playlists, other devices and what the pages load |
 | `src/spectrum.rs` | Turns the sound into the visualizer |
-| `src/lyrics.rs` | Finds and times the lyrics |
+| `src/lyrics/` | Finds and times the lyrics |
 | `src/linux/`, `src/macos/`, `src/windows/` | What differs between the three: tray icon, media keys, saved sign-in, sound for the visualizer |
 | `src/platform.rs` | Picks one of those, and holds what they share |
 | `src/ui/` | The window, drawn with [egui](https://github.com/emilk/egui). `pages/` has the pages, and `player/` the player bar, the full player and the mini player |
