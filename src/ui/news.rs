@@ -124,6 +124,15 @@ impl App {
                 // Don't save the volume while the sleep timer fades out.
                 self.volume_hold = Some(Instant::now() + Duration::from_secs(6));
             }
+            News::PictureSaved(path) => {
+                let folder = path.as_ref().and_then(|path| path.parent()?.file_name());
+                self.toast(match folder {
+                    Some(folder) => format!("Saved in {}", folder.to_string_lossy()),
+                    None => "Couldn't save the picture.".into(),
+                });
+            }
+            News::CoverReady(playlist, cover) => self.receive_cover(ctx, &playlist, cover),
+            News::Update(update) => self.updates.found = Some(update),
             News::Devices(devices) => self.devices = Some(devices),
             News::Route(route) => {
                 let place = route

@@ -43,11 +43,11 @@ impl App {
     }
 
     pub fn volume_bar(&mut self, ui: &mut Ui, id: &str, rect: Rect) {
-        if let Some((at, done)) =
-            self.slider(ui, id, rect, self.playback.volume as f32 / 100.0, "Volume")
-        {
+        let set = self.slider(ui, id, rect, self.playback.volume as f32 / 100.0, "Volume");
+        let is_over = ui.rect_contains_pointer(rect.expand(12.0));
+        if let Some((at, done)) = set {
             self.set_volume((at * 100.0).round() as u8, done);
-        } else if ui.rect_contains_pointer(rect.expand(12.0)) {
+        } else if is_over {
             let turn = ui.input(|i| i.smooth_scroll_delta().y);
             if turn.abs() > 0.5 {
                 self.set_volume(
@@ -55,6 +55,34 @@ impl App {
                     false,
                 );
             }
+        }
+        let is_used = is_over || set.is_some() || self.demo_hover;
+        self.volume_number(ui, id, rect, is_used);
+    }
+
+    /// Also shows for a moment after the keyboard changed the volume.
+    fn volume_number(&self, ui: &Ui, id: &str, bar: Rect, is_over: bool) {
+        const STAYS_FOR: Duration = Duration::from_secs(1);
+        let left = self
+            .volume_set_at
+            .and_then(|at| STAYS_FOR.checked_sub(at.elapsed()));
+        if let Some(left) = left {
+            ui.ctx().request_repaint_after(left);
+        }
+        let id = Id::unique((id, "number"));
+        let shown = ui
+            .ctx()
+            .animate_bool_with_time(id, is_over || left.is_some(), 0.15);
+        if shown > 0.0 {
+            text_line(
+                ui,
+                bar.center_top() - vec2(0.0, 13.0),
+                Align2::CENTER_CENTER,
+                bar.width(),
+                &format!("{}%", self.playback.volume),
+                medium(12.0),
+                fade(fg(), shown),
+            );
         }
     }
 

@@ -24,6 +24,25 @@ pub fn dirs() -> anyhow::Result<Dirs> {
     Ok(dirs)
 }
 
+pub fn pictures_dir() -> anyhow::Result<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = home.ok_or_else(|| anyhow::anyhow!("HOME is not set"))?;
+    let config = std::env::var_os("XDG_CONFIG_HOME").map_or(home.join(".config"), PathBuf::from);
+    let chosen = std::fs::read_to_string(config.join("user-dirs.dirs")).unwrap_or_default();
+    Ok(parse_pictures_dir(&chosen, &home).unwrap_or_else(|| home.join("Pictures")))
+}
+
+/// The desktop's list has lines such as `XDG_PICTURES_DIR="$HOME/Зураг"`.
+fn parse_pictures_dir(list: &str, home: &std::path::Path) -> Option<PathBuf> {
+    let mut lines = list.lines().map(str::trim);
+    let value = lines.find_map(|line| line.strip_prefix("XDG_PICTURES_DIR="))?;
+    let path = value.trim_matches('"');
+    if let Some(inside) = path.strip_prefix("$HOME/") {
+        return Some(home.join(inside));
+    }
+    Some(PathBuf::from(path)).filter(|path| path.is_absolute())
+}
+
 fn join(parents: &Dirs, name: &str) -> Dirs {
     Dirs {
         config: parents.config.join(name),
@@ -56,6 +75,17 @@ fn adopt(new: &Dirs, old: &Dirs) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pictures_folder_is_the_one_the_desktop_uses() {
+        let home = std::path::Path::new("/home/me");
+        let find = |list: &str| parse_pictures_dir(list, home);
+        let list = "# A comment\nXDG_MUSIC_DIR=\"$HOME/Music\"\nXDG_PICTURES_DIR=\"$HOME/Зураг\"\n";
+        assert_eq!(find(list), Some("/home/me/Зураг".into()));
+        assert_eq!(find("XDG_PICTURES_DIR=\"/data/p\""), Some("/data/p".into()));
+        assert_eq!(find("XDG_PICTURES_DIR=\"odd\""), None);
+        assert_eq!(find(""), None);
+    }
 
     #[test]
     fn data_saved_under_the_old_name_is_taken_over_once() {

@@ -203,7 +203,7 @@ fn news_for_window(app: &App, rng: &mut StdRng, songs: Vec<Track>) -> Option<New
                         .map(|n| (n * 90, format!("line {n}")))
                         .collect(),
                     synced: true,
-                    instrumental: false,
+                    ..Default::default()
                 })),
             )
         }),

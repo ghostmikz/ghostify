@@ -147,6 +147,9 @@ pub struct Card {
     /// Spotify's snapshot ID, which changes with the playlist's songs.
     pub version: String,
     pub count: u32,
+    /// What its owner wrote about a playlist.
+    #[serde(default)]
+    pub description: String,
 }
 
 impl Card {
@@ -184,8 +187,40 @@ impl Card {
             art: Art::from_images(&value["images"]),
             version,
             count: count.unwrap_or(0) as u32,
+            description: plain_text(value["description"].as_str().unwrap_or_default()),
         })
     }
+}
+
+/// Spotify writes descriptions as HTML, some with links in them.
+fn plain_text(html: &str) -> String {
+    let mut text = String::with_capacity(html.len());
+    let mut is_tag = false;
+    for letter in html.chars() {
+        match letter {
+            '<' => is_tag = true,
+            '>' if is_tag => is_tag = false,
+            _ if !is_tag => text.push(letter),
+            _ => {}
+        }
+    }
+    // The last one makes the others, so it has to come last.
+    for (code, letter) in [
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&quot;", "\""),
+        ("&#34;", "\""),
+        ("&#x27;", "'"),
+        ("&#39;", "'"),
+        ("&#x2F;", "/"),
+        ("&#x60;", "`"),
+        ("&#x3D;", "="),
+        ("&nbsp;", " "),
+        ("&amp;", "&"),
+    ] {
+        text = text.replace(code, letter);
+    }
+    text
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -404,6 +439,23 @@ mod tests {
             (art.small.as_str(), art.medium.as_str(), art.large.as_str()),
             ("m", "m", "l")
         );
+    }
+
+    #[test]
+    fn descriptions_are_shown_as_they_were_written() {
+        let description = |text: &str| {
+            let playlist = json!({"uri": "spotify:playlist:a", "description": text});
+            Card::from_api(&playlist).unwrap().description
+        };
+        assert_eq!(
+            description("Rock &amp; roll, it&#x27;s &lt;3"),
+            "Rock & roll, it's <3"
+        );
+        let link = "By <a href=\"spotify:user:me\">me</a>.";
+        assert_eq!(description(link), "By me.");
+        assert_eq!(description("&amp;lt;"), "&lt;");
+        let none = json!({"uri": "spotify:playlist:a", "description": null});
+        assert_eq!(Card::from_api(&none).unwrap().description, "");
     }
 
     #[test]

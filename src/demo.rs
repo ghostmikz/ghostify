@@ -44,7 +44,7 @@ const SONGS: [(&str, &str, &str, usize); 8] = [
 ];
 /// How long a scene runs before its picture is taken.
 pub const SHOT_DELAY: Duration = Duration::from_millis(1500);
-const SCENES: [&str; 26] = [
+const SCENES: [&str; 28] = [
     "home",
     "playlist",
     "library",
@@ -63,6 +63,8 @@ const SCENES: [&str; 26] = [
     "vinylwords",
     "poster",
     "posterwords",
+    "update",
+    "editplaylist",
     "select",
     "dialog",
     "failed",
@@ -121,6 +123,7 @@ impl Pretend {
                     art: art(n),
                     version: "2012".into(),
                     count: 12,
+                    ..Default::default()
                 }
             })
             .collect();
@@ -150,7 +153,7 @@ impl Pretend {
             })
             .collect();
         match name {
-            "home" | "dialog" | "failed" => vec![(
+            "home" | "dialog" | "failed" | "update" | "editplaylist" => vec![(
                 "home".into(),
                 page(
                     Card::default(),
@@ -233,6 +236,7 @@ impl Demo {
                 ][i % 5]
                     .into(),
                 subtitle: "ghostmikz".into(),
+                description: "For long walks when it rains, and the way home.".into(),
                 ..c.clone()
             })
             .collect();
@@ -253,11 +257,7 @@ impl Demo {
         self.windows.app().demo(
             name,
             ctx,
-            Lyrics {
-                lines: lyrics::parse(words),
-                synced: true,
-                instrumental: false,
-            },
+            with_word_times(lyrics::parse(words)),
             playlists.clone(),
             tracks.clone(),
             self.pretend.pages(name, &playlists),
@@ -265,7 +265,33 @@ impl Demo {
     }
 }
 
+/// Gives every letter the same time.
+fn with_word_times(lines: Vec<(u64, String)>) -> Lyrics {
+    const LETTER_MS: u64 = 150;
+    let times = |(line_ms, line): &(u64, String)| {
+        let starts = line.match_indices(' ').map(|(space, _)| space + 1);
+        let starts: Vec<_> = std::iter::once(0).chain(starts).collect();
+        let ends = starts.iter().skip(1).copied().chain([line.len()]);
+        let words = starts.iter().zip(ends).map(|(&start, end)| lyrics::Word {
+            start,
+            start_ms: line_ms + start as u64 * LETTER_MS,
+            end_ms: line_ms + end as u64 * LETTER_MS,
+        });
+        words.collect()
+    };
+    Lyrics {
+        words: lines.iter().map(times).collect(),
+        lines,
+        synced: true,
+        ..Default::default()
+    }
+}
+
 impl eframe::App for Demo {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        self.windows.raw_input_hook(ctx, input);
+    }
+
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.windows.logic(ctx, frame);
     }

@@ -94,6 +94,11 @@ pub fn dirs() -> anyhow::Result<Dirs> {
     })
 }
 
+pub fn pictures_dir() -> anyhow::Result<PathBuf> {
+    let home = std::env::var_os("HOME").context("HOME is not set")?;
+    Ok(PathBuf::from(home).join("Pictures"))
+}
+
 pub fn wait_for_screen(_: bool) {}
 
 pub fn skip_window_animations() {}

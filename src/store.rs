@@ -247,6 +247,9 @@ pub struct Settings {
     pub sizes: Sizes,
     /// Newest first.
     pub recent_searches: Vec<String>,
+    pub look_for_updates: bool,
+    /// The user doesn't want to hear about this one again.
+    pub skipped_update: String,
 }
 
 impl Default for Settings {
@@ -268,6 +271,8 @@ impl Default for Settings {
             theme: Theme::System,
             sizes: Sizes::default(),
             recent_searches: vec![],
+            look_for_updates: true,
+            skipped_update: String::new(),
         }
     }
 }

@@ -284,7 +284,7 @@ impl App {
                 egui::UiBuilder::new().max_rect(side).id_salt("side"),
                 |ui| {
                     ui.set_opacity(show);
-                    self.lyrics_view(ui, side, (side.width() * 0.05).clamp(24.0, 38.0));
+                    self.lyrics_view(ui, side);
                 },
             );
         }
@@ -487,20 +487,16 @@ impl App {
         );
         egui::Popup::menu(&more).show(|ui| self.track_menu(ui, "", std::slice::from_ref(track)));
         y += big * 1.3;
-        if let Some(artist) = track.artists.first()
-            && text_link(
-                ui,
-                Id::unique((id, "artist")),
-                pos2(x, y),
-                width,
-                &track.artist_names(),
-                regular(small),
-                white(0.72),
-            )
-            .clicked()
-        {
-            self.open_page(&artist.uri);
-        }
+        let (names_id, at) = (Id::unique((id, "song")), pos2(x, y));
+        self.artist_links(
+            ui,
+            names_id,
+            at,
+            width,
+            &track.artists,
+            regular(small),
+            white(0.72),
+        );
         y += small * 1.35;
         if full {
             y += 8.0;
@@ -601,18 +597,8 @@ impl App {
         if !sung {
             return;
         }
-        let words = self.current_line_text();
-        if words.is_empty() {
-            return;
-        }
-        let galley = ui
-            .painter()
-            .layout(words, heavy(32.0), fg(), area.width() * 0.72);
-        ui.painter().galley(
-            pos2(view.left() + 56.0, view.bottom() - 60.0 - galley.size().y),
-            galley,
-            fg(),
-        );
+        let bottom = pos2(view.left() + 56.0, view.bottom() - 60.0);
+        self.poster_line(ui, bottom, area.width() * 0.72);
     }
 }
 

@@ -68,6 +68,39 @@ impl App {
         }
     }
 
+    /// The names one after the other. Each opens its own artist.
+    pub fn artist_links(
+        &mut self,
+        ui: &mut Ui,
+        id: Id,
+        at: Pos2,
+        width: f32,
+        artists: &[Named],
+        font: egui::FontId,
+        color: Color32,
+    ) {
+        const SMALLEST_NAME: f32 = 24.0;
+        let end = at.x + width;
+        let mut x = at.x;
+        for (i, artist) in artists.iter().enumerate() {
+            let left = end - x;
+            if i > 0 && left < SMALLEST_NAME {
+                break;
+            }
+            if i > 0 {
+                let (at, font) = (pos2(x, at.y), font.clone());
+                x = text_line(ui, at, Align2::LEFT_TOP, left, ", ", font, color).right();
+            }
+            let (id, at) = (id.with(("artist", i)), pos2(x, at.y));
+            let width = (end - x).max(8.0);
+            let link = text_link(ui, id, at, width, &artist.name, font.clone(), color);
+            x = link.rect.right();
+            if link.clicked() {
+                self.open_page(&artist.uri);
+            }
+        }
+    }
+
     fn reset_page_view(&mut self) {
         self.filter.clear();
         self.sort = None;

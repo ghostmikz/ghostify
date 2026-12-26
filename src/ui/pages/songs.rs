@@ -530,37 +530,16 @@ impl App {
             medium(14.5),
             if current { ACCENT } else { fg() },
         );
-        let mut x = names;
-        for (i, artist) in track.artists.iter().take(4).enumerate() {
-            if end - x < 24.0 {
-                break;
-            }
-            if i > 0 {
-                x = text_line(
-                    ui,
-                    pos2(x, y + 1.0),
-                    Align2::LEFT_TOP,
-                    end - x,
-                    ", ",
-                    regular(12.5),
-                    dim(),
-                )
-                .right();
-            }
-            let shown = text_link(
-                ui,
-                id.with(("artist", i)),
-                pos2(x, y + 1.0),
-                (end - x).max(8.0),
-                &artist.name,
-                regular(12.5),
-                dim(),
-            );
-            x = shown.rect.right();
-            if shown.clicked() {
-                self.open_page(&artist.uri);
-            }
-        }
+        let at = pos2(names, y + 1.0);
+        self.artist_links(
+            ui,
+            id,
+            at,
+            end - names,
+            &track.artists,
+            regular(12.5),
+            dim(),
+        );
     }
 
     fn playing_bars(&mut self, ui: &Ui, center: Pos2) {

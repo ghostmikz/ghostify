@@ -1,14 +1,26 @@
 //! Changes to playlists and Liked Songs.
 use super::*;
+use base64::{Engine, engine::general_purpose::STANDARD};
 
 /// The most songs Spotify takes in one library request.
 const LIBRARY_BATCH_SIZE: usize = 40;
 /// The most songs Spotify takes in one playlist request.
 const PLAYLIST_BATCH_SIZE: usize = 100;
+/// Spotify keeps showing the old cover for a moment.
+const NEW_COVER_TAKES: Duration = Duration::from_secs(4);
 
 /// A song and its position in its list.
 pub type PlacedSong = (usize, Track);
 pub type Move = (usize, usize, usize);
+
+/// What to change about a playlist. The rest stays as it is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlaylistEdit {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    /// As a JPEG.
+    pub cover: Option<Vec<u8>>,
+}
 
 /// Plans the moves that gather the songs at `picked` in front of position `to`. Each move is
 /// `(first, count, insert_before)`.
@@ -235,14 +247,50 @@ pub async fn create_playlist(core: Core, name: String, uris: Vec<String>) {
     load_playlists(core).await;
 }
 
-pub async fn rename_playlist(core: Core, uri: String, name: String) {
+pub async fn edit_details(core: Core, uri: String, edit: PlaylistEdit) {
     let path = format!("/playlists/{}", uri_id(&uri));
-    let body = json!({"name": name});
-    if let Err(error) = core.api.call(Method::PUT, &path, Some(body)).await {
+    let mut details = serde_json::Map::new();
+    details.extend(edit.name.map(|name| ("name".into(), name.into())));
+    details.extend(edit.description.map(|d| ("description".into(), d.into())));
+    if !details.is_empty() {
+        let details = Some(Value::Object(details));
+        if let Err(error) = core.api.call(Method::PUT, &path, details).await {
+            core.report_error(error);
+        }
+    }
+    let is_cover_changed = match edit.cover {
+        Some(cover) => upload_cover(&core, &path, &cover).await,
+        None => false,
+    };
+    reload_playlist(&core, &uri).await;
+    if is_cover_changed {
+        tokio::time::sleep(NEW_COVER_TAKES).await;
+        reload_playlist(&core, &uri).await;
+    }
+}
+
+async fn upload_cover(core: &Core, playlist: &str, jpeg: &[u8]) -> bool {
+    let picture = STANDARD.encode(jpeg);
+    let path = format!("{playlist}/images");
+    let error = match core.api.upload_picture(&path, picture).await {
+        Ok(_) => return true,
+        Err(error) => error,
+    };
+    if matches!(error, ApiError::Refused(401 | 403, _)) {
+        core.send_news(News::Toast(
+            "To change covers, sign out in Settings and sign in again. \
+             Spotify has to be asked once."
+                .into(),
+        ));
+    } else {
         core.report_error(error);
     }
+    false
+}
+
+async fn reload_playlist(core: &Core, uri: &str) {
     load_playlists(core.clone()).await;
-    load_page(core, uri).await;
+    load_page(core.clone(), uri.to_owned()).await;
 }
 
 pub async fn unfollow_playlist(core: Core, uri: String) {

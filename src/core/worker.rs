@@ -156,14 +156,13 @@ impl Worker {
                 tokio::spawn(check_liked(core, uri));
             }
             Ask::Queue { tracks, first } => {
-                let mut queue = lock(&core.queue);
-                let start_index = if first { 0 } else { queue.len() };
-                queue.splice(start_index..start_index, tracks);
-                core.send_news(News::Queue(queue.clone()));
+                edit_queue(&core, |queue| {
+                    let start_index = if first { 0 } else { queue.len() };
+                    queue.splice(start_index..start_index, tracks);
+                });
             }
             Ask::SetQueue(tracks) => {
-                *lock(&core.queue) = tracks.clone();
-                core.send_news(News::Queue(tracks));
+                edit_queue(&core, |queue| *queue = tracks);
             }
             Ask::Sleep(sleep) => *lock(&core.sleep) = sleep,
             Ask::Devices => {
@@ -179,13 +178,22 @@ impl Worker {
                 tokio::spawn(fetch_lyrics(core, track));
             }
             Ask::Settings(settings) => self.apply_settings(settings),
+            Ask::SavePicture { name, size, pixels } => {
+                tokio::task::spawn_blocking(move || save_picture(&core, &name, size, &pixels));
+            }
+            Ask::PrepareCover { playlist, picture } => {
+                tokio::task::spawn_blocking(move || prepare_cover(&core, playlist, &picture));
+            }
+            Ask::LookForUpdate => {
+                tokio::spawn(look_for_update(core));
+            }
             Ask::Like(..)
             | Ask::AddToPlaylist { .. }
             | Ask::RemoveFromPlaylist { .. }
             | Ask::RestoreSongs { .. }
             | Ask::MoveInPlaylist { .. }
             | Ask::NewPlaylist { .. }
-            | Ask::RenamePlaylist { .. }
+            | Ask::EditPlaylist { .. }
             | Ask::UnfollowPlaylist(_) => self.edit_library(ask),
         }
     }
@@ -219,8 +227,8 @@ impl Worker {
             Ask::NewPlaylist { name, uris } => {
                 tokio::spawn(create_playlist(core, name, uris));
             }
-            Ask::RenamePlaylist { uri, name } => {
-                tokio::spawn(rename_playlist(core, uri, name));
+            Ask::EditPlaylist { uri, edit } => {
+                tokio::spawn(edit_details(core, uri, edit));
             }
             Ask::UnfollowPlaylist(uri) => {
                 tokio::spawn(unfollow_playlist(core, uri));
@@ -304,6 +312,10 @@ pub async fn run(
     supervisor: soloist::Player,
 ) {
     let _ = std::fs::create_dir_all(core.dirs.cache.join("pages"));
+    let queue = lock(&core.queue).clone();
+    if !queue.is_empty() {
+        core.send_news(News::Queue(queue));
+    }
     let player = tokio::spawn(supervisor.run());
     if settings.client_id.is_empty() {
         core.send_news(News::SignedOut);

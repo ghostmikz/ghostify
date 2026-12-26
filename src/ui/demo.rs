@@ -1,5 +1,19 @@
 //! Scenes with pretend data, for the demo mode.
-use super::*;
+use super::{share::ShareStyle, *};
+
+const DEMO_CHANGES: [(&str, &[&str]); 2] = [
+    (
+        "New",
+        &[
+            "Lyrics light up word by word, if the song has times for them.",
+            "You can change a playlist's description and cover.",
+        ],
+    ),
+    (
+        "Fixed",
+        &["Songs you queued yourself are still there after you quit."],
+    ),
+];
 
 impl App {
     pub fn frame_age(&self) -> f32 {
@@ -38,6 +52,7 @@ impl App {
         pages: Vec<(String, Content)>,
     ) {
         self.playlists = playlists;
+        self.updates = Updates::default();
         self.queue = tracks[1..30].to_vec();
         self.liked.insert(tracks[2].uri.clone(), true);
         self.playback = Playback {
@@ -120,7 +135,10 @@ impl App {
             }
             "dialog" => {
                 self.open_page("home");
-                self.dialog = Some((Dialog::New(vec![]), "Winter nights".into()));
+                self.dialog = Some(Dialog::New {
+                    uris: vec![],
+                    name: "Winter nights".into(),
+                });
             }
             "failed" => {
                 self.open_page("home");
@@ -140,6 +158,25 @@ impl App {
                     "spotify:playlist:0".into(),
                     (0..3).zip(tracks.iter().cloned()).collect(),
                 );
+            }
+            "update" => {
+                self.open_page("home");
+                let update = Update {
+                    version: "0.1.15".into(),
+                    page: String::new(),
+                    changes: DEMO_CHANGES
+                        .map(|(heading, list)| {
+                            (heading.into(), list.iter().map(|s| s.to_string()).collect())
+                        })
+                        .to_vec(),
+                };
+                self.updates.found = Some(update.clone());
+                self.dialog = Some(Dialog::Update(update));
+            }
+            "editplaylist" => {
+                let form = PlaylistForm::new(&self.playlists[0]);
+                self.open_page("home");
+                self.dialog = Some(Dialog::Edit(form));
             }
             "setup" => {
                 self.open_page("home");
@@ -180,6 +217,22 @@ impl App {
                 } else {
                     Side::None
                 };
+            }
+            // share-cover, sharesquare-lyrics
+            s if s.starts_with("share") => {
+                self.player_open = true;
+                self.settings.look = Look::Vinyl;
+                self.side_panel = Side::None;
+                self.open_share();
+                if let Some(Dialog::Share(share)) = &mut self.dialog {
+                    share.is_square = s.starts_with("sharesquare");
+                    share.style = match s.split_once('-') {
+                        Some((_, "record")) => ShareStyle::Record,
+                        Some((_, "poster")) => ShareStyle::Poster,
+                        Some((_, "lyrics")) => ShareStyle::Lyrics,
+                        _ => ShareStyle::Cover,
+                    };
+                }
             }
             // wax-gold, waxcover-swirl
             s if s.starts_with("wax") => {

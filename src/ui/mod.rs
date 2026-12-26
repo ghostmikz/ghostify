@@ -3,6 +3,7 @@
 mod demo;
 mod dialogs;
 mod dragging;
+mod edit_playlist;
 mod keys;
 mod kit;
 mod library;
@@ -12,10 +13,12 @@ mod navigation;
 mod news;
 mod pace;
 mod pages;
+mod picture;
 mod playback;
 mod player;
 mod record;
 mod setup;
+mod share;
 mod shortcuts;
 mod sidebar;
 mod soft;
@@ -24,12 +27,13 @@ mod tests;
 pub mod theme;
 mod toasts;
 mod tray;
+mod update;
 mod wax;
 mod window;
 
 use crate::{
     art::{Cover, Covers},
-    core::{Account, Ask, Content, Handle, News, PlacedSong, Sleep},
+    core::{Account, Ask, Content, Handle, News, PlacedSong, Sleep, Update},
     lock::lock,
     lyrics::Lyrics,
     model::*,
@@ -40,6 +44,7 @@ use crate::{
 };
 use dialogs::*;
 use dragging::*;
+use edit_playlist::PlaylistForm;
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, Id, Key, Pos2, Rect, Sense, Stroke,
     StrokeKind, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2,
@@ -52,6 +57,7 @@ use news::*;
 use pace::{FrameRate, Pacer};
 use pages::{RowOrder, Sort};
 use playback::*;
+use share::Share;
 use sidebar::*;
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -65,8 +71,12 @@ use std::{
 use theme::*;
 use toasts::*;
 pub use tray::{wait_for_tray, wait_in_tray};
+use update::Updates;
 use window::*;
 
+/// egui keeps every size of every letter in one texture, and starts over when that is almost as large
+/// as it may get. Without a limit, graphics chips allow up to a gigabyte.
+const LARGEST_TEXTURE: usize = 4096;
 /// The sidebar shrinks before a page gets less than this.
 const COMFORTABLE_PAGE_WIDTH: f32 = 560.0;
 /// In a smaller window, the queue covers part of the page.
@@ -125,6 +135,7 @@ pub struct App {
     seeking_in: ViewportId,
     last_jump: Option<Jump>,
     volume_hold: Option<Instant>,
+    volume_set_at: Option<Instant>,
     queue: Vec<Track>,
     liked: HashMap<String, bool>,
     lyrics: Option<(String, Option<crate::core::LyricsResult>)>,
@@ -175,7 +186,8 @@ pub struct App {
     /// The radio started last, and the name of what it is based on.
     radio: Option<(String, String)>,
     sleep: Option<Sleep>,
-    dialog: Option<(Dialog, String)>,
+    dialog: Option<Dialog>,
+    updates: Updates,
     wax: wax::Wax,
     record_angle: f32,
     record_speed: f32,
@@ -279,6 +291,7 @@ impl App {
             seeking_in: ViewportId::ROOT,
             last_jump: None,
             volume_hold: None,
+            volume_set_at: None,
             queue: vec![],
             liked: HashMap::new(),
             lyrics: None,
@@ -316,6 +329,7 @@ impl App {
             radio: None,
             sleep: None,
             dialog: None,
+            updates: Updates::default(),
             wax: Default::default(),
             record_angle: 0.0,
             record_speed: 0.0,
@@ -438,10 +452,15 @@ impl Windows {
 }
 
 impl eframe::App for Windows {
+    fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+        limit_letters(input);
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         let mut app = self.app();
         app.receive_news(ctx);
         app.covers.update(ctx);
+        app.look_for_update(ctx);
         app.replace_stuck_window(ctx);
     }
 
@@ -482,6 +501,13 @@ impl eframe::App for Windows {
 
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         [0.0; 4]
+    }
+}
+
+/// egui needs the same limit in both windows, or it would draw all letters again every frame.
+fn limit_letters(input: &mut egui::RawInput) {
+    if let Some(largest) = &mut input.max_texture_side {
+        *largest = (*largest).min(LARGEST_TEXTURE);
     }
 }
 

@@ -122,22 +122,10 @@ impl App {
             fg(),
         );
         if uri_kind(key) != "artist" {
-            if uri_kind(key) == "album"
-                && let Some(artist) = page.tracks.first().and_then(|t| t.artists.first())
-            {
-                if text_link(
-                    ui,
-                    Id::unique("album-artist"),
-                    pos2(x, album_artist_y),
-                    width,
-                    &page.card.subtitle,
-                    subtitle_font,
-                    overlay(0.75),
-                )
-                .clicked()
-                {
-                    self.open_page(&artist.uri.clone());
-                }
+            let artists = album_artists(page);
+            if uri_kind(key) == "album" && !artists.is_empty() {
+                let (id, at) = (Id::unique("album"), pos2(x, album_artist_y));
+                self.artist_links(ui, id, at, width, &artists, subtitle_font, overlay(0.75));
             } else {
                 text_line(
                     ui,
@@ -158,6 +146,23 @@ impl App {
                 regular(egui::lerp(12.5..=14.0, growth).round()),
                 overlay(0.6),
             );
+            let about = &page.card.description;
+            // A small header has no room for it.
+            if growth > 0.0 && !about.is_empty() {
+                let at = pos2(x, facts_y + 24.0);
+                let color = fade(overlay(0.6), growth);
+                let line = text_line(
+                    ui,
+                    at,
+                    Align2::LEFT_CENTER,
+                    width,
+                    about,
+                    regular(13.5),
+                    color,
+                );
+                ui.interact(line, Id::unique("description"), Sense::hover())
+                    .on_hover_text(about);
+            }
         }
     }
 
@@ -289,6 +294,24 @@ fn header_button_widths(space: f32, save: f32, has_more: bool) -> [f32; 3] {
         }
     }
     widths
+}
+
+/// The album only has their names. The songs have their pages, but guests are on them too.
+fn album_artists(page: &Content) -> Vec<Named> {
+    let mut artists: Vec<Named> = vec![];
+    for artist in page.tracks.iter().flat_map(|t| &t.artists) {
+        if !artists.contains(artist) {
+            artists.push(artist.clone());
+        }
+    }
+    let names = &page.card.subtitle;
+    if let Some(only) = artists.iter().find(|a| a.name == *names) {
+        return vec![only.clone()];
+    }
+    let place = |artist: &Named| names.split(", ").position(|name| name == artist.name);
+    artists.retain(|artist| place(artist).is_some());
+    artists.sort_by_key(place);
+    artists
 }
 
 /// Year, number of songs and length.

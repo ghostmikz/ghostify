@@ -69,6 +69,7 @@ impl App {
             self.settings.volume = volume;
         }
         self.volume_hold = Some(Instant::now());
+        self.volume_set_at = Some(Instant::now());
         if done {
             self.save_settings();
         }

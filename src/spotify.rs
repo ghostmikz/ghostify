@@ -23,7 +23,7 @@ const PORT: u16 = 8989;
 const API: &str = "https://api.spotify.com/v1";
 const TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
 const SCOPES: &str = "\
-    playlist-modify-private playlist-modify-public playlist-read-collaborative \
+    ugc-image-upload playlist-modify-private playlist-modify-public playlist-read-collaborative \
     playlist-read-private user-follow-modify user-follow-read user-library-modify \
     user-library-read user-modify-playback-state user-read-playback-state user-read-private \
     user-read-recently-played user-top-read";
@@ -82,6 +82,11 @@ impl Backoff {
     pub fn reset(&mut self) {
         self.failures = 0;
     }
+}
+
+enum Body {
+    Json(Value),
+    Picture(String),
 }
 
 struct Session {
@@ -222,6 +227,21 @@ impl Spotify {
         path: &str,
         body: Option<Value>,
     ) -> Result<Value, ApiError> {
+        self.request(method, path, body.map(Body::Json)).await
+    }
+
+    /// `picture` is a JPEG in Base64.
+    pub async fn upload_picture(&self, path: &str, picture: String) -> Result<Value, ApiError> {
+        self.request(Method::PUT, path, Some(Body::Picture(picture)))
+            .await
+    }
+
+    async fn request(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Body>,
+    ) -> Result<Value, ApiError> {
         let _slot = self
             .request_slots
             .acquire()
@@ -248,7 +268,10 @@ impl Spotify {
                 .request(method.clone(), format!("{}{path}", self.api))
                 .bearer_auth(&token);
             request = match &body {
-                Some(body) => request.json(body),
+                Some(Body::Json(value)) => request.json(value),
+                Some(Body::Picture(picture)) => request
+                    .header("content-type", "image/jpeg")
+                    .body(picture.clone()),
                 None if !reads => request.header("content-length", "0"),
                 None => request,
             };

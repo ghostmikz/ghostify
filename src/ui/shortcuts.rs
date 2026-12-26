@@ -38,7 +38,7 @@ impl App {
     pub fn open_shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.viewport_id() == ViewportId::ROOT && self.dialog.is_none() && self.account.is_some()
         {
-            self.dialog = Some((Dialog::Shortcuts, String::new()));
+            self.dialog = Some(Dialog::Shortcuts);
         }
     }
 

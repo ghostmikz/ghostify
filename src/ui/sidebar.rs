@@ -68,10 +68,14 @@ impl App {
             )
             .clicked()
         {
-            self.dialog = Some((Dialog::New(vec![]), String::new()));
+            self.dialog = Some(Dialog::New {
+                uris: vec![],
+                name: String::new(),
+            });
         }
         y += 30.0;
         let list = Rect::from_min_max(pos2(x, y), area.max);
+        let list = self.update_notice(ui, list, names);
         ui.scope_builder(
             egui::UiBuilder::new().max_rect(list).id_salt("playlists"),
             |ui| {
@@ -266,8 +270,8 @@ impl App {
     pub fn playlist_menu(&mut self, ui: &mut Ui, card: &Card) {
         let mine = self.is_own_playlist(card);
         self.radio_menu_item(ui, &card.uri, &card.name);
-        if mine && ui.button("Rename").clicked() {
-            self.dialog = Some((Dialog::Rename(card.clone()), card.name.clone()));
+        if mine && ui.button("Edit details").clicked() {
+            self.dialog = Some(Dialog::Edit(PlaylistForm::new(card)));
             ui.close();
         }
         if ui
@@ -278,7 +282,7 @@ impl App {
             })
             .clicked()
         {
-            self.dialog = Some((Dialog::Drop(card.clone()), String::new()));
+            self.dialog = Some(Dialog::Drop(card.clone()));
             ui.close();
         }
     }

@@ -1,6 +1,8 @@
 //! What the tests share.
+mod dialogs;
 mod dragging;
 mod keys;
+mod lyrics;
 mod mini_window;
 mod monkey;
 mod pages;
@@ -159,6 +161,19 @@ impl Bench {
         }
         self.button(to, false);
         self.step(vec![]);
+    }
+
+    /// Clicks in the middle of what has this ID.
+    fn click(&mut self, id: impl std::hash::Hash + std::fmt::Debug) {
+        let at = self
+            .ctx
+            .read_response(Id::unique(id))
+            .unwrap()
+            .rect
+            .center();
+        self.step(vec![egui::Event::PointerMoved(at)]);
+        self.button(at, true);
+        self.button(at, false);
     }
 
     fn asked(&self) -> Vec<Ask> {

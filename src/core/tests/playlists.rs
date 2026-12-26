@@ -375,9 +375,12 @@ async fn a_dropped_playlist_doesnt_flash_back_and_a_new_name_shows() {
         })
         .collect();
     assert_eq!(lists, [1]);
-    ask.send(Ask::RenamePlaylist {
+    ask.send(Ask::EditPlaylist {
         uri: "spotify:playlist:p".into(),
-        name: "New name".into(),
+        edit: PlaylistEdit {
+            name: Some("New name".into()),
+            ..Default::default()
+        },
     })
     .unwrap();
     nap(300).await;
@@ -522,5 +525,35 @@ async fn moved_songs_stay_moved_without_reading_the_playlist_again() {
         ["b", "a", "e", "c", "d"]
     );
     assert_eq!(page.card.version, "v3");
+    done(&core);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_description_and_cover_are_sent_and_an_old_sign_in_is_explained() {
+    let (core, heard, seen, _cmds) = pretend(|line, _, _| match line {
+        "POST /token" => token(),
+        "PUT /playlists/p/images" => (403, json!({"error": {"message": "Insufficient scope"}})),
+        l if l.starts_with("GET /me/playlists") => (200, json!({"items": []})),
+        _ => (200, json!({})),
+    })
+    .await;
+    let edit = PlaylistEdit {
+        description: Some("Rock & roll".into()),
+        cover: Some(b"picture".to_vec()),
+        ..Default::default()
+    };
+    edit_details(core.clone(), "spotify:playlist:p".into(), edit).await;
+    let changes: Vec<_> = lock(&seen)
+        .iter()
+        .filter(|line| line.starts_with("PUT"))
+        .cloned()
+        .collect();
+    let expected = [
+        r#"PUT /playlists/p {"description":"Rock & roll"}"#,
+        "PUT /playlists/p/images cGljdHVyZQ==",
+    ];
+    assert_eq!(changes, expected);
+    let is_explained = |news| matches!(news, News::Toast(text) if text.contains("sign in again"));
+    assert!(heard.try_iter().any(is_explained));
     done(&core);
 }

@@ -34,6 +34,7 @@ use windows::{
             OpenGL::{wglGetCurrentDC, wglGetProcAddress},
         },
         System::{
+            Com::CoTaskMemFree,
             Console::{
                 AttachConsole, CTRL_C_EVENT, FreeConsole, GenerateConsoleCtrlEvent, GetStdHandle,
                 STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler,
@@ -48,7 +49,7 @@ use windows::{
         },
         UI::{
             Input::{RAWINPUTDEVICE, RIDEV_REMOVE, RegisterRawInputDevices},
-            Shell::ShellExecuteW,
+            Shell::{FOLDERID_Pictures, KF_FLAG_DEFAULT, SHGetKnownFolderPath, ShellExecuteW},
             WindowsAndMessaging::{MB_ICONERROR, MB_SETFOREGROUND, MessageBoxW, SW_SHOWNORMAL},
         },
     },
@@ -188,6 +189,17 @@ pub fn dirs() -> Result<Dirs> {
         state: local.join("State"),
         cache: local.join("Cache"),
     })
+}
+
+/// Windows knows where it is, because OneDrive likes to move it.
+pub fn pictures_dir() -> Result<PathBuf> {
+    // SAFETY: Windows hands over a text of its own, which is copied before it is freed.
+    unsafe {
+        let path = SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None)?;
+        let text = path.to_string();
+        CoTaskMemFree(Some(path.as_ptr().cast()));
+        Ok(PathBuf::from(text?))
+    }
 }
 
 /// Waits while there is no window.

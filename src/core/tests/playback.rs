@@ -415,3 +415,36 @@ async fn the_music_goes_on_when_the_list_runs_out_unless_the_listener_stopped_it
     assert!(lock(&core.autoplay).after_uri != "spotify:track:4");
     done(&core);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn songs_queued_by_hand_are_still_there_after_quitting() {
+    let (core, _heard, _seen, _cmds) = pretend(|_, _, _| token()).await;
+    let (ask, _tell) = live(&core);
+    let file = core.dirs.state.join(QUEUE_FILE);
+    let queue = |names: &[&str], first| Ask::Queue {
+        tracks: names.iter().map(|name| named(name)).collect(),
+        first,
+    };
+    ask.send(queue(&["b", "c"], false)).unwrap();
+    ask.send(queue(&["a"], true)).unwrap();
+    nap(100).await;
+    let saved: Vec<Track> = store::load_json(&file);
+    assert_eq!(uris(&saved), ["a", "b", "c"]);
+    skip_to_next(core.clone(), mpsc::unbounded_channel().0, false).await;
+    let saved: Vec<Track> = store::load_json(&file);
+    assert_eq!(uris(&saved), ["b", "c"], "a song that was played is gone");
+    ask.send(Ask::Quit).unwrap();
+    nap(100).await;
+
+    let settings = Settings::default();
+    let handle = Handle::start(core.dirs.clone(), settings, || {}).unwrap();
+    let shown = loop {
+        let news = handle.news.recv_timeout(Duration::from_secs(5)).unwrap();
+        if let News::Queue(tracks) = news {
+            break tracks;
+        }
+    };
+    assert_eq!(uris(&shown), ["b", "c"]);
+    tokio::task::block_in_place(|| drop(handle));
+    done(&core);
+}

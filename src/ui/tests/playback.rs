@@ -154,3 +154,41 @@ fn while_the_phone_plays_the_list_from_here_isnt_shown() {
         .handle_news(&ctx, News::Route(Some(Device::default())));
     assert!(bench.app.queue.is_empty());
 }
+
+#[test]
+fn every_artist_of_the_playing_song_can_be_opened() {
+    let mut bench = Bench::new();
+    let artist = |n: usize| Named {
+        name: format!("Artist {n}"),
+        uri: format!("spotify:artist:{n}"),
+    };
+    bench.app.playback.track = Some(Track {
+        artists: (0..3).map(artist).collect(),
+        ..Default::default()
+    });
+    for n in [0, 2] {
+        bench.step(vec![]);
+        let link = Id::unique("bar-song").with(("artist", n as usize));
+        let at = bench.ctx.read_response(link).unwrap().rect.center();
+        bench.step(vec![egui::Event::PointerMoved(at)]);
+        bench.button(at, true);
+        bench.button(at, false);
+        assert_eq!(bench.app.page(), format!("spotify:artist:{n}"));
+    }
+}
+
+#[test]
+fn the_volume_shows_as_a_number_for_a_moment_after_it_changed() {
+    let mut bench = Bench::new();
+    assert!(!bench.shows("37%"));
+    bench.app.set_volume(37, true);
+    for _ in 0..5 {
+        bench.step(vec![]);
+    }
+    assert!(bench.shows("37%"));
+    std::thread::sleep(Duration::from_millis(1100));
+    for _ in 0..5 {
+        bench.step(vec![]);
+    }
+    assert!(!bench.shows("37%"));
+}

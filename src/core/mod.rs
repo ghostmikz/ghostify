@@ -4,11 +4,13 @@ mod account;
 mod autoplay;
 mod devices;
 mod pages;
+mod pictures;
 mod playback;
 mod playlists;
 mod sleep;
 #[cfg(test)]
 mod tests;
+mod updates;
 mod worker;
 
 use crate::{
@@ -26,9 +28,11 @@ use autoplay::*;
 use devices::*;
 use futures_util::{StreamExt, stream};
 use pages::*;
+pub use pictures::NewCover;
+use pictures::*;
 use playback::*;
 use playlists::*;
-pub use playlists::{PlacedSong, apply_moves, plan_moves};
+pub use playlists::{PlacedSong, PlaylistEdit, apply_moves, plan_moves};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -48,6 +52,8 @@ use tokio::{
     sync::{mpsc, watch},
     task::JoinHandle,
 };
+pub use updates::Update;
+use updates::*;
 use worker::*;
 
 #[derive(Clone, Debug)]
@@ -95,9 +101,14 @@ pub enum Ask {
         name: String,
         uris: Vec<String>,
     },
-    RenamePlaylist {
+    EditPlaylist {
         uri: String,
-        name: String,
+        edit: PlaylistEdit,
+    },
+    /// Makes a playlist's cover out of the picture the user picked.
+    PrepareCover {
+        playlist: String,
+        picture: PathBuf,
     },
     /// `moves` are applied in order. `version` is the snapshot their positions refer to.
     MoveInPlaylist {
@@ -109,6 +120,13 @@ pub enum Ask {
     UnfollowPlaylist(String),
     Lyrics(Track),
     Settings(Settings),
+    /// `pixels` are red, green, blue and alpha, row by row.
+    SavePicture {
+        name: String,
+        size: [u32; 2],
+        pixels: Vec<u8>,
+    },
+    LookForUpdate,
     Quit,
 }
 
@@ -147,6 +165,11 @@ pub enum News {
     Toast(String),
     PlayFailed,
     Raise,
+    /// Where it is now, or `None` if that didn't work.
+    PictureSaved(Option<PathBuf>),
+    /// The playlist it's for, and `None` if the picture couldn't be read.
+    CoverReady(String, Option<NewCover>),
+    Update(Update),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -286,6 +309,7 @@ impl Handle {
             events: events_tx,
             program: None,
         };
+        let queue = store::load_json(&dirs.state.join(QUEUE_FILE));
         let core: Core = Arc::new(Shared {
             last_played: Mutex::new(store::load_json(&dirs.state.join("last.json"))),
             account: Mutex::new(store::load_json(&dirs.cache.join("account.json"))),
@@ -297,7 +321,7 @@ impl Handle {
             device_id: Default::default(),
             state: Default::default(),
             play_request: Default::default(),
-            queue: Default::default(),
+            queue: Mutex::new(queue),
             handed_over_during: Default::default(),
             sleep: Default::default(),
             route: Default::default(),
@@ -351,6 +375,23 @@ impl Handle {
 
     pub fn send(&self, ask: Ask) {
         let _ = self.ask.send(ask);
+    }
+
+    /// Lets the user pick a picture. This has to start on the main thread, or macOS refuses.
+    pub fn pick_cover(&self, playlist: String) {
+        let picked = rfd::AsyncFileDialog::new()
+            .set_title("Choose a cover")
+            .add_filter("Pictures", &["jpg", "jpeg", "png", "webp"])
+            .pick_file();
+        let ask = self.ask.clone();
+        if let Some(runtime) = &self.runtime {
+            runtime.spawn(async move {
+                if let Some(file) = picked.await {
+                    let picture = file.path().to_owned();
+                    let _ = ask.send(Ask::PrepareCover { playlist, picture });
+                }
+            });
+        }
     }
 
     /// Waits for a clean shutdown, but at most five seconds.

@@ -13,7 +13,7 @@ use super::unix;
 pub use super::unix::{
     PLAYER_FILE, ask_to_stop, hide_console, make_runnable, private_dir, unpack_player,
 };
-pub use folders::dirs;
+pub use folders::{dirs, pictures_dir};
 pub use media_keys::raise_running_instance;
 pub use notification::show_error;
 use tokio::process::{Child, Command};

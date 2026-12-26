@@ -244,6 +244,13 @@ impl App {
             self.settings.tray ^= true;
         }
         self.login_setting(ui);
+        let about = "Asks GitHub once an hour, and tells you what's new.";
+        let rect = setting_row(ui, "Look for new versions", about, TOGGLE_WIDTH);
+        let at = pos2(rect.right() - 19.0, rect.center().y);
+        let is_on = self.settings.look_for_updates;
+        if self.toggle(ui, "updates", at, is_on, "Look for new versions") {
+            self.settings.look_for_updates ^= true;
+        }
         let about = "Press ? to see them from any page.";
         let rect = setting_row(ui, "Keyboard shortcuts", about, SETTING_BUTTON_WIDTH);
         if self

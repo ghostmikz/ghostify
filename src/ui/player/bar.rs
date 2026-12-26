@@ -124,20 +124,8 @@ impl App {
         if title.clicked() {
             self.open_page(&track.album.uri);
         }
-        if let Some(artist) = track.artists.first()
-            && text_link(
-                ui,
-                Id::unique("bar-artist"),
-                pos2(x, y + 2.0),
-                names,
-                &track.artist_names(),
-                regular(13.0),
-                bar_ink(),
-            )
-            .clicked()
-        {
-            self.open_page(&artist.uri);
-        }
+        let (id, at) = (Id::unique("bar-song"), pos2(x, y + 2.0));
+        self.artist_links(ui, id, at, names, &track.artists, regular(13.0), bar_ink());
         let star = (title.rect.right() + 20.0)
             .max(x + 90.0)
             .min(x + names + 18.0);

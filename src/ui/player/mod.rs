@@ -6,6 +6,7 @@ mod look_menu;
 mod lyrics;
 mod mini;
 mod queue;
+mod sung;
 mod visualizer;
 
 use super::*;
@@ -41,7 +42,7 @@ impl App {
         }
     }
 
-    fn paint_backdrop(&mut self, ui: &Ui, rect: Rect, round: CornerRadius) {
+    pub fn paint_backdrop(&mut self, ui: &Ui, rect: Rect, round: CornerRadius) {
         ui.painter()
             .rect_filled(rect, round, Color32::from_rgb(20, 20, 20));
         let t = ease_out(self.backdrop_changed_at.elapsed().as_secs_f32() / 0.7);
@@ -103,7 +104,7 @@ impl App {
     }
 
     /// Cross-fades when the song changes.
-    fn song_cover(&mut self, ui: &mut Ui, rect: Rect, radius: f32, shadow: f32) {
+    pub fn song_cover(&mut self, ui: &mut Ui, rect: Rect, radius: f32, shadow: f32) {
         if shadow > 0.0 {
             ui.painter().add(
                 egui::Shadow {
@@ -139,7 +140,7 @@ impl App {
 }
 
 /// Fills `area` without stretching; `alpha` gives the opacity at each point.
-fn faded_cover_mesh(
+pub fn faded_cover_mesh(
     area: Rect,
     texture: egui::TextureId,
     round: f32,

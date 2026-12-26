@@ -1,6 +1,8 @@
 //! Playing songs, and following what the player does.
 use super::*;
 
+pub const QUEUE_FILE: &str = "queue.json";
+
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LastPlayed {
@@ -159,15 +161,24 @@ pub fn final_track(core: &Core) -> Option<Track> {
 
 /// Returns false when the queue is empty.
 async fn hand_over_next(core: &Core) -> bool {
-    let Some(track) = ({
-        let mut queue = lock(&core.queue);
-        (!queue.is_empty()).then(|| queue.remove(0))
-    }) else {
+    let next = edit_queue(core, |queue| (!queue.is_empty()).then(|| queue.remove(0)));
+    let Some(track) = next else {
         return false;
     };
     send_command(core, Cmd::Enqueue(track.uri)).await;
-    core.send_news(News::Queue(lock(&core.queue).clone()));
     true
+}
+
+/// Saves the queue too, so that it's still there after quitting.
+pub fn edit_queue<T>(core: &Core, edit: impl FnOnce(&mut Vec<Track>) -> T) -> T {
+    let mut queue = lock(&core.queue);
+    let before = queue.clone();
+    let result = edit(&mut queue);
+    if *queue != before {
+        store::save_json(&core.dirs.state.join(QUEUE_FILE), &*queue);
+        core.send_news(News::Queue(queue.clone()));
+    }
+    result
 }
 
 /// Sends to the remote device when there is one, else to the local player.

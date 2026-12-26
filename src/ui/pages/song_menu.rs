@@ -27,7 +27,10 @@ impl App {
         ui.menu_button("Add to playlist", |ui| {
             ui.set_min_width(180.0);
             if ui.button("New playlist").clicked() {
-                self.dialog = Some((Dialog::New(uris.to_vec()), String::new()));
+                self.dialog = Some(Dialog::New {
+                    uris: uris.to_vec(),
+                    name: String::new(),
+                });
                 ui.close();
             }
             ui.separator();
@@ -113,12 +116,7 @@ impl App {
                 self.open_page(&track.album.uri);
                 ui.close();
             }
-            if let Some(artist) = track.artists.first()
-                && ui.button("Go to artist").clicked()
-            {
-                self.open_page(&artist.uri);
-                ui.close();
-            }
+            self.artist_menu(ui, &track.artists);
         }
         if ui
             .button(if tracks.len() == 1 {
@@ -144,9 +142,33 @@ impl App {
             self.toast("Copied");
             ui.close();
         }
+        if key.is_empty()
+            && ui.ctx().viewport_id() == ViewportId::ROOT
+            && ui.button("Share as picture").clicked()
+        {
+            self.open_share();
+            ui.close();
+        }
         if key.is_empty() {
             ui.menu_button("Sleep timer", |ui| self.sleep_menu(ui));
         }
         is_removing
+    }
+
+    fn artist_menu(&mut self, ui: &mut Ui, artists: &[Named]) {
+        let opened = match artists {
+            [] => None,
+            [artist] => ui.button("Go to artist").clicked().then_some(artist),
+            _ => ui
+                .menu_button("Go to artist", |ui| {
+                    artists.iter().find(|a| ui.button(&a.name).clicked())
+                })
+                .inner
+                .flatten(),
+        };
+        if let Some(artist) = opened {
+            self.open_page(&artist.uri);
+            ui.close();
+        }
     }
 }
