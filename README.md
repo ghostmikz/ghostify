@@ -10,7 +10,7 @@
 **A Spotify player for Linux, Windows and Mac, written from scratch in Rust.**<br>
 The player takes its colours from the album you're listening to.
 
-[Install](#install) &nbsp;·&nbsp; [First start](#first-start) &nbsp;·&nbsp; [Shortcuts](#shortcuts) &nbsp;·&nbsp; [How it works](#how-it-works)
+[Download](#download) &nbsp;·&nbsp; [First start](#first-start) &nbsp;·&nbsp; [Shortcuts](#shortcuts) &nbsp;·&nbsp; [How it works](#how-it-works)
 
 <br>
 
@@ -18,6 +18,44 @@ The player takes its colours from the album you're listening to.
   <source media="(prefers-color-scheme: dark)" srcset="docs/readme/hero-dark.webp">
   <img src="docs/readme/hero-light.webp" width="100%" alt="Ghostify's home page, with the mini player floating in front">
 </picture>
+
+</div>
+
+## Download
+
+<table align="center">
+  <tr>
+    <td align="center" valign="top" width="33%">
+      <br>
+      <img src="docs/readme/download/linux.png" width="56" alt=""><br><br>
+      <b>Linux</b><br>
+      <sub>Debian 13, Ubuntu 24.04,<br>Mint 22 or newer</sub><br><br>
+      <a href="https://github.com/ghostmikz/ghostify/releases/download/v0.1.15/ghostify_0.1.15_amd64.deb"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/download/download-dark.png"><img src="docs/readme/download/download-light.png" width="150" alt="Download for Linux"></picture></a><br>
+      <sub><a href="#linux">How to install</a> · <a href="#build-it-yourself">Other Linux</a></sub><br><br>
+    </td>
+    <td align="center" valign="top" width="33%">
+      <br>
+      <img src="docs/readme/download/windows.png" width="56" alt=""><br><br>
+      <b>Windows</b><br>
+      <sub>Windows 10 or newer,<br>Intel or AMD</sub><br><br>
+      <a href="https://github.com/ghostmikz/ghostify/releases/download/v0.1.15/Ghostify-Setup.exe"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/download/download-dark.png"><img src="docs/readme/download/download-light.png" width="150" alt="Download for Windows"></picture></a><br>
+      <sub><a href="#windows">How to install</a> · <a href="https://github.com/ghostmikz/ghostify/releases/download/v0.1.15/Ghostify.exe">Without installing</a></sub><br><br>
+    </td>
+    <td align="center" valign="top" width="33%">
+      <br>
+      <picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/download/mac-dark.png"><img src="docs/readme/download/mac-light.png" width="56" alt=""></picture><br><br>
+      <b>Mac</b><br>
+      <sub>Apple chip (M1 or newer),<br>macOS 13 or newer</sub><br><br>
+      <a href="https://github.com/ghostmikz/ghostify/releases/download/v0.1.15/Ghostify-mac.zip"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/download/download-dark.png"><img src="docs/readme/download/download-light.png" width="150" alt="Download for Mac"></picture></a><br>
+      <sub><a href="#mac">How to install</a></sub><br><br>
+    </td>
+  </tr>
+</table>
+
+<div align="center">
+
+You need **Spotify Premium**. The Windows and Mac versions are new and still being tested.<br>
+[What's new in 0.1.15](https://github.com/ghostmikz/ghostify/releases/tag/v0.1.15) &nbsp;·&nbsp; [All versions](https://github.com/ghostmikz/ghostify/releases)
 
 </div>
 
@@ -75,88 +113,70 @@ A window of its own that shows the line being sung. Shrink it down to just the c
 
 ## Install
 
-You need **Spotify Premium**. Linux and Windows need a 64-bit Intel or AMD computer, and Macs need an Apple chip (M1 or newer).
+Download the file for your computer [above](#download). To update, do the same with the newer file; your settings stay.
 
 ### Linux
 
-You also need a desktop with **PipeWire**.
-
-On **Debian 13, Ubuntu 24.04, Mint 22** or newer, download the file ending in `.deb` from the [releases](https://github.com/ghostmikz/ghostify/releases) and install it:
+You need a 64-bit Intel or AMD computer and a desktop with **PipeWire**. Open a terminal in the folder with the download:
 
 ```sh
 sudo apt install ./ghostify_*_amd64.deb
 ```
 
-To update, do the same with the newer file. `sudo apt remove ghostify` takes it out again. If you used `./install.sh` before, run `./install.sh remove` first.
+`sudo apt remove ghostify` takes it out again. If you used `./install.sh` before, run `./install.sh remove` first.
 
-<details>
-<summary>Build it yourself, on any Linux</summary>
+### Windows
+
+You need Windows 10 (version 2004) or newer, on a 64-bit Intel or AMD computer. Open `Ghostify-Setup.exe`. It adds Ghostify to your Start menu, without an administrator password.
+
+- Windows may warn about an unknown app, because it isn't signed. Choose **More info**, then **Run anyway**.
+- The first time the player starts, Windows asks whether `soloist` may use the network. Choose **Allow**, so the Spotify app can find it.
+
+To remove it, use Windows' list of installed apps; it asks whether to delete your settings too.
+
+### Mac
+
+Open `Ghostify-mac.zip` and move Ghostify to your Applications folder. The visualizer needs macOS 14.2.
+
+- The first time, your Mac refuses to open it, because it isn't registered with Apple. Go to **System Settings**, **Privacy & Security**, scroll down and choose **Open Anyway**.
+- Your Mac may ask whether Ghostify may find devices on your network, so the Spotify app can see it, and record sound, for the visualizer. Choose **Allow** for both.
+
+### Build it yourself
 
 You need **Rust 1.95** or newer.
 
 ```sh
 git clone https://github.com/ghostmikz/ghostify
 cd ghostify
-./install.sh
 ```
 
-Ghostify then appears among your apps. `./install.sh remove` takes it out again. `./make-linux-deb.sh` makes the `.deb`, which ends up in `target/linux/`.
-
-</details>
-
-### Windows
-
-Windows support is new and still being tested. You need Windows 10 (version 2004) or newer.
-
-Download `Ghostify-Setup.exe` from the [releases](https://github.com/ghostmikz/ghostify/releases) and open it. It adds Ghostify to your Start menu, without an administrator password. To update, run the newer setup. To remove it, use Windows' list of installed apps; it asks whether to delete your settings too.
-
-If you'd rather not install anything, download `Ghostify.exe` instead and open it.
-
-- Windows may warn about an unknown app, because it isn't signed. Choose **More info**, then **Run anyway**.
-- The first time the player starts, Windows asks whether `soloist` may use the network. Choose **Allow**, so the Spotify app can find it.
-
-<details>
-<summary>Build it yourself, on Linux</summary>
+| For | Run | What you get |
+| :-- | :-- | :-- |
+| Any Linux | `./install.sh` | Ghostify among your apps. `./install.sh remove` takes it out again |
+| Debian, Ubuntu, Mint | `./make-linux-deb.sh` | The `.deb`, in `target/linux/` |
+| Mac | `./make-mac-app.sh` | The app, in `target/mac/`. Needs a Mac with Apple's command line tools (`xcode-select --install`) |
+| Windows | `./make-windows-setup.sh` | The setup and the program, in `target/windows/`. Runs on Linux, after the commands below |
 
 ```sh
 sudo apt install gcc-mingw-w64-x86-64 nsis
 rustup target add x86_64-pc-windows-gnu
-./make-windows-setup.sh
 ```
-
-The setup and the program end up in `target/windows/`.
-
-</details>
-
-### Mac
-
-Mac support is new and still being tested. You need macOS 13 or newer, and macOS 14.2 for the visualizer.
-
-Download `Ghostify-mac.zip` from the [releases](https://github.com/ghostmikz/ghostify/releases), open it, and move Ghostify to your Applications folder.
-
-- The first time, your Mac refuses to open it, because it isn't registered with Apple. Go to **System Settings**, **Privacy & Security**, scroll down and choose **Open Anyway**.
-- Your Mac may ask whether Ghostify may find devices on your network, so the Spotify app can see it, and record sound, for the visualizer. Choose **Allow** for both.
-
-<details>
-<summary>Build it yourself, on a Mac</summary>
-
-You need Rust 1.95 or newer and Apple's command line tools (`xcode-select --install`).
-
-```sh
-git clone https://github.com/ghostmikz/ghostify
-cd ghostify
-./make-mac-app.sh
-```
-
-The app ends up in `target/mac/`.
-
-</details>
 
 ## First start
 
-1. **Connect your account.** Create an app in the [Spotify dashboard](https://developer.spotify.com/dashboard), set its redirect address to `http://127.0.0.1:8989/login`, and paste its Client ID into Ghostify.
-2. **Turn on the sound.** Paste a key from the [Soloist page](https://developer.spotify.com/dashboard/soloist).
+Ghostify works with your own keys from Spotify, so the first start takes a few steps. You only do them once.
+
+1. **Connect your account.** Create an app in the [Spotify dashboard](https://developer.spotify.com/dashboard) and set its redirect address to exactly this:
+
+   ```
+   http://127.0.0.1:8989/login
+   ```
+
+   Then copy the app's **Client ID**, 32 letters and numbers, and paste it into Ghostify.
+2. **Turn on the sound.** Get a free key from the [Soloist page](https://developer.spotify.com/dashboard/soloist) and paste it into Ghostify, which then downloads the player.
 3. **Choose Ghostify once.** Open the list of devices in the Spotify app and pick Ghostify. After that it remembers.
+
+Something doesn't work? [Open an issue](https://github.com/ghostmikz/ghostify/issues) and say which system you use.
 
 ## Shortcuts
 
@@ -191,6 +211,8 @@ flowchart LR
 
 The sound comes from Soloist, Spotify's own player. Ghostify downloads it, starts it, keeps it up to date and restarts it if it stops. It plays straight to your speakers, and the visualizer only listens to a copy, so it can't disturb the music.
 
+Ghostify only talks to Spotify, to [LRCLIB](https://lrclib.net) for lyrics, and to GitHub to look for new versions. Your sign-in stays on your computer, in the system's own password store.
+
 <details>
 <summary><b>For developers</b></summary>
 
@@ -220,4 +242,4 @@ cargo test real_ -- --ignored
 
 Ghostify is free software under the [GPL, version 3 or later](LICENSE). It isn't made or endorsed by Spotify.
 
-The record and its arm come from [Ghostly for Android](https://github.com/ghostmikz/ghostly), which adapted them from [ReChord](https://github.com/dabestakoh/ReChord) (GPLv3). The typeface is [Inter](https://rsms.me/inter/), under the [SIL Open Font License](assets/fonts/LICENSE.txt). The music in the pictures is Creative Commons: see [who made it](docs/readme/CREDITS.md).
+The record and its arm come from [Ghostly for Android](https://github.com/ghostmikz/ghostly), which adapted them from [ReChord](https://github.com/dabestakoh/ReChord) (GPLv3). The system logos come from [Devicon](https://github.com/devicons/devicon) (MIT) and belong to their owners. The typeface is [Inter](https://rsms.me/inter/), under the [SIL Open Font License](assets/fonts/LICENSE.txt). The music in the pictures is Creative Commons: see [who made it](docs/readme/CREDITS.md).
