@@ -9,6 +9,7 @@ struct Worker {
     remote_commands: mpsc::UnboundedSender<Cmd>,
     /// The player went down mid-song, so playback resumes once it's back.
     resume_when_ready: bool,
+    sleep_watch: SleepWatch,
     last_played_saved_at: Instant,
     sign_in_task: Option<JoinHandle<()>>,
     library_task: Option<JoinHandle<()>>,
@@ -50,13 +51,11 @@ impl Worker {
                 }
             }
             Event::Status(status) => {
+                // Read first: once the status is known, the new song starts and clears it.
+                let new_song_waits = core.new_song_waits.load(Ordering::SeqCst);
                 *lock(&core.status) = status.clone();
-                if *status == Status::Ready
-                    && std::mem::take(&mut self.resume_when_ready)
-                    && !core.is_playing_elsewhere()
-                {
-                    log::info!("Picking up where the music stopped");
-                    tokio::spawn(resume_last_played(core.clone()));
+                if *status == Status::Ready {
+                    self.on_player_ready(new_song_waits);
                 }
             }
             Event::State(state) => {
@@ -81,10 +80,21 @@ impl Worker {
         core.send_news(News::Player(event));
     }
 
+    fn on_player_ready(&mut self, new_song_waits: bool) {
+        let core = &self.core;
+        let resumes = std::mem::take(&mut self.resume_when_ready);
+        if resumes && !new_song_waits && !core.is_playing_elsewhere() {
+            log::info!("Picking up where the music stopped");
+            tokio::spawn(resume_last_played(core.clone()));
+        }
+    }
+
     fn on_player_exit(&mut self) {
         let core = &self.core;
+        let woke = self.sleep_watch.woke.take();
+        *lock(&core.player_stopped_at) = Some(Instant::now());
         *lock(&core.device_id) = None;
-        *lock(&core.player_queue) = None;
+        let upcoming = lock(&core.player_queue).take().unwrap_or_default();
         {
             let mut status = lock(&core.status);
             if *status == Status::Ready {
@@ -97,19 +107,40 @@ impl Worker {
         record_position(core);
         *lock(&core.autoplay) = Autoplay::default();
         let previous = std::mem::take(&mut *lock(&core.state));
+        if let Some(woke) = woke.filter(|_| previous.playing) {
+            woke.restore_place(core);
+        }
+        if previous.track.is_some() {
+            *lock(&core.before_exit) = Some(BeforeExit {
+                shuffle: previous.shuffle,
+                repeat: previous.repeat,
+                upcoming: upcoming.into_iter().map(|track| track.uri).collect(),
+            });
+        }
         self.resume_when_ready |= previous.playing;
         let _ = self.playback_tx.send(Playback::default());
     }
 
-    async fn handle_ask(&mut self, ask: Ask) {
-        let core = self.core.clone();
-        stop_fade(&core, &ask);
-        match &ask {
+    /// What the user does now overrules what Ghostify was going to do by itself.
+    fn overrule_plans(&mut self, ask: &Ask) {
+        let core = &self.core;
+        stop_fade(core, ask);
+        match ask {
             Ask::Player(Cmd::Play) => *lock(&core.autoplay) = Autoplay::default(),
+            Ask::Player(Cmd::Shuffle(on)) => {
+                if let Some(before) = &mut *lock(&core.before_exit) {
+                    before.shuffle = *on;
+                }
+            }
+            Ask::Player(Cmd::Repeat(mode)) => {
+                if let Some(before) = &mut *lock(&core.before_exit) {
+                    before.repeat = *mode;
+                }
+            }
             Ask::Player(Cmd::Pause | Cmd::Next | Cmd::Previous)
             | Ask::Play { .. }
             | Ask::UseDevice(_)
-            | Ask::SignOut => cancel_autoplay(&core),
+            | Ask::SignOut => cancel_autoplay(core),
             _ => {}
         }
         if matches!(
@@ -121,6 +152,19 @@ impl Worker {
         ) {
             self.resume_when_ready = false;
         }
+        if matches!(
+            ask,
+            Ask::Player(Cmd::Play | Cmd::Pause | Cmd::Next | Cmd::Previous | Cmd::Seek(_))
+                | Ask::Play { .. }
+                | Ask::UseDevice(_)
+        ) {
+            self.sleep_watch.forget_place();
+        }
+    }
+
+    async fn handle_ask(&mut self, ask: Ask) {
+        let core = self.core.clone();
+        self.overrule_plans(&ask);
         match ask {
             Ask::Quit => {}
             Ask::SignIn(client_id) => {
@@ -266,7 +310,7 @@ impl Worker {
             Cmd::Next => {
                 tokio::spawn(skip_to_next(core, self.remote_commands.clone(), is_remote));
             }
-            Cmd::SetKey(_) | Cmd::Configure(_) | Cmd::Retry | Cmd::Quit => {
+            Cmd::SetKey(_) | Cmd::Configure(_) | Cmd::Retry | Cmd::Restart | Cmd::Quit => {
                 let _ = core.player.send(cmd);
             }
             _ if is_remote => {
@@ -339,6 +383,7 @@ pub async fn run(
         audio_tap,
         remote_commands,
         resume_when_ready: false,
+        sleep_watch: SleepWatch::new(&core),
         last_played_saved_at: Instant::now(),
         sign_in_task: None,
         library_task: None,
@@ -346,7 +391,11 @@ pub async fn run(
     loop {
         tokio::select! {
             _ = ticker.tick() => {
-                on_tick(&core);
+                worker.sleep_watch.tick(&core);
+                // Right after a sleep the player reports a wrong position, which would end songs.
+                if worker.sleep_watch.woke.is_none() {
+                    on_tick(&core);
+                }
                 let is_due = last_polled_at.elapsed() > remote_poll_gap(&core);
                 if core.is_playing_elsewhere() && is_due {
                     last_polled_at = Instant::now();

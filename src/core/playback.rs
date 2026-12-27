@@ -11,6 +11,14 @@ pub struct LastPlayed {
     pub position_ms: u64,
 }
 
+/// What the local player had when it stopped. A new one starts without it.
+#[derive(Clone)]
+pub struct BeforeExit {
+    pub shuffle: bool,
+    pub repeat: Repeat,
+    pub upcoming: Vec<String>,
+}
+
 pub async fn skip_to_next(
     core: Core,
     remote_commands: mpsc::UnboundedSender<Cmd>,
@@ -302,13 +310,26 @@ pub async fn resume_last_played(core: Core) {
     } else {
         &context
     }));
-    let around = page
+    let mut around: Vec<String> = page
         .tracks
         .iter()
         .skip_while(|t| t.uri != track.uri)
         .take(500)
         .map(|t| t.uri.clone())
         .collect();
+    let upcoming = lock(&core.before_exit)
+        .as_ref()
+        .map(|before| before.upcoming.clone())
+        .unwrap_or_default();
+    if around.is_empty() && !upcoming.is_empty() {
+        around = std::iter::once(track.uri.clone()).chain(upcoming).collect();
+    }
+    // Spotify can't open a list it doesn't know, such as Replay, so it gets the songs themselves.
+    let context = if context == track.uri && !around.is_empty() {
+        String::new()
+    } else {
+        context
+    };
     play(
         core,
         context,
@@ -335,18 +356,12 @@ pub async fn play(
         _ => (context, around),
     };
     let single = matches!(uri_kind(&context), "track" | "episode");
-    let is_player_starting = || {
-        !core.is_playing_elsewhere()
-            && matches!(
-                *lock(&core.status),
-                Status::Starting | Status::Restarting | Status::Downloading(_)
-            )
-    };
-    if is_player_starting() {
+    let must_wait = || !core.is_playing_elsewhere() && is_player_starting(&core);
+    if must_wait() {
         let _ = core.player.send(Cmd::Retry);
     }
     for _ in 0..300 {
-        if !is_player_starting() {
+        if !must_wait() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -354,9 +369,7 @@ pub async fn play(
             return;
         }
     }
-    if shuffle {
-        send_command(&core, Cmd::Shuffle(true)).await;
-    }
+    restore_modes(&core, shuffle).await;
     // The local player is faster and works when the Web API is down. It continues with similar
     // songs afterwards, so skip it when playback should stop.
     let must_stop_after = uri_kind(&context) == "track"
@@ -379,18 +392,16 @@ pub async fn play(
     if position > 0 {
         body["position_ms"] = json!(position);
     }
-    let mut result = start_playback(&core, load_id, &body).await;
-    if matches!(result, Err(ApiError::Refused(400 | 403, _)))
-        && let Some(from) = &from
+    let start = || start_or_send_songs(&core, load_id, &body, from.as_deref(), &around, position);
+    let mut result = start().await;
+    if let Err(error) = &result
+        && is_player_lost(&core, error)
+        && core.play_request.load(Ordering::SeqCst) == load_id
+        && restart_for_new_song(&core).await
+        && core.play_request.load(Ordering::SeqCst) == load_id
     {
-        // This context can't be opened at a given song, so send the songs themselves.
-        let at = around.iter().position(|u| u == from).unwrap_or(0);
-        let uris: Vec<_> = if around.is_empty() {
-            vec![from.clone()]
-        } else {
-            around[at..].iter().take(500).cloned().collect()
-        };
-        result = start_playback(&core, load_id, &json!({"uris":uris,"position_ms":position})).await;
+        restore_modes(&core, shuffle).await;
+        result = start().await;
     }
     if let Err(error) = result
         && core.play_request.load(Ordering::SeqCst) == load_id
@@ -403,6 +414,53 @@ pub async fn play(
         }
         core.report_error(error);
     }
+}
+
+/// Shuffles if asked to, or if the player did before it stopped. The same goes for repeat.
+async fn restore_modes(core: &Core, shuffle: bool) {
+    let before = if core.is_playing_elsewhere() {
+        None
+    } else {
+        lock(&core.before_exit).take()
+    };
+    if shuffle || before.as_ref().is_some_and(|b| b.shuffle) {
+        send_command(core, Cmd::Shuffle(true)).await;
+    }
+    if let Some(before) = before
+        && before.repeat != Repeat::Off
+    {
+        send_command(core, Cmd::Repeat(before.repeat)).await;
+    }
+}
+
+pub fn is_player_starting(core: &Core) -> bool {
+    matches!(
+        *lock(&core.status),
+        Status::Starting | Status::Restarting | Status::Downloading(_)
+    )
+}
+
+async fn start_or_send_songs(
+    core: &Core,
+    request: u64,
+    body: &Value,
+    from: Option<&str>,
+    around: &[String],
+    position: u64,
+) -> Result<(), ApiError> {
+    let result = start_playback(core, request, body).await;
+    let (Err(ApiError::Refused(400 | 403, _)), Some(from)) = (&result, from) else {
+        return result;
+    };
+    // This context can't be opened at a given song, so send the songs themselves.
+    let at = around.iter().position(|u| u == from).unwrap_or(0);
+    let uris: Vec<_> = if around.is_empty() {
+        vec![from]
+    } else {
+        around[at..].iter().take(500).map(String::as_str).collect()
+    };
+    let songs = json!({"uris": uris, "position_ms": position});
+    start_playback(core, request, &songs).await
 }
 
 async fn start_playback(core: &Core, request: u64, body: &Value) -> Result<(), ApiError> {
@@ -423,6 +481,10 @@ async fn start_playback(core: &Core, request: u64, body: &Value) -> Result<(), A
             .await
         {
             Err(ApiError::Refused(404, _)) if attempt == 0 => *lock(&core.device_id) = None,
+            // Often over at once.
+            Err(ApiError::Refused(500..=599, _)) if attempt == 0 => {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
             other => return other.map(|_| ()),
         }
     }

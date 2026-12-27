@@ -5,6 +5,7 @@ mod pages;
 mod playback;
 mod playlists;
 mod sleep;
+mod waking;
 
 use super::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -121,6 +122,10 @@ async fn pretend(
         autoplay: Default::default(),
         recent_uris: Default::default(),
         status: Mutex::new(Status::Ready),
+        player_stopped_at: Default::default(),
+        before_exit: Default::default(),
+        new_song_waits: Default::default(),
+        clock: Box::new(SystemTime::now),
         page_loads: Default::default(),
     });
     (core, heard, seen, cmds)

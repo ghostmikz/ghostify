@@ -134,6 +134,13 @@ impl Spotify {
         }
     }
 
+    /// Whether Spotify answers at all. Uses a new connection, since an old one may be dead.
+    pub async fn is_reachable(&self) -> bool {
+        const LONGEST_ANSWER: Duration = Duration::from_secs(5);
+        let request = Client::new().get(&self.api).timeout(LONGEST_ANSWER);
+        request.send().await.is_ok()
+    }
+
     pub async fn resume(&self, client_id: &str, refresh: String) {
         *self.session.lock().await = Some(Session {
             client_id: client_id.into(),

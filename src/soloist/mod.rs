@@ -66,6 +66,8 @@ pub enum Cmd {
     Configure(Prefs),
     /// Restarts a failed player without waiting for the backoff.
     Retry,
+    /// Starts the player anew, which also gives it a new connection to Spotify.
+    Restart,
     Quit,
 }
 
@@ -430,6 +432,7 @@ impl Player {
                 }
             },
             Cmd::Retry => Step::Continue,
+            Cmd::Restart => Step::Exit(ExitReason::Restart),
             _ if !connection.logged_in => {
                 self.send_event(Event::Problem(
                     "The player isn't connected to Spotify yet.".into(),

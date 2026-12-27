@@ -186,6 +186,8 @@ pub async fn transfer_playback(core: Core, target: Option<Device>) {
     }
 }
 
+pub const PLAYER_NOT_LISTED: &str = "the player isn't connected yet";
+
 pub async fn target_device_id(core: &Core) -> Result<String, ApiError> {
     if let Some(device) = lock(&core.route).clone() {
         return Ok(device.id);
@@ -215,8 +217,5 @@ async fn local_device_id(core: &Core) -> Result<String, ApiError> {
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
-    Err(ApiError::Refused(
-        404,
-        "the player isn't connected yet".into(),
-    ))
+    Err(ApiError::Refused(404, PLAYER_NOT_LISTED.into()))
 }

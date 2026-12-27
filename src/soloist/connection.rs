@@ -122,6 +122,6 @@ pub fn command_messages(cmd: &Cmd) -> Vec<Value> {
         Cmd::PlayUri(uri) => one(json!({"command":"play","uri":uri})),
         Cmd::Enqueue(uri) => one(json!({"command":"add_to_queue","uri":uri})),
         Cmd::Activate => one(json!({"command":"activate"})),
-        Cmd::SetKey(_) | Cmd::Configure(_) | Cmd::Retry | Cmd::Quit => vec![],
+        Cmd::SetKey(_) | Cmd::Configure(_) | Cmd::Retry | Cmd::Restart | Cmd::Quit => vec![],
     }
 }

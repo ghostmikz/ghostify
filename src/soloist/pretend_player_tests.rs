@@ -279,3 +279,19 @@ async fn the_key_goes_in_by_stdin_and_never_on_the_command_line() {
     );
     rig.finish().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_replaces_a_player_that_still_runs() {
+    let mut rig = rig("restart", true, "exec sleep 60").await;
+    let mut ws = rig.accept().await;
+    say(&mut ws, json!({"type":"auth_state","logged_in":true})).await;
+    rig.until(|e| *e == Event::Status(Status::Ready)).await;
+    rig.cmd.send(Cmd::Restart).unwrap();
+    rig.until(|e| *e == Event::Pid(None)).await;
+    let mut ws = rig.accept().await;
+    say(&mut ws, json!({"type":"auth_state","logged_in":true})).await;
+    rig.until(|e| *e == Event::Status(Status::Ready)).await;
+    let starts = std::fs::read_to_string(rig.root.join("args")).unwrap();
+    assert_eq!(starts.lines().count(), 2);
+    rig.finish().await;
+}

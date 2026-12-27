@@ -12,6 +12,7 @@ mod sleep;
 #[cfg(test)]
 mod tests;
 mod updates;
+mod waking;
 mod worker;
 
 use crate::{
@@ -48,7 +49,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc as std_mpsc,
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use tokio::{
     sync::{mpsc, watch},
@@ -56,6 +57,7 @@ use tokio::{
 };
 pub use updates::Update;
 use updates::*;
+use waking::*;
 use worker::*;
 
 #[derive(Clone, Debug)]
@@ -230,6 +232,12 @@ struct Shared {
     /// Recently played songs, so autoplay doesn't repeat them.
     recent_uris: Mutex<VecDeque<String>>,
     status: Mutex<Status>,
+    player_stopped_at: Mutex<Option<Instant>>,
+    before_exit: Mutex<Option<BeforeExit>>,
+    /// The player restarts to play a song the user chose, so the one from before stays off.
+    new_song_waits: AtomicBool,
+    /// The time of day, which goes on while the computer sleeps.
+    clock: Box<dyn Fn() -> SystemTime + Send + Sync>,
     /// Newest load ID per page; older loads stop when they see a higher one.
     page_loads: Mutex<HashMap<String, u64>>,
 }
@@ -339,6 +347,10 @@ impl Handle {
             autoplay: Default::default(),
             recent_uris: Default::default(),
             status: Mutex::new(Status::Starting),
+            player_stopped_at: Default::default(),
+            before_exit: Default::default(),
+            new_song_waits: Default::default(),
+            clock: Box::new(SystemTime::now),
             page_loads: Default::default(),
         });
         let (now, now_rx) = watch::channel(Playback::default());
