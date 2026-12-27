@@ -31,7 +31,7 @@ The player takes its colours from the album you're listening to.
       <b>Linux</b><br>
       <sub>Debian 13, Ubuntu 24.04,<br>Mint 22 or newer</sub><br><br>
       <a href="https://github.com/ghostmikz/ghostify/releases/download/v0.1.18/ghostify_0.1.18_amd64.deb"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/download/download-dark.png"><img src="docs/readme/download/download-light.png" width="150" alt="Download for Linux"></picture></a><br>
-      <sub><a href="#linux">How to install</a> · <a href="#build-it-yourself">Other Linux</a></sub><br><br>
+      <sub><a href="#linux">How to install</a> · <a href="#fedora-and-arch">Fedora and Arch</a></sub><br><br>
     </td>
     <td align="center" valign="top" width="33%">
       <br>
@@ -125,6 +125,24 @@ sudo apt install ./ghostify_*_amd64.deb
 
 `sudo apt remove ghostify` takes it out again. If you used `./install.sh` before, run `./install.sh remove` first.
 
+#### Fedora and Arch
+
+These two packages are new, and **nobody has tested them yet**. If one doesn't work, please [open an issue](https://github.com/ghostmikz/ghostify/issues).
+
+On **Fedora**, download [the `.rpm`](https://github.com/ghostmikz/ghostify/releases/download/v0.1.18/ghostify-0.1.18.x86_64.rpm) and install it:
+
+```sh
+sudo dnf install ./ghostify-*.x86_64.rpm
+```
+
+On **Arch**, put [the `PKGBUILD`](https://github.com/ghostmikz/ghostify/releases/download/v0.1.18/PKGBUILD) in an empty folder and run this there. It needs `base-devel`:
+
+```sh
+makepkg -si
+```
+
+`sudo dnf remove ghostify` or `sudo pacman -R ghostify-bin` takes it out again. On other systems, [build it yourself](#build-it-yourself).
+
 ### Windows
 
 You need Windows 10 (version 2004) or newer, on a 64-bit Intel or AMD computer. Open `Ghostify-Setup.exe`. It adds Ghostify to your Start menu, without an administrator password.
@@ -154,6 +172,8 @@ cd ghostify
 | :-- | :-- | :-- |
 | Any Linux | `./install.sh` | Ghostify among your apps. `./install.sh remove` takes it out again |
 | Debian, Ubuntu, Mint | `./make-linux-deb.sh` | The `.deb`, in `target/linux/` |
+| Fedora | `./make-linux-rpm.sh` | The `.rpm`, made from the `.deb`. Needs `rpmbuild` |
+| Arch | `./make-linux-arch.sh` | A `PKGBUILD` that downloads the released `.deb` |
 | Mac | `./make-mac-app.sh` | The app, in `target/mac/`. Needs a Mac with Apple's command line tools (`xcode-select --install`) |
 | Windows | `./make-windows-setup.sh` | The setup and the program, in `target/windows/`. Runs on Linux, after the commands below |
 
