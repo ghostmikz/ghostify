@@ -43,7 +43,8 @@ pub async fn load_page(core: Core, key: String) {
         core.send_news(News::Page(key.clone(), saved.clone()));
     }
     let result = match uri_kind(&key) {
-        _ if key == "home" => load_home(&core).await,
+        _ if key == "home" => load_home(&core, &saved).await,
+        _ if key == "forgotten" => load_forgotten(&core).await,
         _ if key == "library" => load_library(&core).await,
         "short_term" | "medium_term" | "long_term" => load_replay(&core, uri_kind(&key)).await,
         _ if key.starts_with("search:") => load_search(&core, &key[7..]).await,
@@ -112,11 +113,12 @@ fn non_empty_shelves(list: Vec<(&str, Vec<Card>)>) -> Vec<(String, Vec<Card>)> {
         .collect()
 }
 
-async fn load_home(core: &Core) -> Result<Option<Content>, ApiError> {
+pub async fn load_home(core: &Core, saved: &Content) -> Result<Option<Content>, ApiError> {
     let api = &core.api;
-    let (recent, top, artists, albums) = tokio::join!(
-        api.get("/me/player/recently-played?limit=50"),
-        api.get("/me/top/tracks?time_range=short_term&limit=30"),
+    let (recent, top, year, artists, albums) = tokio::join!(
+        api.get(RECENT),
+        api.get(MONTH),
+        api.get(YEAR),
         api.get("/me/top/artists?time_range=medium_term&limit=20"),
         api.get("/me/albums?limit=30"),
     );
@@ -124,6 +126,14 @@ async fn load_home(core: &Core) -> Result<Option<Content>, ApiError> {
     if let (Err(error), Err(_), Err(_), Err(_)) = (&recent, &top, &artists, &albums) {
         return Err(error.clone());
     }
+    // Without one of these, songs played lately would look forgotten.
+    let forgotten = if let (Ok(year), Ok(month), Ok(recent)) = (&year, &top, &recent) {
+        let page = forgotten_page(year, month, recent);
+        store::save_json(&core.page_path("forgotten"), &page);
+        forgotten_card(&page)
+    } else {
+        saved.forgotten.clone()
+    };
     let (recent, top, artists, albums) = (
         recent.unwrap_or_default(),
         top.unwrap_or_default(),
@@ -153,6 +163,7 @@ async fn load_home(core: &Core) -> Result<Option<Content>, ApiError> {
                 parse_cards(&pick(&albums, |i| i["album"].clone())),
             ),
         ]),
+        forgotten,
         done: true,
         ..Default::default()
     }))
@@ -415,7 +426,7 @@ async fn load_artist(core: &Core, uri: &str) -> Result<Option<Content>, ApiError
     }))
 }
 
-fn parse_song_page(page: &Value) -> Vec<Track> {
+pub fn parse_song_page(page: &Value) -> Vec<Track> {
     page["items"]
         .as_array()
         .into_iter()

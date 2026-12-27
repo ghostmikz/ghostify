@@ -3,6 +3,7 @@
 mod account;
 mod autoplay;
 mod devices;
+mod forgotten;
 mod pages;
 mod pictures;
 mod playback;
@@ -26,6 +27,7 @@ use crate::{
 use account::*;
 use autoplay::*;
 use devices::*;
+use forgotten::*;
 use futures_util::{StreamExt, stream};
 use pages::*;
 pub use pictures::NewCover;
@@ -190,6 +192,8 @@ pub struct Content {
     pub error: Option<String>,
     /// Where the next search results start, if there are more.
     pub more_from: Option<usize>,
+    /// Only on Home: the card that opens Forgotten Songs.
+    pub forgotten: Option<Card>,
 }
 
 struct Shared {

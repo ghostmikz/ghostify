@@ -49,7 +49,8 @@ impl App {
     }
 
     pub fn page_songs(&mut self, ui: &mut Ui, key: &str, page: &Content) {
-        let list = matches!(uri_kind(key), "playlist" | "album") || key == "liked";
+        let list =
+            matches!(uri_kind(key), "playlist" | "album") || matches!(key, "liked" | "forgotten");
         let (heading, most) = match key {
             "home" => ("On Repeat", 10),
             k if uri_kind(k) == "artist" => ("Popular", 10),
@@ -295,7 +296,7 @@ impl App {
     }
 
     fn play_row(&mut self, key: &str, tracks: &[Track], order: &[usize], row: usize) {
-        if self.sort.is_some() || key.starts_with("replay:") {
+        if self.sort.is_some() || key == "forgotten" || key.starts_with("replay:") {
             self.play_tracks(order[row..].iter().map(|i| tracks[*i].clone()).collect());
         } else {
             self.play_from(key, tracks, order[row]);

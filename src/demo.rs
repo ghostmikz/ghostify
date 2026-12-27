@@ -44,8 +44,9 @@ const SONGS: [(&str, &str, &str, usize); 8] = [
 ];
 /// How long a scene runs before its picture is taken.
 pub const SHOT_DELAY: Duration = Duration::from_millis(1500);
-const SCENES: [&str; 28] = [
+const SCENES: [&str; 29] = [
     "home",
+    "forgotten",
     "playlist",
     "library",
     "search",
@@ -152,17 +153,29 @@ impl Pretend {
                 ..c.clone()
             })
             .collect();
+        let forgotten = Card {
+            uri: "forgotten".into(),
+            name: "Forgotten Songs".into(),
+            subtitle: "Favourites of the past year that you haven't played lately".into(),
+            art: tracks[3].art.clone(),
+            count: tracks.len() as u32,
+            ..Default::default()
+        };
         match name {
+            "forgotten" => vec![(forgotten.uri.clone(), page(forgotten, tracks, vec![]))],
             "home" | "dialog" | "failed" | "update" | "editplaylist" => vec![(
                 "home".into(),
-                page(
-                    Card::default(),
-                    tracks,
-                    vec![
-                        ("Recently Played", cards.clone()),
-                        ("Your Artists", artists.clone()),
-                    ],
-                ),
+                Content {
+                    forgotten: Some(forgotten),
+                    ..page(
+                        Card::default(),
+                        tracks,
+                        vec![
+                            ("Recently Played", cards.clone()),
+                            ("Your Artists", artists.clone()),
+                        ],
+                    )
+                },
             )],
             "playlist" | "select" | "queue" | "drag" | "dragto" => vec![(
                 playlists[0].uri.clone(),

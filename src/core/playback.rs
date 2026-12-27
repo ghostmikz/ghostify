@@ -329,10 +329,10 @@ pub async fn play(
     position: u64,
 ) {
     let load_id = core.play_request.fetch_add(1, Ordering::SeqCst) + 1;
-    let context = if context == "liked" {
-        core.liked_songs_uri()
-    } else {
-        context
+    let (context, around) = match context.as_str() {
+        "liked" => (core.liked_songs_uri(), around),
+        "forgotten" => (String::new(), forgotten_uris(&core, shuffle)),
+        _ => (context, around),
     };
     let single = matches!(uri_kind(&context), "track" | "episode");
     let is_player_starting = || {

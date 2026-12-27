@@ -21,13 +21,14 @@ const KEYS: [Key; 17] = [
     Key::ArrowRight,
     Key::Backspace,
 ];
-const PAGES: [&str; 10] = [
+const PAGES: [&str; 11] = [
     "home",
     "library",
     "liked",
     "settings",
     "search",
     "replay:short_term",
+    "forgotten",
     "spotify:playlist:0",
     "spotify:playlist:2",
     "spotify:album:1",
@@ -187,6 +188,10 @@ fn random_page(app: &App, rng: &mut StdRng, tracks: Vec<Track>) -> News {
             done: rng.random_bool(0.8),
             error,
             more_from: rng.random_bool(0.5).then_some(20),
+            forgotten: rng.random_bool(0.5).then(|| Card {
+                uri: "forgotten".into(),
+                ..named_card("forgotten", 0)
+            }),
         },
     )
 }

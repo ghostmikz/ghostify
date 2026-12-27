@@ -234,3 +234,71 @@ async fn a_pasted_song_link_shows_the_song_and_its_album() {
     assert_eq!(page.shelves[0].1[0].name, "Album");
     done(&core);
 }
+
+/// The top songs of the year are 0 to 19. This month 0 to 4 were played, and lately 5.
+fn top_songs(line: &str) -> (u16, Value) {
+    let songs = |range: std::ops::Range<usize>| range.map(song).collect::<Vec<_>>();
+    match line {
+        "POST /token" => token(),
+        l if l.contains("long_term") => (200, json!({"items": songs(0..20)})),
+        l if l.contains("short_term") => (200, json!({"items": songs(0..5)})),
+        l if l.contains("recently-played") => (200, json!({"items": [{"track": song(5)}]})),
+        _ => (200, json!({"items": []})),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn songs_played_lately_are_not_forgotten() {
+    let (core, _heard, _seen, _cmds) = pretend(|line, _, _| top_songs(line)).await;
+    let home = load_home(&core, &Content::default())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(home.forgotten.unwrap().count, 14);
+    let page = load_forgotten(&core).await.unwrap().unwrap();
+    let names: Vec<_> = page.tracks.iter().map(|t| t.name.clone()).collect();
+    assert_eq!(
+        names,
+        (6..20).map(|n| format!("Song {n}")).collect::<Vec<_>>()
+    );
+    let kept: Content = store::load_json(&core.page_path("forgotten"));
+    assert_eq!(kept, page, "Home keeps the list for its Play button");
+    done(&core);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn home_has_no_card_for_a_few_forgotten_songs() {
+    let (core, _heard, _seen, _cmds) = pretend(|line, _, _| match line {
+        l if l.contains("long_term") => (200, json!({"items": [song(6), song(7)]})),
+        l => top_songs(l),
+    })
+    .await;
+    let home = load_home(&core, &Content::default())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(home.forgotten, None);
+    done(&core);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_request_never_makes_played_songs_look_forgotten() {
+    let (core, _heard, _seen, _cmds) = pretend(|line, _, _| match line {
+        l if l.contains("short_term") => (404, json!({})),
+        l => top_songs(l),
+    })
+    .await;
+    let saved = Content {
+        forgotten: Some(Card {
+            uri: "forgotten".into(),
+            count: 12,
+            ..Default::default()
+        }),
+        done: true,
+        ..Default::default()
+    };
+    let home = load_home(&core, &saved).await.unwrap().unwrap();
+    assert_eq!(home.forgotten, saved.forgotten);
+    assert!(!core.page_path("forgotten").exists());
+    done(&core);
+}

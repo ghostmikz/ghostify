@@ -157,6 +157,15 @@ fn find_picks(page: &Content) -> Vec<Pick<'_>> {
             art: &track.art.large,
         });
     }
+    if let Some(card) = &page.forgotten {
+        picks.push(Pick {
+            small: "Not played lately",
+            big: &card.name,
+            about: "Favourites you haven't heard in a while.",
+            uri: &card.uri,
+            art: &card.art.large,
+        });
+    }
     if let Some(card) = page
         .shelves
         .iter()

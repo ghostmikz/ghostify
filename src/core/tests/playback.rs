@@ -448,3 +448,32 @@ async fn songs_queued_by_hand_are_still_there_after_quitting() {
     tokio::task::block_in_place(|| drop(handle));
     done(&core);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forgotten_songs_are_sent_to_spotify_one_by_one() {
+    let (core, _heard, seen, _cmds) = pretend(|line, _, _| match line {
+        "POST /token" => token(),
+        "GET /me/player/devices" => (
+            200,
+            json!({"devices":[{"id":"d","name":soloist::device_name()}]}),
+        ),
+        _ => (204, Value::Null),
+    })
+    .await;
+    kept(&core, "forgotten", &["a", "b", "c"]);
+    play(core.clone(), "forgotten".into(), None, false, vec![], 0).await;
+    let request = lock(&seen).last().unwrap().clone();
+    assert!(
+        request.contains(r#""uris":["spotify:track:a","spotify:track:b","spotify:track:c"]"#),
+        "{request}"
+    );
+    play(core.clone(), "forgotten".into(), None, true, vec![], 0).await;
+    let request = lock(&seen).last().unwrap().clone();
+    assert!(
+        ["a", "b", "c"]
+            .iter()
+            .all(|n| request.contains(&format!("spotify:track:{n}"))),
+        "{request}"
+    );
+    done(&core);
+}

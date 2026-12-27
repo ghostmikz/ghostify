@@ -280,3 +280,51 @@ fn an_album_can_be_saved_and_let_go_again() {
         (None, Some(true), Some(false))
     );
 }
+
+#[test]
+fn the_forgotten_songs_card_opens_a_list_that_plays_in_its_own_order() {
+    let mut bench = Bench::new();
+    let ctx = bench.ctx.clone();
+    let songs = bench.app.pages["spotify:playlist:0"].tracks.clone();
+    let card = Card {
+        uri: "forgotten".into(),
+        name: "Forgotten Songs".into(),
+        ..Default::default()
+    };
+    let home = Content {
+        tracks: songs[..5].to_vec(),
+        forgotten: Some(card.clone()),
+        done: true,
+        ..Default::default()
+    };
+    bench.app.open_page("home");
+    bench.app.handle_news(&ctx, News::Page("home".into(), home));
+    bench.settle();
+    bench.click(("pick", 1usize));
+    assert_eq!(bench.app.page(), "forgotten");
+    let list = Content {
+        card,
+        tracks: songs[10..].to_vec(),
+        done: true,
+        ..Default::default()
+    };
+    bench
+        .app
+        .handle_news(&ctx, News::Page("forgotten".into(), list));
+    bench.settle();
+    bench.asked();
+    bench.app.selection = ("forgotten".into(), [2].into());
+    bench.press(Key::Enter, Default::default());
+    let asked = bench.asked();
+    let [
+        Ask::Play {
+            context, around, ..
+        },
+        ..,
+    ] = &asked[..]
+    else {
+        panic!("{asked:?}");
+    };
+    assert_eq!((context.as_str(), around.len()), ("", 28));
+    assert_eq!(around[0], "spotify:track:12");
+}
