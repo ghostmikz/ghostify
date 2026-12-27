@@ -169,7 +169,7 @@ pub struct App {
     row_order: Option<RowOrder>,
     /// The page being drawn, and which of its songs to take off it afterwards.
     removed_rows: Option<(String, Vec<usize>)>,
-    /// Search pages that are waiting for more results.
+    /// Pages that are waiting for more songs or results, or couldn't get them.
     more_results: HashMap<String, MoreResults>,
     autostart: Autostart,
     opens_at_login: bool,

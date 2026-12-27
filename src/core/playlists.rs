@@ -9,7 +9,8 @@ const PLAYLIST_BATCH_SIZE: usize = 100;
 /// Spotify keeps showing the old cover for a moment.
 const NEW_COVER_TAKES: Duration = Duration::from_secs(4);
 
-/// A song and its position in its list.
+/// A song and its position in its list. In what the window asks for, only the songs it shows count.
+/// In [`News::SongsRemoved`] and its undo, the ones Spotify no longer has count too.
 pub type PlacedSong = (usize, Track);
 pub type Move = (usize, usize, usize);
 
@@ -20,6 +21,33 @@ pub struct PlaylistEdit {
     pub description: Option<String>,
     /// As a JPEG.
     pub cover: Option<Vec<u8>>,
+}
+
+impl Content {
+    fn position_at_spotify(&self, row: usize) -> usize {
+        self.gaps
+            .iter()
+            .fold(row, |at, gap| at + usize::from(*gap <= at))
+    }
+
+    /// Edits the list as Spotify has it, where `None` is a song that is gone.
+    fn edit_slots(&mut self, edit: impl FnOnce(&mut Vec<Option<Track>>)) {
+        let count = self.tracks.len() + self.gaps.len();
+        let mut songs = std::mem::take(&mut self.tracks).into_iter();
+        let mut slots: Vec<_> = (0..count)
+            .map(|at| {
+                if self.gaps.contains(&at) {
+                    None
+                } else {
+                    songs.next()
+                }
+            })
+            .collect();
+        edit(&mut slots);
+        let is_gap = |(at, song): (usize, &Option<Track>)| song.is_none().then_some(at);
+        self.gaps = slots.iter().enumerate().filter_map(is_gap).collect();
+        self.tracks = slots.into_iter().flatten().collect();
+    }
 }
 
 /// Plans the moves that gather the songs at `picked` in front of position `to`. Each move is
@@ -73,7 +101,21 @@ pub async fn check_liked(core: Core, uri: String) {
     }
 }
 
-pub async fn add_to_playlist(core: Core, playlist: Card, uris: Vec<String>) {
+/// One local file makes Spotify refuse the whole request.
+fn leave_out_local_files(core: &Core, uris: &mut Vec<String>, action: &str) {
+    let count = uris.len();
+    uris.retain(|uri| !uri.starts_with("spotify:local:"));
+    if uris.len() < count {
+        let text = format!("Songs from your own files can only be {action} in Spotify's app");
+        core.send_news(News::Toast(text));
+    }
+}
+
+pub async fn add_to_playlist(core: Core, playlist: Card, mut uris: Vec<String>) {
+    leave_out_local_files(&core, &mut uris, "added");
+    if uris.is_empty() {
+        return;
+    }
     if let Err(error) = edit_playlist(&core, Method::POST, &playlist.uri, &uris).await {
         return core.report_error(error);
     }
@@ -89,6 +131,10 @@ pub async fn remove_from_playlist(
     mut songs: Vec<PlacedSong>,
     mut copies_left: Vec<PlacedSong>,
 ) {
+    let saved: Content = store::load_json(&core.page_path(&playlist));
+    for (place, _) in songs.iter_mut().chain(&mut copies_left) {
+        *place = saved.position_at_spotify(*place);
+    }
     let (uris, mut problem) = delete_songs(&core, &playlist, &songs).await;
     songs.retain(|(_, song)| uris.contains(&song.uri));
     copies_left.retain(|(_, song)| uris.contains(&song.uri));
@@ -131,13 +177,7 @@ async fn delete_songs(
     let mut uris: Vec<String> = songs.iter().map(|(_, song)| song.uri.clone()).collect();
     uris.sort();
     uris.dedup();
-    // One local file makes Spotify refuse the whole request.
-    let count = uris.len();
-    uris.retain(|uri| !uri.starts_with("spotify:local:"));
-    if uris.len() < count {
-        let text = "Songs from your own files can only be removed in Spotify's app";
-        core.send_news(News::Toast(text.into()));
-    }
+    leave_out_local_files(core, &mut uris, "removed");
     let mut removed = 0;
     let mut problem = None;
     for batch in uris.chunks(PLAYLIST_BATCH_SIZE) {
@@ -172,9 +212,11 @@ pub async fn restore_songs(core: Core, key: String, songs: Vec<PlacedSong>) {
     }
     if page.done {
         page.card.count += songs.len() as u32;
-        for (position, song) in songs {
-            page.tracks.insert(position.min(page.tracks.len()), song);
-        }
+        page.edit_slots(|slots| {
+            for (position, song) in songs {
+                slots.insert(position.min(slots.len()), Some(song));
+            }
+        });
         store::save_json(&file, &page);
     }
     core.send_news(News::Toast("Put back".into()));
@@ -227,7 +269,8 @@ pub fn group_neighbours(songs: &[PlacedSong], length: usize) -> Vec<(usize, Vec<
     groups
 }
 
-pub async fn create_playlist(core: Core, name: String, uris: Vec<String>) {
+pub async fn create_playlist(core: Core, name: String, mut uris: Vec<String>) {
+    leave_out_local_files(&core, &mut uris, "added");
     let body = json!({"name": name, "public": false});
     let created = core
         .api
@@ -355,10 +398,12 @@ fn remove_from_saved_page(core: &Core, key: &str, uris: &[String], copies_left: 
     let file = core.page_path(key);
     let mut page: Content = store::load_json(&file);
     let before = page.tracks.len();
-    page.tracks.retain(|t| !uris.contains(&t.uri));
-    for (place, song) in copies_left {
-        page.tracks.insert(place.min(page.tracks.len()), song);
-    }
+    page.edit_slots(|slots| {
+        slots.retain(|slot| slot.as_ref().is_none_or(|t| !uris.contains(&t.uri)));
+        for (place, song) in copies_left {
+            slots.insert(place.min(slots.len()), Some(song));
+        }
+    });
     page.card.count = page
         .card
         .count

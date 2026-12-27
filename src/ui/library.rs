@@ -3,9 +3,14 @@ use super::*;
 
 impl App {
     pub fn is_own_playlist(&self, playlist: &Card) -> bool {
-        self.account
-            .as_ref()
-            .is_some_and(|a| a.name == playlist.subtitle)
+        self.account.as_ref().is_some_and(|account| {
+            if playlist.owner.is_empty() {
+                // Saved by an older version, which only kept the name.
+                account.name == playlist.subtitle
+            } else {
+                account.id == playlist.owner
+            }
+        })
     }
 
     pub fn toggle_like(&mut self, uri: &str) {

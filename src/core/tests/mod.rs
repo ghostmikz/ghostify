@@ -1,6 +1,7 @@
 //! What the tests share.
 mod account;
 mod devices;
+mod gaps;
 mod pages;
 mod playback;
 mod playlists;

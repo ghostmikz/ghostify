@@ -218,6 +218,16 @@ fn list(n: usize) -> Pos2 {
     pos2(120.0, 278.0 + 50.0 * n as f32)
 }
 
+/// Where this text is in the window.
+fn middle_of(bench: &mut Bench, text: &str) -> Pos2 {
+    let drawn = bench.draw(vec![]);
+    let place = drawn.iter().find_map(|drawn| match &drawn.shape {
+        egui::Shape::Text(t) if t.galley.text() == text => Some(t.visual_bounding_rect().center()),
+        _ => None,
+    });
+    place.unwrap()
+}
+
 fn play_a_song(bench: &mut Bench) {
     bench.app.playback.playing = true;
     bench.app.playback.track = Some(Track {

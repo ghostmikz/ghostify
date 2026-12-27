@@ -433,6 +433,11 @@ impl Player {
             },
             Cmd::Retry => Step::Continue,
             Cmd::Restart => Step::Exit(ExitReason::Restart),
+            Cmd::Volume(volume) if !connection.logged_in => {
+                self.prefs.volume = volume;
+                connection.volume_waits = true;
+                Step::Continue
+            }
             _ if !connection.logged_in => {
                 self.send_event(Event::Problem(
                     "The player isn't connected to Spotify yet.".into(),
@@ -525,10 +530,14 @@ impl Player {
                 return Step::Exit(ExitReason::Restart);
             }
             self.send_event(Event::Status(Status::Ready));
+            connection.logged_in = true;
             connection.queue_outdated = true;
+            if std::mem::take(&mut connection.volume_waits) {
+                let volume = Cmd::Volume(self.prefs.volume);
+                return self.handle_command(connection, volume).await;
+            }
             connection.refresh_at = Some(tokio::time::Instant::now());
         }
-        connection.logged_in = true;
         Step::Continue
     }
 }

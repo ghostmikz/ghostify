@@ -162,6 +162,8 @@ pub enum News {
     Route(Option<Device>),
     Page(String, Content),
     MoreTracks(String, Vec<Track>, bool),
+    /// The rest of this list couldn't be loaded.
+    MoreTracksFailed(String),
     /// The search page, where these results start, and `None` if they couldn't be loaded.
     MoreResults(String, usize, Option<Content>),
     Liked(String, bool),
@@ -189,6 +191,8 @@ pub struct Account {
 pub struct Content {
     pub card: Card,
     pub tracks: Vec<Track>,
+    /// The positions of songs Spotify still lists but no longer has. `tracks` leaves them out.
+    pub gaps: Vec<usize>,
     pub shelves: Vec<(String, Vec<Card>)>,
     pub done: bool,
     pub error: Option<String>,

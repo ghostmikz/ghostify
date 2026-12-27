@@ -203,7 +203,7 @@ impl App {
         let taker = if i == 0 {
             Some(DropTarget::Liked)
         } else if self.is_own_playlist(card) {
-            Some(DropTarget::Playlist(card.clone()))
+            Some(DropTarget::Playlist(Box::new(card.clone())))
         } else {
             None
         };

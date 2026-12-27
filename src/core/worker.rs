@@ -177,9 +177,10 @@ impl Worker {
             Ask::SignOut => {
                 let _ = core.player.send(Cmd::Pause);
                 core.api.sign_out().await;
-                *lock(&core.account) = Account::default();
-                let _ = std::fs::remove_file(core.dirs.cache.join("account.json"));
-                core.send_news(News::SignedOut);
+                if core.is_playing_elsewhere() {
+                    let _ = self.playback_tx.send(Playback::default());
+                }
+                forget_account(&core);
             }
             Ask::Player(cmd) => self.handle_player_command(cmd),
             Ask::Play {

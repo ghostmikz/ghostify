@@ -30,7 +30,11 @@ impl App {
     pub fn take_off_page(&mut self, key: &str, page: &mut Content, rows: &[usize]) {
         if key != "liked" && !page.done {
             // Another copy of the song could be further down, where it isn't known yet.
-            return self.toast("Wait until the whole playlist has loaded");
+            return self.toast(if self.more_results.contains_key(key) {
+                "Load the rest of the playlist first"
+            } else {
+                "Wait until the whole playlist has loaded"
+            });
         }
         let (songs, rest): (Vec<PlacedSong>, Vec<PlacedSong>) = std::mem::take(&mut page.tracks)
             .into_iter()
@@ -101,17 +105,8 @@ impl App {
                 &(0..page.tracks.len().min(most)).collect::<Vec<_>>(),
             );
         }
-        if !page.done {
-            let rect = allocate_space(ui, 50.0);
-            text_line(
-                ui,
-                rect.center(),
-                Align2::CENTER_CENTER,
-                300.0,
-                "Loading more",
-                regular(13.0),
-                dim(),
-            );
+        if !page.done && self.loading_more_row(ui, key).1 {
+            self.send(Ask::Load(key.to_owned()));
         }
     }
 

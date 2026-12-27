@@ -101,6 +101,9 @@ impl App {
                     page.done = done;
                 }
             }
+            News::MoreTracksFailed(key) => {
+                self.more_results.insert(key, MoreResults::Failed);
+            }
             News::MoreResults(key, from, results) => self.add_results(&key, from, results),
             News::Liked(uri, on) => {
                 self.liked.insert(uri, on);
@@ -138,7 +141,7 @@ impl App {
                 let place = route
                     .as_ref()
                     .map_or("this computer".to_owned(), |d| d.name.clone());
-                if self.route != route {
+                if self.route != route && !self.signed_out {
                     self.toast(format!("Playing on {place}"));
                 }
                 self.route = route;
@@ -161,6 +164,16 @@ impl App {
     }
 
     fn receive_page(&mut self, ctx: &egui::Context, key: String, content: Content) {
+        // Trying to load the rest of a list again may fail as well. Its first songs stay.
+        if let Some(why) = &content.error
+            && let Some(shown) = self.pages.get(&key)
+            && !shown.done
+            && !shown.tracks.is_empty()
+        {
+            self.toast(why.clone());
+            self.more_results.insert(key, MoreResults::Failed);
+            return;
+        }
         if key == "liked" {
             self.liked
                 .extend(content.tracks.iter().map(|t| (t.uri.clone(), true)));

@@ -477,3 +477,36 @@ async fn forgotten_songs_are_sent_to_spotify_one_by_one() {
     );
     done(&core);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_song_picked_after_the_player_failed_plays_once_it_can() {
+    for is_fixed in [true, false] {
+        let (core, heard, _seen, mut cmds) = pretend(|_, _, _| token()).await;
+        let (ask, tell) = live(&core);
+        let failed = Event::Status(Status::Failed("no internet".into()));
+        tell.send(failed.clone()).unwrap();
+        nap(50).await;
+        ask.send(Ask::Play {
+            context: "spotify:album:a".into(),
+            from: None,
+            shuffle: false,
+            around: vec![],
+        })
+        .unwrap();
+        nap(200).await;
+        assert_eq!(sent(&mut cmds), [Cmd::Retry]);
+        tell.send(Event::Status(Status::Starting)).unwrap();
+        tell.send(if is_fixed {
+            Event::Status(Status::Ready)
+        } else {
+            failed
+        })
+        .unwrap();
+        nap(300).await;
+        let is_failure = |news: News| matches!(news, News::PlayFailed);
+        assert_eq!(heard.try_iter().any(is_failure), !is_fixed);
+        let expected = is_fixed.then(|| Cmd::PlayUri("spotify:album:a".into()));
+        assert_eq!(sent(&mut cmds), Vec::from_iter(expected));
+        done(&core);
+    }
+}

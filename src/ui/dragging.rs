@@ -10,7 +10,7 @@ pub struct DraggedTracks {
 }
 
 pub enum DropTarget {
-    Playlist(Card),
+    Playlist(Box<Card>),
     Liked,
     /// Insert before this row.
     Place(usize),
@@ -118,7 +118,10 @@ impl App {
     fn finish_drop(&mut self, held: DraggedTracks, onto: DropTarget) {
         let uris: Vec<String> = held.tracks.iter().map(|t| t.uri.clone()).collect();
         match onto {
-            DropTarget::Playlist(playlist) => self.send(Ask::AddToPlaylist { playlist, uris }),
+            DropTarget::Playlist(playlist) => self.send(Ask::AddToPlaylist {
+                playlist: *playlist,
+                uris,
+            }),
             DropTarget::Liked => self.set_liked(uris, true),
             DropTarget::Place(to) => {
                 let moves = crate::core::plan_moves(&held.at, to);

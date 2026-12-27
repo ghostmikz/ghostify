@@ -152,6 +152,32 @@ impl App {
         }
     }
 
+    /// The end of a list that isn't complete yet. Returns its place, and whether the user wants to try
+    /// again after a failure.
+    fn loading_more_row(&mut self, ui: &mut Ui, key: &str) -> (Rect, bool) {
+        let rect = allocate_space(ui, 56.0);
+        if self.more_results.get(key) != Some(&MoreResults::Failed) {
+            text_line(
+                ui,
+                rect.center(),
+                Align2::CENTER_CENTER,
+                300.0,
+                "Loading more",
+                regular(13.0),
+                dim(),
+            );
+            return (rect, false);
+        }
+        let button = Rect::from_center_size(rect.center(), vec2(110.0, 34.0));
+        let is_clicked = self
+            .pill(ui, "more-again", button, None, "Try again", false)
+            .clicked();
+        if is_clicked {
+            self.more_results.remove(key);
+        }
+        (rect, is_clicked)
+    }
+
     pub fn content(&mut self, ui: &mut Ui, key: &str) {
         let Some(page) = self.pages.remove(key) else {
             self.loading_note(ui);

@@ -295,3 +295,21 @@ async fn a_restart_replaces_a_player_that_still_runs() {
     assert_eq!(starts.lines().count(), 2);
     rig.finish().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_volume_set_before_the_player_is_signed_in_arrives_afterwards() {
+    let mut rig = rig("volume", true, "exec sleep 60").await;
+    let mut ws = rig.accept().await;
+    heard(&mut ws, "get_auth_state").await;
+    for volume in [60, 70] {
+        rig.cmd.send(Cmd::Volume(volume)).unwrap();
+    }
+    // This one is refused, which shows that the player got the volume before it.
+    rig.cmd.send(Cmd::Next).unwrap();
+    rig.until(|e| matches!(e, Event::Problem(_))).await;
+    say(&mut ws, json!({"type":"auth_state","logged_in":true})).await;
+    rig.until(|e| *e == Event::Status(Status::Ready)).await;
+    assert_eq!(heard(&mut ws, "set_volume").await["volume"], 70);
+    heard(&mut ws, "get_state").await;
+    rig.finish().await;
+}

@@ -19,6 +19,8 @@ pub struct Connection {
     pub expected: Option<(bool, Instant)>,
     pub refresh_at: Option<tokio::time::Instant>,
     pub queue_outdated: bool,
+    /// The volume changed before the player was signed in, when it doesn't take commands.
+    pub volume_waits: bool,
 }
 
 impl Connection {
@@ -33,6 +35,7 @@ impl Connection {
             expected: None,
             refresh_at: None,
             queue_outdated: true,
+            volume_waits: false,
         })
     }
 

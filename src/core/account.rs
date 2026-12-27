@@ -64,3 +64,16 @@ pub async fn on_signed_in(core: Core) {
     }
     load_playlists(core).await;
 }
+
+/// The next account has other devices, and the queue was picked by this one.
+pub fn forget_account(core: &Core) {
+    *lock(&core.account) = Account::default();
+    let _ = std::fs::remove_file(core.dirs.cache.join("account.json"));
+    core.send_news(News::SignedOut);
+    edit_queue(core, Vec::clear);
+    if lock(&core.route).take().is_some() {
+        *lock(&core.state) = Playback::default();
+        core.send_news(News::Route(None));
+        core.send_news(News::Player(Event::State(Playback::default())));
+    }
+}

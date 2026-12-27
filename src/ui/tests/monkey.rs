@@ -184,6 +184,7 @@ fn random_page(app: &App, rng: &mut StdRng, tracks: Vec<Track>) -> News {
         Content {
             card,
             tracks,
+            gaps: vec![],
             shelves,
             done: rng.random_bool(0.8),
             error,
@@ -224,7 +225,8 @@ fn news_for_window(app: &App, rng: &mut StdRng, songs: Vec<Track>) -> Option<New
                 News::MoreResults(key, from, rng.random_bool(0.8).then_some(found))
             })
         }
-        4 | 5 => Some(News::MoreTracks(app.page().to_owned(), songs, rng.random())),
+        4 => Some(News::MoreTracksFailed(app.page().to_owned())),
+        5 => Some(News::MoreTracks(app.page().to_owned(), songs, rng.random())),
         _ => Some(News::SongsRemoved(
             app.page().to_owned(),
             songs.into_iter().enumerate().collect(),

@@ -427,21 +427,29 @@ async fn load_artist(core: &Core, uri: &str) -> Result<Option<Content>, ApiError
 }
 
 pub fn parse_song_page(page: &Value) -> Vec<Track> {
-    page["items"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|i| {
-            Track::from_api(
-                if i["item"].is_object() {
-                    &i["item"]
-                } else {
-                    &i["track"]
-                },
-                None,
-            )
-        })
-        .collect()
+    parse_slots(page).flatten().collect()
+}
+
+/// `None` stands for a song that Spotify no longer has.
+fn parse_slots(page: &Value) -> impl Iterator<Item = Option<Track>> {
+    page["items"].as_array().into_iter().flatten().map(|i| {
+        Track::from_api(
+            if i["item"].is_object() {
+                &i["item"]
+            } else {
+                &i["track"]
+            },
+            None,
+        )
+    })
+}
+
+/// `offset` is the position of the first song on this page.
+fn find_gaps(page: &Value, offset: usize) -> impl Iterator<Item = usize> {
+    parse_slots(page)
+        .enumerate()
+        .filter(|(_, song)| song.is_none())
+        .map(move |(i, _)| offset + i)
 }
 
 async fn load_list_card(core: &Core, key: &str) -> Result<Card, ApiError> {
@@ -476,6 +484,8 @@ async fn load_track_list(
         && saved.error.is_none()
         && !card.version.is_empty()
         && saved.card.version == card.version
+        // Lists saved by older versions don't say where their gaps are.
+        && saved.tracks.len() + saved.gaps.len() == saved.card.count as usize
     {
         card.count = saved.card.count;
         return Ok((card != saved.card).then(|| Content {
@@ -489,6 +499,7 @@ async fn load_track_list(
         .await?;
     let total = first["total"].as_u64().unwrap_or(0) as usize;
     let mut tracks = parse_song_page(&first);
+    let mut gaps: Vec<usize> = find_gaps(&first, 0).collect();
     card.count = total as u32;
     if liked
         && saved.done
@@ -516,20 +527,22 @@ async fn load_track_list(
     let base = &base;
     let mut pages = stream::iter((PAGE..total).step_by(PAGE))
         .map(|offset| async move {
-            core.api
-                .get(&format!("{base}?limit={PAGE}&offset={offset}"))
-                .await
+            let path = format!("{base}?limit={PAGE}&offset={offset}");
+            (offset, core.api.get(&path).await)
         })
         .buffered(3);
-    while let Some(page) = pages.next().await {
+    while let Some((offset, page)) = pages.next().await {
         if !core.is_latest_load(key, load_id) {
             return Ok(None);
         }
         let more = match page {
-            Ok(page) => parse_song_page(&page),
+            Ok(page) => {
+                gaps.extend(find_gaps(&page, offset));
+                parse_song_page(&page)
+            }
             Err(error) if is_first_load => {
                 core.report_error(error);
-                core.send_news(News::MoreTracks(key.to_owned(), vec![], true));
+                core.send_news(News::MoreTracksFailed(key.to_owned()));
                 return Ok(None);
             }
             Err(error) => return Err(error),
@@ -542,12 +555,14 @@ async fn load_track_list(
     let content = Content {
         card,
         tracks,
+        gaps,
         done: true,
         ..Default::default()
     };
     if is_first_load && !done {
-        core.send_news(News::MoreTracks(key.to_owned(), vec![], true));
+        // Removing songs needs the saved list, and the window allows it once this arrives.
         store::save_json(&core.page_path(key), &content);
+        core.send_news(News::MoreTracks(key.to_owned(), vec![], true));
         return Ok(None);
     }
     Ok(Some(content))

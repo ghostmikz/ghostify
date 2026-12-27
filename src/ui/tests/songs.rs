@@ -193,3 +193,56 @@ fn the_count_follows_songs_taken_off_liked_songs() {
     let page = &bench.app.pages["liked"];
     assert_eq!((page.tracks.len(), page.card.count), (38, 38));
 }
+
+#[test]
+fn songs_stay_on_a_playlist_whose_end_didnt_load_and_it_can_be_tried_again() {
+    let mut bench = Bench::new();
+    let ctx = bench.ctx.clone();
+    let key = "spotify:playlist:0";
+    let page = bench.app.pages.get_mut(key).unwrap();
+    page.done = false;
+    page.tracks.truncate(4);
+    bench.settle();
+    assert!(bench.shows("Loading more"));
+    let news = News::MoreTracksFailed(key.into());
+    bench.app.handle_news(&ctx, news);
+    bench.asked();
+    bench.app.selection = (key.into(), [2].into());
+    bench.press(Key::Delete, Default::default());
+    assert_eq!(bench.app.pages[key].tracks.len(), 4);
+    assert!(bench.asked().is_empty());
+    let button = middle_of(&mut bench, "Try again");
+    bench.step(vec![egui::Event::PointerMoved(button)]);
+    bench.button(button, true);
+    bench.button(button, false);
+    assert!(matches!(&bench.asked()[..], [Ask::Load(page)] if page == key));
+    assert!(bench.shows("Loading more"));
+    let failed = Content {
+        error: Some("no internet".into()),
+        done: true,
+        ..Default::default()
+    };
+    bench.app.handle_news(&ctx, News::Page(key.into(), failed));
+    assert_eq!(bench.app.pages[key].tracks.len(), 4);
+    assert!(bench.shows("Try again"));
+}
+
+#[test]
+fn a_playlist_of_somebody_with_the_same_name_isnt_the_users_own() {
+    let bench = Bench::new();
+    let is_own = |owner: serde_json::Value| {
+        let playlist = serde_json::json!({"uri": "spotify:playlist:x", "owner": owner});
+        bench
+            .app
+            .is_own_playlist(&Card::from_api(&playlist).unwrap())
+    };
+    assert!(!is_own(
+        serde_json::json!({"id": "other", "display_name": "me"})
+    ));
+    assert!(is_own(
+        serde_json::json!({"id": "me", "display_name": "Old name"})
+    ));
+    assert!(is_own(
+        serde_json::json!({"id": "me", "display_name": null})
+    ));
+}

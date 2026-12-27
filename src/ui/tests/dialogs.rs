@@ -132,16 +132,6 @@ fn a_new_playlist_needs_a_name() {
     assert!(asked.iter().any(made), "{asked:?}");
 }
 
-/// Where this text is in the window.
-fn middle_of(bench: &mut Bench, text: &str) -> Pos2 {
-    let drawn = bench.draw(vec![]);
-    let place = drawn.iter().find_map(|drawn| match &drawn.shape {
-        egui::Shape::Text(t) if t.galley.text() == text => Some(t.visual_bounding_rect().center()),
-        _ => None,
-    });
-    place.unwrap()
-}
-
 #[test]
 fn a_playlist_is_only_deleted_after_a_yes() {
     let mut bench = Bench::new();

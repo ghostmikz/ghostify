@@ -356,7 +356,13 @@ pub async fn play(
         _ => (context, around),
     };
     let single = matches!(uri_kind(&context), "track" | "episode");
-    let must_wait = || !core.is_playing_elsewhere() && is_player_starting(&core);
+    let has_failed = || matches!(*lock(&core.status), Status::Failed(_));
+    let is_here = || !core.is_playing_elsewhere();
+    if is_here() && has_failed() {
+        // Until the player reports that itself, the song has to wait.
+        *lock(&core.status) = Status::Restarting;
+    }
+    let must_wait = || is_here() && is_player_starting(&core);
     if must_wait() {
         let _ = core.player.send(Cmd::Retry);
     }
@@ -368,6 +374,10 @@ pub async fn play(
         if core.play_request.load(Ordering::SeqCst) != load_id {
             return;
         }
+    }
+    if must_wait() || (is_here() && has_failed()) {
+        core.send_news(News::PlayFailed);
+        return core.send_news(News::Toast("The player isn't ready".into()));
     }
     restore_modes(&core, shuffle).await;
     // The local player is faster and works when the Web API is down. It continues with similar

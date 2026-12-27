@@ -35,28 +35,9 @@ impl App {
     }
 
     fn more_results_footer(&mut self, ui: &mut Ui, key: &str, from: usize) {
-        let rect = allocate_space(ui, 56.0);
-        let state = self.more_results.get(key).copied();
-        if state == Some(MoreResults::Failed) {
-            let button = Rect::from_center_size(rect.center(), vec2(110.0, 34.0));
-            if self
-                .pill(ui, "more-again", button, None, "Try again", false)
-                .clicked()
-            {
-                self.more_results.remove(key);
-            }
-            return;
-        }
-        text_line(
-            ui,
-            rect.center(),
-            Align2::CENTER_CENTER,
-            300.0,
-            "Loading more",
-            regular(13.0),
-            dim(),
-        );
-        if state.is_none() && rect.top() < ui.clip_rect().bottom() + LOAD_AHEAD {
+        let (rect, _) = self.loading_more_row(ui, key);
+        let is_asked = self.more_results.contains_key(key);
+        if !is_asked && rect.top() < ui.clip_rect().bottom() + LOAD_AHEAD {
             self.more_results
                 .insert(key.to_owned(), MoreResults::Loading);
             self.send(Ask::LoadMoreResults(key.to_owned(), from));

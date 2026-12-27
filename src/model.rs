@@ -150,6 +150,9 @@ pub struct Card {
     /// What its owner wrote about a playlist.
     #[serde(default)]
     pub description: String,
+    /// The account ID of a playlist's owner. Names aren't unique.
+    #[serde(default)]
+    pub owner: String,
 }
 
 impl Card {
@@ -188,6 +191,7 @@ impl Card {
             version,
             count: count.unwrap_or(0) as u32,
             description: plain_text(value["description"].as_str().unwrap_or_default()),
+            owner: string_or_empty(&value["owner"]["id"]),
         })
     }
 }

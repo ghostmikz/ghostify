@@ -39,3 +39,24 @@ async fn a_break_during_sign_in_is_explained_until_it_is_over() {
     ));
     done(&core);
 }
+
+/// Never send `Ask::SignOut` in a test: it deletes the real sign-in from the keyring.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_account_doesnt_get_the_last_ones_phone_and_queue() {
+    let (core, heard, _seen, _cmds) = pretend(|_, _, _| token()).await;
+    *lock(&core.route) = Some(phone());
+    *lock(&core.state) = at("spotify:track:a", 1_000);
+    *lock(&core.queue) = vec![named("queued")];
+    forget_account(&core);
+    assert!(!core.is_playing_elsewhere());
+    assert!(lock(&core.queue).is_empty() && lock(&core.state).track.is_none());
+    let news: Vec<_> = heard.try_iter().collect();
+    // The window says nothing about the change of device once it knows about the sign-out.
+    assert!(matches!(news[0], News::SignedOut));
+    assert!(news.iter().any(|n| matches!(n, News::Route(None))));
+    assert!(
+        news.iter()
+            .any(|n| matches!(n, News::Queue(queue) if queue.is_empty()))
+    );
+    done(&core);
+}
