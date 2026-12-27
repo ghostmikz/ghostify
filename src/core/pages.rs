@@ -59,8 +59,7 @@ pub async fn load_page(core: Core, key: String) {
     }
     match result {
         Ok(Some(content)) => {
-            if content != saved {
-                store::save_json(&file, &content);
+            if content != saved && core.save_latest_page(&key, load_id, &file, &content) {
                 core.send_news(News::Page(key, content));
             }
         }
@@ -561,8 +560,9 @@ async fn load_track_list(
     };
     if is_first_load && !done {
         // Removing songs needs the saved list, and the window allows it once this arrives.
-        store::save_json(&core.page_path(key), &content);
-        core.send_news(News::MoreTracks(key.to_owned(), vec![], true));
+        if core.save_latest_page(key, load_id, &core.page_path(key), &content) {
+            core.send_news(News::MoreTracks(key.to_owned(), vec![], true));
+        }
         return Ok(None);
     }
     Ok(Some(content))

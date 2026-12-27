@@ -53,7 +53,12 @@ fn the_mini_player_closes_when_the_big_window_is_already_closed() {
         bench.app.big_closed_at = big_closed.then(Instant::now);
         draw_only_mini(&mut bench, 0.4);
         bench.app.set_mini(&ctx, false);
-        let asked = draw_only_mini(&mut bench, 0.6);
+        // A busy computer draws fewer frames, and the fade takes a few of them.
+        let started_at = Instant::now();
+        let mut asked = draw_only_mini(&mut bench, 0.1);
+        while bench.app.mini && started_at.elapsed().as_secs() < 10 {
+            asked.extend(draw_only_mini(&mut bench, 0.1));
+        }
         assert!(!bench.app.mini && bench.app.mini_visibility == 0.0);
         let closes = asked.contains(&ViewportCommand::Close);
         assert_eq!(closes, big_closed, "a minimized window stays");

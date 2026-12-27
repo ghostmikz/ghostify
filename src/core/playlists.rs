@@ -192,6 +192,8 @@ async fn delete_songs(
 }
 
 pub async fn restore_songs(core: Core, key: String, songs: Vec<PlacedSong>) {
+    // A reload that is still running doesn't know about these songs.
+    core.begin_load(&key);
     let file = core.page_path(&key);
     let mut page: Content = store::load_json(&file);
     let length = if page.done {

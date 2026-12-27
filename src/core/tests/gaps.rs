@@ -191,3 +191,49 @@ async fn a_local_file_doesnt_stop_the_other_songs_from_being_added() {
     assert_eq!(toasts(), [explanation, "Created New"]);
     done(&core);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reload_from_before_the_undo_doesnt_take_the_song_away_again() {
+    let list = names(&["a", "b", "c"]);
+    let copy = list.clone();
+    let reloading = Arc::new(AtomicBool::new(false));
+    let undoing = Arc::new(AtomicBool::new(false));
+    let (is_reloading, is_undoing) = (reloading.clone(), undoing.clone());
+    let (core, heard, _seen, _cmds) = pretend(move |line, body, _| {
+        let is_short = lock(&copy).len() < 3;
+        let reply = answer(&copy, line, body);
+        if is_short && line.starts_with("GET /playlists/p/items") {
+            is_reloading.store(true, Ordering::Relaxed);
+            wait_for(&is_undoing);
+        } else if line.starts_with("POST /playlists/p/items") {
+            is_undoing.store(true, Ordering::Relaxed);
+            // The reload gets its answer while the undo is still waiting.
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        reply
+    })
+    .await;
+    load_page(core.clone(), KEY.into()).await;
+    let page: Content = store::load_json(&core.page_path(KEY));
+    let song = page.tracks[1].clone();
+    remove_from_playlist(core.clone(), KEY.into(), vec![(1, song.clone())], vec![]).await;
+    wait_for(&reloading);
+    heard.try_iter().for_each(drop);
+
+    restore_songs(core.clone(), KEY.into(), vec![(1, song)]).await;
+    for news in heard.try_iter() {
+        if let News::Page(_, page) = news {
+            assert_eq!(page.tracks.len(), 3);
+        }
+    }
+    let page: Content = store::load_json(&core.page_path(KEY));
+    assert_eq!(page.tracks.len(), 3);
+    done(&core);
+}
+
+fn wait_for(flag: &AtomicBool) {
+    let started_at = Instant::now();
+    while !flag.load(Ordering::Relaxed) && started_at.elapsed().as_secs() < 5 {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}

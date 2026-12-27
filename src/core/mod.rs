@@ -43,7 +43,7 @@ pub use sleep::Sleep;
 use sleep::*;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -279,6 +279,17 @@ impl Shared {
 
     fn is_latest_load(&self, key: &str, load_id: u64) -> bool {
         lock(&self.page_loads).get(key) == Some(&load_id)
+    }
+
+    /// Saves a loaded page, unless a newer load or an edit has begun. Those wait for the saving, so
+    /// an old page never replaces a newer one.
+    fn save_latest_page(&self, key: &str, load_id: u64, file: &Path, page: &Content) -> bool {
+        let loads = lock(&self.page_loads);
+        let is_latest = loads.get(key) == Some(&load_id);
+        if is_latest {
+            store::save_json(file, page);
+        }
+        is_latest
     }
 
     fn is_playing_elsewhere(&self) -> bool {
