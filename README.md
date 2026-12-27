@@ -30,7 +30,7 @@ The player takes its colours from the album you're listening to.
       <img src="docs/readme/download/linux.png" width="56" alt=""><br><br>
       <b>Linux</b><br>
       <sub>Debian 13, Ubuntu 24.04,<br>Mint 22 or newer</sub><br><br>
-      <a href="https://github.com/ghostmikz/ghostify/releases/download/v0.1.16/ghostify_0.1.16_amd64.deb"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/download/download-dark.png"><img src="docs/readme/download/download-light.png" width="150" alt="Download for Linux"></picture></a><br>
+      <a href="https://github.com/ghostmikz/ghostify/releases/download/v0.1.17/ghostify_0.1.17_amd64.deb"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/download/download-dark.png"><img src="docs/readme/download/download-light.png" width="150" alt="Download for Linux"></picture></a><br>
       <sub><a href="#linux">How to install</a> · <a href="#build-it-yourself">Other Linux</a></sub><br><br>
     </td>
     <td align="center" valign="top" width="33%">
@@ -38,15 +38,15 @@ The player takes its colours from the album you're listening to.
       <img src="docs/readme/download/windows.png" width="56" alt=""><br><br>
       <b>Windows</b><br>
       <sub>Windows 10 or newer,<br>Intel or AMD</sub><br><br>
-      <a href="https://github.com/ghostmikz/ghostify/releases/download/v0.1.16/Ghostify-Setup.exe"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/download/download-dark.png"><img src="docs/readme/download/download-light.png" width="150" alt="Download for Windows"></picture></a><br>
-      <sub><a href="#windows">How to install</a> · <a href="https://github.com/ghostmikz/ghostify/releases/download/v0.1.16/Ghostify.exe">Without installing</a></sub><br><br>
+      <a href="https://github.com/ghostmikz/ghostify/releases/download/v0.1.17/Ghostify-Setup.exe"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/download/download-dark.png"><img src="docs/readme/download/download-light.png" width="150" alt="Download for Windows"></picture></a><br>
+      <sub><a href="#windows">How to install</a> · <a href="https://github.com/ghostmikz/ghostify/releases/download/v0.1.17/Ghostify.exe">Without installing</a></sub><br><br>
     </td>
     <td align="center" valign="top" width="33%">
       <br>
       <picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/download/mac-dark.png"><img src="docs/readme/download/mac-light.png" width="56" alt=""></picture><br><br>
       <b>Mac</b><br>
       <sub>Apple chip (M1 or newer),<br>macOS 13 or newer</sub><br><br>
-      <a href="https://github.com/ghostmikz/ghostify/releases/download/v0.1.16/Ghostify-mac.zip"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/download/download-dark.png"><img src="docs/readme/download/download-light.png" width="150" alt="Download for Mac"></picture></a><br>
+      <a href="https://github.com/ghostmikz/ghostify/releases/download/v0.1.17/Ghostify-mac.zip"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/download/download-dark.png"><img src="docs/readme/download/download-light.png" width="150" alt="Download for Mac"></picture></a><br>
       <sub><a href="#mac">How to install</a></sub><br><br>
     </td>
   </tr>
@@ -55,7 +55,7 @@ The player takes its colours from the album you're listening to.
 <div align="center">
 
 You need **Spotify Premium**. The Windows and Mac versions are new and still being tested.<br>
-[What's new in 0.1.16](https://github.com/ghostmikz/ghostify/releases/tag/v0.1.16) &nbsp;·&nbsp; [All versions](https://github.com/ghostmikz/ghostify/releases)
+[What's new in 0.1.17](https://github.com/ghostmikz/ghostify/releases/tag/v0.1.17) &nbsp;·&nbsp; [All versions](https://github.com/ghostmikz/ghostify/releases)
 
 </div>
 
