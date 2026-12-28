@@ -278,3 +278,110 @@ async fn what_comes_next_is_known_again_after_a_visit_to_the_phone() {
     );
     done(&core);
 }
+
+fn playing_on_phone(n: usize) -> Value {
+    json!({
+        "device": {
+            "id": "p", "name": "Phone", "type": "Smartphone", "volume_percent": 30,
+        },
+        "is_playing": true,
+        "item": song(n),
+    })
+}
+
+/// What the player here reports while another device has the music.
+fn seen_elsewhere(uri: &str, playing: bool) -> Event {
+    Event::State(Playback {
+        active: false,
+        playing,
+        volume: 100,
+        ..at(uri, 1_000)
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn music_started_on_a_phone_is_followed_there() {
+    let (core, heard, seen, mut cmds) = pretend(|line, _, _| match line {
+        "POST /token" => token(),
+        "GET /me/player" => (200, playing_on_phone(1)),
+        _ => (204, Value::Null),
+    })
+    .await;
+    *lock(&core.route_changed_at) = Instant::now() - Duration::from_secs(9);
+    let (ask, tell) = live(&core);
+    tell.send(seen_elsewhere("spotify:track:1", true)).unwrap();
+    nap(300).await;
+    assert_eq!(lock(&core.route).as_ref().map(|d| d.id.as_str()), Some("p"));
+    assert!(lock(&core.state).playing);
+    let last_shown = heard.try_iter().filter_map(|n| match n {
+        News::Player(Event::State(state)) => Some(state.playing),
+        _ => None,
+    });
+    assert_eq!(last_shown.last(), Some(true));
+
+    ask.send(Ask::Player(Cmd::Pause)).unwrap();
+    nap(200).await;
+    assert!(sent(&mut cmds).is_empty(), "the phone has the music");
+    assert!(
+        lock(&seen)
+            .iter()
+            .any(|l| l.starts_with("PUT /me/player/pause?device_id=p"))
+    );
+    done(&core);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_on_the_phone_shows_at_once() {
+    let (core, heard, _seen, _cmds) = pretend(|line, _, _| match line {
+        "POST /token" => token(),
+        _ => (503, json!({})),
+    })
+    .await;
+    *lock(&core.route) = Some(phone());
+    *lock(&core.route_changed_at) = Instant::now() - Duration::from_secs(9);
+    *lock(&core.state) = at("spotify:track:1", 0);
+    let (_ask, tell) = live(&core);
+    let shown = || {
+        heard.try_iter().filter_map(|n| match n {
+            News::Player(Event::State(s)) => Some((s.track.unwrap().uri, s.playing, s.volume)),
+            _ => None,
+        })
+    };
+    tell.send(seen_elsewhere("spotify:track:2", true)).unwrap();
+    nap(100).await;
+    let next = ("spotify:track:2".to_owned(), true, 40);
+    assert_eq!(shown().collect::<Vec<_>>(), [next], "with its own volume");
+    tell.send(seen_elsewhere("spotify:track:2", true)).unwrap();
+    nap(100).await;
+    assert_eq!(shown().count(), 0, "nothing new");
+    tell.send(seen_elsewhere("spotify:track:2", false)).unwrap();
+    nap(100).await;
+    assert_eq!(shown().map(|s| s.1).collect::<Vec<_>>(), [false]);
+    assert!(core.is_playing_elsewhere());
+    done(&core);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn many_skips_stop_once_spotify_refuses_one() {
+    let (core, heard, seen, _cmds) = pretend(|line, _, _| match line {
+        "POST /token" => token(),
+        l if l.starts_with("POST /me/player/next") => {
+            think(50);
+            (403, json!({"error": {"message": "Too many"}}))
+        }
+        _ => (204, Value::Null),
+    })
+    .await;
+    let (ask, _tell) = live(&core);
+    nap(50).await;
+    *lock(&core.route) = Some(phone());
+    for _ in 0..20 {
+        ask.send(Ask::Player(Cmd::Next)).unwrap();
+    }
+    nap(600).await;
+    let skips = lock(&seen).iter().filter(|l| l.contains("/next")).count();
+    assert!(skips <= 2, "{skips} skips");
+    let toasts = heard.try_iter().filter(|n| matches!(n, News::Toast(_)));
+    assert!(toasts.count() <= 2);
+    done(&core);
+}

@@ -13,6 +13,11 @@ struct Worker {
     last_played_saved_at: Instant,
     sign_in_task: Option<JoinHandle<()>>,
     library_task: Option<JoinHandle<()>>,
+    lyrics_task: Option<JoinHandle<()>>,
+    remote_states: mpsc::UnboundedSender<Playback>,
+    follow_task: Option<JoinHandle<()>>,
+    /// What the player here last said about another device: the song, and whether it plays.
+    seen_elsewhere: Option<(String, bool)>,
 }
 
 impl Worker {
@@ -41,7 +46,7 @@ impl Worker {
         {
             state.volume = volume;
         }
-        match &event {
+        match &mut event {
             Event::Pid(pid) => {
                 self.audio_tap
                     .pid
@@ -62,10 +67,20 @@ impl Worker {
                 if core.is_playing_elsewhere() {
                     // Reports from just before a transfer still arrive after it.
                     let is_stale = lock(&core.route_changed_at).elapsed() < TRANSFER_GRACE;
-                    if !state.active || !state.playing || is_stale {
+                    if is_stale {
                         return;
                     }
-                    return_to_this_computer(&core);
+                    if state.active && state.playing {
+                        return_to_this_computer(&core);
+                    } else if state.active || !self.is_change_elsewhere(state) {
+                        return;
+                    } else {
+                        // It doesn't know how loud the other device is.
+                        state.volume = lock(&core.state).volume;
+                    }
+                } else if !state.active && state.playing {
+                    self.follow_other_device();
+                    state.playing = false;
                 }
                 self.on_playback_change(state);
             }
@@ -78,6 +93,30 @@ impl Worker {
             _ => {}
         }
         core.send_news(News::Player(event));
+    }
+
+    fn follow_other_device(&mut self) {
+        if self
+            .follow_task
+            .as_ref()
+            .is_none_or(JoinHandle::is_finished)
+        {
+            let states = self.remote_states.clone();
+            self.follow_task = Some(tokio::spawn(follow_other_device(self.core.clone(), states)));
+        }
+    }
+
+    /// The player repeats itself, also when it has lost its connection, so only changes count.
+    fn is_change_elsewhere(&mut self, state: &Playback) -> bool {
+        let Some(track) = &state.track else {
+            return false;
+        };
+        let seen = Some((track.uri.clone(), state.playing));
+        if seen == self.seen_elsewhere || is_from_before_press(&self.core, state.playing) {
+            return false;
+        }
+        self.seen_elsewhere = seen;
+        true
     }
 
     fn on_player_ready(&mut self, new_song_waits: bool) {
@@ -220,7 +259,11 @@ impl Worker {
                 tokio::spawn(transfer_playback(core, target));
             }
             Ask::Lyrics(track) => {
-                tokio::spawn(fetch_lyrics(core, track));
+                // Skipping through songs would ask for the lyrics of each.
+                if let Some(previous) = self.lyrics_task.take() {
+                    previous.abort();
+                }
+                self.lyrics_task = Some(tokio::spawn(fetch_lyrics(core, track)));
             }
             Ask::Settings(settings) => self.apply_settings(settings),
             Ask::SavePicture { name, size, pixels } => {
@@ -388,6 +431,10 @@ pub async fn run(
         last_played_saved_at: Instant::now(),
         sign_in_task: None,
         library_task: None,
+        lyrics_task: None,
+        remote_states: remote_tx.clone(),
+        follow_task: None,
+        seen_elsewhere: None,
     };
     loop {
         tokio::select! {

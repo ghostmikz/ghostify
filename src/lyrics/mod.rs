@@ -6,7 +6,9 @@ pub use formats::parse;
 use formats::parse_result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::path::Path;
+use std::{path::Path, time::Duration};
+
+pub const LRCLIB: &str = "https://lrclib.net";
 
 /// A word of a line, which goes on until the next one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -91,10 +93,12 @@ fn is_same_recording(one: &Lyrics, other: &Lyrics) -> bool {
     found * 3 >= one.lines.len() && agreeing * 4 >= found * 3
 }
 
-/// `Ok(None)` means there are no lyrics; an error means LRCLIB couldn't be reached. Looking for the
+/// `Ok(None)` means there are no lyrics; an error means LRCLIB couldn't be reached, even after
+/// trying again. Looking for the
 /// times of the words takes a while, so `show_early` gets lyrics without them first.
 pub async fn fetch(
     http: &reqwest::Client,
+    address: &str,
     cache: &Path,
     track: &Track,
     show_early: impl Fn(Lyrics),
@@ -109,7 +113,7 @@ pub async fn fetch(
     if let Some(saved) = &saved {
         show_early(saved.clone());
     }
-    let exact = match ask_for_song(http, track).await {
+    let exact = match ask_for_song(http, address, track).await {
         Err(_) if saved.is_some() => return Ok(saved),
         answer => answer?.or(saved),
     };
@@ -120,7 +124,7 @@ pub async fn fetch(
         if let Some(lyrics) = found.as_ref().filter(|l| l.synced) {
             show_early(lyrics.clone());
         }
-        match search(http, track, found.as_ref()).await {
+        match search(http, address, track, found.as_ref()).await {
             Ok(other) => {
                 let is_better = |l: &Lyrics| match &found {
                     Some(known) => l.has_words() || l.synced && !known.synced,
@@ -130,8 +134,11 @@ pub async fn fetch(
                     found = other;
                 }
             }
-            Err(error) if found.is_none() => return Err(error),
-            Err(_) => searched = false,
+            // LRCLIB did answer that it doesn't know this song.
+            Err(error) => {
+                log::warn!("Couldn't search for more lyrics: {error}");
+                searched = false;
+            }
         }
     }
     if let Some(lyrics) = &mut found {
@@ -142,29 +149,53 @@ pub async fn fetch(
     Ok(found)
 }
 
+/// LRCLIB fails now and then, most of all after skipping through songs. `None` means it doesn't have
+/// what was asked for.
+async fn ask(http: &reqwest::Client, url: &str) -> reqwest::Result<Option<Value>> {
+    const WAITS: [Duration; 2] = [Duration::from_millis(500), Duration::from_secs(2)];
+    for wait in WAITS {
+        if let Ok(answer) = ask_once(http, url).await {
+            return Ok(answer);
+        }
+        tokio::time::sleep(wait).await;
+    }
+    ask_once(http, url)
+        .await
+        .map_err(reqwest::Error::without_url)
+}
+
+async fn ask_once(http: &reqwest::Client, url: &str) -> reqwest::Result<Option<Value>> {
+    const LONGEST_ANSWER: Duration = Duration::from_secs(10);
+    let response = http.get(url).timeout(LONGEST_ANSWER).send().await?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    response.error_for_status()?.json().await.map(Some)
+}
+
 fn first_artist(track: &Track) -> &str {
     track.artists.first().map_or("", |artist| &artist.name)
 }
 
-async fn ask_for_song(http: &reqwest::Client, track: &Track) -> anyhow::Result<Option<Lyrics>> {
+async fn ask_for_song(
+    http: &reqwest::Client,
+    address: &str,
+    track: &Track,
+) -> anyhow::Result<Option<Lyrics>> {
     let encode = urlencoding::encode;
     let exact = format!(
-        "https://lrclib.net/api/get?track_name={}&artist_name={}&album_name={}&duration={}",
+        "{address}/api/get?track_name={}&artist_name={}&album_name={}&duration={}",
         encode(&track.name),
         encode(first_artist(track)),
         encode(&track.album.name),
         track.duration_ms / 1000
     );
-    let response = http.get(exact).send().await?;
-    Ok(if response.status().is_success() {
-        parse_result(&response.json().await?)
-    } else {
-        None
-    })
+    Ok(ask(http, &exact).await?.as_ref().and_then(parse_result))
 }
 
 async fn search(
     http: &reqwest::Client,
+    address: &str,
     track: &Track,
     known: Option<&Lyrics>,
 ) -> anyhow::Result<Option<Lyrics>> {
@@ -172,12 +203,11 @@ async fn search(
     let title = track.name.split(" - ").next().unwrap_or_default();
     let title = title.split(" (").next().unwrap_or_default();
     let search = format!(
-        "https://lrclib.net/api/search?track_name={}&artist_name={}",
+        "{address}/api/search?track_name={}&artist_name={}",
         urlencoding::encode(title),
         urlencoding::encode(first_artist(track))
     );
-    let response = http.get(search).send().await?.error_for_status()?;
-    let results: Value = response.json().await?;
+    let results = ask(http, &search).await?.unwrap_or_default();
     Ok(best_match(&results, track.duration_ms / 1000, known))
 }
 
@@ -245,7 +275,10 @@ mod tests {
         ] {
             let early = std::cell::Cell::new(0);
             let show = |_| early.set(early.get() + 1);
-            let lyrics = fetch(&http, &cache, &track, show).await.unwrap().unwrap();
+            let lyrics = fetch(&http, LRCLIB, &cache, &track, show)
+                .await
+                .unwrap()
+                .unwrap();
             assert!(lyrics.has_words(), "{}", track.name);
             println!("{}: shown early {} times", track.name, early.get());
         }
@@ -269,13 +302,84 @@ mod tests {
             ..Default::default()
         };
         let http = reqwest::Client::new();
-        let lyrics = fetch(&http, &cache, &track, |_| {}).await.unwrap().unwrap();
+        let lyrics = fetch(&http, LRCLIB, &cache, &track, |_| {})
+            .await
+            .unwrap()
+            .unwrap();
         assert!(lyrics.synced && lyrics.lines.len() > 20);
         assert_eq!(
-            fetch(&http, &cache, &track, |_| {}).await.unwrap().unwrap(),
+            fetch(&http, LRCLIB, &cache, &track, |_| {})
+                .await
+                .unwrap()
+                .unwrap(),
             lyrics
         );
         assert!(cache.join("test.json").exists());
         std::fs::remove_dir_all(cache).unwrap();
+    }
+
+    /// A pretend LRCLIB, which gets the path and how many requests came before.
+    async fn pretend(answer: impl Fn(&str, usize) -> (u16, Value) + Send + 'static) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let mut before = 0;
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut request = [0; 4096];
+                let length = stream.read(&mut request).await.unwrap();
+                let request = String::from_utf8_lossy(&request[..length]).into_owned();
+                let (code, body) = answer(request.split(' ').nth(1).unwrap_or_default(), before);
+                let body = body.to_string();
+                let response = format!(
+                    "HTTP/1.1 {code} X\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+                before += 1;
+            }
+        });
+        address
+    }
+
+    async fn fetch_from(address: &str) -> anyhow::Result<Option<Lyrics>> {
+        let name = format!("ghostify-lyrics-{:016x}", rand::random::<u64>());
+        let cache = std::env::temp_dir().join(name);
+        let track = Track {
+            uri: "spotify:track:a".into(),
+            name: "Song".into(),
+            duration_ms: 200_000,
+            ..Default::default()
+        };
+        let result = fetch(&reqwest::Client::new(), address, &cache, &track, |_| {}).await;
+        let _ = std::fs::remove_dir_all(cache);
+        result
+    }
+
+    #[tokio::test]
+    async fn one_failed_answer_doesnt_hide_the_lyrics() {
+        let address = pretend(|_, before| match before {
+            0 => (503, Value::Null),
+            _ => (200, json!({"duration": 200, "plainLyrics": "la"})),
+        })
+        .await;
+        let lyrics = fetch_from(&address).await.unwrap().unwrap();
+        assert_eq!(lyrics.lines[0].1, "la");
+    }
+
+    #[tokio::test]
+    async fn a_song_without_lyrics_says_so_even_if_the_search_fails() {
+        let address = pretend(|path, _| match path {
+            path if path.starts_with("/api/get") => (404, json!({"name": "TrackNotFound"})),
+            _ => (503, Value::Null),
+        })
+        .await;
+        assert_eq!(fetch_from(&address).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn an_outage_isnt_shown_as_a_song_without_lyrics() {
+        let address = pretend(|_, _| (503, Value::Null)).await;
+        assert!(fetch_from(&address).await.is_err());
     }
 }

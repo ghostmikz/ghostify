@@ -191,9 +191,15 @@ pub fn edit_queue<T>(core: &Core, edit: impl FnOnce(&mut Vec<Track>) -> T) -> T 
 
 /// Sends to the remote device when there is one, else to the local player.
 pub async fn send_command(core: &Core, cmd: Cmd) {
+    if let Err(error) = try_command(core, cmd).await {
+        core.report_error(error);
+    }
+}
+
+async fn try_command(core: &Core, cmd: Cmd) -> Result<(), ApiError> {
     let Some(device) = lock(&core.route).clone() else {
         let _ = core.player.send(cmd);
-        return;
+        return Ok(());
     };
     expect_on_remote(core, &cmd);
     let to = |path: &str, more: String| format!("/me/player/{path}?device_id={}{more}", device.id);
@@ -236,15 +242,15 @@ pub async fn send_command(core: &Core, cmd: Cmd) {
         ),
         other => {
             let _ = core.player.send(other);
-            return;
+            return Ok(());
         }
     };
     let result = core.api.call(method, &path, body).await;
     *lock(&core.remote_changed_at) = Some(Instant::now());
-    if let Err(error) = result {
+    if result.is_err() {
         *lock(&core.remote_expected) = None;
-        core.report_error(error);
     }
+    result.map(|_| ())
 }
 
 /// Sends commands to the remote device in order. Repeated volume and seek commands are collapsed
@@ -286,8 +292,13 @@ pub async fn relay_commands(
             }
             pending.push_back(cmd);
         }
-        if let Some(cmd) = pending.pop_front() {
-            send_command(&core, cmd).await;
+        if let Some(cmd) = pending.pop_front()
+            && let Err(error) = try_command(&core, cmd).await
+        {
+            core.report_error(error);
+            // The other presses would fail too, and make a break that Spotify wants even longer.
+            pending.extend(std::iter::from_fn(|| commands.try_recv().ok()));
+            pending.retain(|cmd| !matches!(cmd, Cmd::Next | Cmd::Previous));
         }
         needs_poll = true;
     }

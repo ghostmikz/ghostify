@@ -8,9 +8,12 @@ const MAX_SEARCH_RESULTS: usize = 1000;
 pub async fn fetch_lyrics(core: Core, track: Track) {
     let show_early = |lyrics| core.send_news(News::Lyrics(track.uri.clone(), Ok(Some(lyrics))));
     let folder = core.dirs.cache.join("lyrics");
-    let result = lyrics::fetch(&core.api.http, &folder, &track, show_early)
+    let result = lyrics::fetch(&core.api.http, lyrics::LRCLIB, &folder, &track, show_early)
         .await
-        .map_err(|_| "Couldn't reach the lyrics library.".to_owned());
+        .map_err(|error| {
+            log::warn!("Couldn't load the lyrics: {error}");
+            "Couldn't reach the lyrics library.".to_owned()
+        });
     core.send_news(News::Lyrics(track.uri, result));
 }
 

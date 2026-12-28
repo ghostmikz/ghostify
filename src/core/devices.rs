@@ -46,13 +46,8 @@ pub fn expect_on_remote(core: &Core, cmd: &Cmd) {
 
 /// Whether an answer asked for at `asked_at` still describes the time before a button was pressed.
 fn is_old_answer(core: &Core, asked_at: Instant, playing: bool) -> bool {
-    /// Spotify may repeat the old state for a moment after it took a command.
-    const SPOTIFY_CATCHES_UP_IN: Duration = Duration::from_secs(3);
     let was_changed_since = lock(&core.remote_changed_at).is_some_and(|at| at > asked_at);
-    was_changed_since
-        || lock(&core.remote_expected).is_some_and(|(expected, at)| {
-            expected != playing && at.elapsed() < SPOTIFY_CATCHES_UP_IN
-        })
+    was_changed_since || is_from_before_press(core, playing)
 }
 
 /// Every poll counts towards Spotify's limit, so they are only frequent when something is about to
@@ -101,6 +96,41 @@ pub async fn poll_remote_playback(core: Core, states: mpsc::UnboundedSender<Play
         core.send_news(News::Route(Some(device)));
     }
     let _ = states.send(Playback::from_api(&answer));
+}
+
+/// Finds out which device plays the music that was started there, and goes along with it.
+pub async fn follow_other_device(core: Core, states: mpsc::UnboundedSender<Playback>) {
+    let since_transfer = lock(&core.route_changed_at).elapsed();
+    tokio::time::sleep(TRANSFER_GRACE.saturating_sub(since_transfer)).await;
+    let request = core.play_request.load(Ordering::SeqCst);
+    let asked_at = Instant::now();
+    let Ok(answer) = core.api.get("/me/player").await else {
+        return;
+    };
+    let Some(device) = Device::from_api(&answer["device"]) else {
+        return;
+    };
+    let was_overruled = core.play_request.load(Ordering::SeqCst) != request
+        || is_old_answer(&core, asked_at, true)
+        || lock(&core.route_changed_at).elapsed() < TRANSFER_GRACE;
+    if was_overruled
+        || answer["is_playing"] != true
+        || device.name == soloist::device_name()
+        || core.is_playing_elsewhere()
+    {
+        return;
+    }
+    *lock(&core.route) = Some(device.clone());
+    core.send_news(News::Route(Some(device)));
+    let _ = states.send(Playback::from_api(&answer));
+}
+
+/// Whether Spotify may not have carried out the last press of play or pause yet.
+pub fn is_from_before_press(core: &Core, playing: bool) -> bool {
+    /// Spotify may repeat the old state for a moment after it took a command.
+    const SPOTIFY_CATCHES_UP_IN: Duration = Duration::from_secs(3);
+    lock(&core.remote_expected)
+        .is_some_and(|(expected, at)| expected != playing && at.elapsed() < SPOTIFY_CATCHES_UP_IN)
 }
 
 pub async fn start_backup_player(core: Core) {

@@ -239,6 +239,7 @@ pub enum Repeat {
 pub struct Playback {
     pub track: Option<Track>,
     pub playing: bool,
+    /// Whether this is about the device that reports it. Soloist also tells what others play.
     pub active: bool,
     pub position_ms: u64,
     pub volume: u8,
@@ -288,7 +289,7 @@ impl Playback {
         });
         Self {
             track,
-            playing: active && state["status"] == "playing",
+            playing: state["status"] == "playing",
             active,
             position_ms: (position["position_ms"].as_u64().unwrap_or(0)
                 + (elapsed as f64 * speed) as u64)
