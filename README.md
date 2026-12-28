@@ -46,7 +46,7 @@ The player takes its colours from the album you're listening to.
       <picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/download/mac-dark.png"><img src="docs/readme/download/mac-light.png" width="56" alt=""></picture><br><br>
       <b>Mac</b><br>
       <sub>Apple chip (M1 or newer),<br>macOS 13 or newer</sub><br><br>
-      <a href="https://github.com/ghostmikz/ghostify/releases/download/v0.1.18/Ghostify-mac.zip"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/download/download-dark.png"><img src="docs/readme/download/download-light.png" width="150" alt="Download for Mac"></picture></a><br>
+      <a href="https://github.com/ghostmikz/ghostify/releases/download/v0.1.19/Ghostify-mac.zip"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/download/download-dark.png"><img src="docs/readme/download/download-light.png" width="150" alt="Download for Mac"></picture></a><br>
       <sub><a href="#mac">How to install</a></sub><br><br>
     </td>
   </tr>
