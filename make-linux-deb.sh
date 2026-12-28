@@ -9,8 +9,8 @@ cargo build --release ${JOBS:+-j "$JOBS"}
 rm -rf "$root"
 install -Dm755 target/release/ghostify "$root/usr/bin/ghostify"
 install -Dm644 dev.ghostmikz.Ghostify.desktop -t "$root/usr/share/applications"
-# The app list is dark, so it gets the logo for dark backgrounds.
-install -Dm644 assets/icons/logo_dark.svg \
+# The dark-background logo with empty space around it, so it is as big as other app icons.
+install -Dm644 assets/icons/launcher.svg \
     "$root/usr/share/icons/hicolor/scalable/apps/dev.ghostmikz.Ghostify.svg"
 install -d "$root/usr/share/doc/ghostify" "$root/DEBIAN"
 cat > "$root/usr/share/doc/ghostify/copyright" <<END

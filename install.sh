@@ -13,8 +13,8 @@ if [ "$1" = remove ]; then
 fi
 cargo build --release ${JOBS:+-j "$JOBS"}
 install -Dm755 target/release/ghostify "$bin"
-# The app list is dark, so it gets the logo for dark backgrounds.
-install -Dm644 assets/icons/logo_dark.svg "$icon"
+# The dark-background logo with empty space around it, so it is as big as other app icons.
+install -Dm644 assets/icons/launcher.svg "$icon"
 install -d "$(dirname "$app")"
 sed "s|^Exec=.*|Exec=$bin|" dev.ghostmikz.Ghostify.desktop > "$app"
 echo "Installed. Open Ghostify from your apps."
