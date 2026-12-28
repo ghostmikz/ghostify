@@ -1,13 +1,11 @@
 //! How often a window draws while something in it keeps moving.
 use super::*;
-use eframe::egui_glow;
 use std::sync::mpsc;
 
 const HALF_RATE: Duration = Duration::from_millis(33);
 const QUARTER_RATE: Duration = Duration::from_millis(66);
 /// The big window wakes the mini player after a slide. This is for when it is hidden before that.
 const LONGEST_REST: Duration = Duration::from_millis(500);
-const BEAT: Duration = Duration::from_micros(1_000_000 / 30);
 const DRAGGED_BEAT: Duration = Duration::from_micros(1_000_000 / 24);
 /// For the other window during a drag. Drawing it holds up the dragged one as well.
 const BEAT_BESIDE_DRAG: Duration = Duration::from_micros(1_000_000 / 12);
@@ -78,17 +76,17 @@ impl App {
             // Each frame of the mini player would hold up one of the slide.
             return ctx.request_repaint_after(LONGEST_REST);
         }
-        if platform::DRAWING_HOLDS_UP_DRAGGING {
-            let mut interval = self.beat_length(ctx);
-            if let FrameRate::Quarter = rate {
-                interval = interval.max(QUARTER_RATE);
-            }
-            return self.pacer.request_frame(ctx, interval);
-        }
-        match rate {
-            FrameRate::Full => ctx.request_repaint(),
-            FrameRate::Half => ctx.request_repaint_after(HALF_RATE),
-            FrameRate::Quarter => ctx.request_repaint_after(QUARTER_RATE),
+        let interval = match rate {
+            FrameRate::Full => Duration::ZERO,
+            FrameRate::Half => HALF_RATE,
+            FrameRate::Quarter => QUARTER_RATE,
+        };
+        let interval = interval.max(self.beat_during_drag(ctx));
+        // A drag may start before the frame is due, so this doesn't only matter during one.
+        if platform::DRAWING_HOLDS_UP_DRAGGING && !interval.is_zero() {
+            self.pacer.request_frame(ctx, interval);
+        } else {
+            ctx.request_repaint_after(interval);
         }
     }
 
@@ -98,41 +96,22 @@ impl App {
             .is_some_and(|at| at.elapsed() < Duration::from_millis(100))
     }
 
-    fn beat_length(&mut self, ctx: &egui::Context) -> Duration {
-        match self.current_drag(ctx) {
-            None => BEAT,
-            Some(window) if window == ctx.viewport_id() => DRAGGED_BEAT,
-            Some(_) => BEAT_BESIDE_DRAG,
+    fn beat_during_drag(&self, ctx: &egui::Context) -> Duration {
+        match self.dragged_window {
+            Some(window) if platform::DRAWING_HOLDS_UP_DRAGGING => {
+                if window == ctx.viewport_id() {
+                    DRAGGED_BEAT
+                } else {
+                    BEAT_BESIDE_DRAG
+                }
+            }
+            _ => Duration::ZERO,
         }
     }
 
-    /// Forgets the drag once the button is up.
-    fn current_drag(&mut self, ctx: &egui::Context) -> Option<ViewportId> {
+    pub fn forget_finished_drag(&mut self, ctx: &egui::Context) {
         self.dragged_window
             .take_if(|window| !ctx.input_for(*window, |i| i.pointer.primary_down()));
-        self.dragged_window
-    }
-
-    /// Waiting for the screen after each drawing would hold up the dragged window as well.
-    pub fn stop_waiting_during_drag(&mut self, ui: &Ui) {
-        let waits = self.current_drag(ui.ctx()).is_none();
-        if !platform::DRAWING_HOLDS_UP_DRAGGING {
-            return;
-        }
-        let window = ui.ctx().viewport_id();
-        if waits && !self.windows_not_waiting.remove(&window) {
-            return;
-        }
-        if !waits {
-            self.windows_not_waiting.insert(window);
-        }
-        // Only while a window is painted is it certain that the setting reaches that window.
-        ui.painter().add(egui::PaintCallback {
-            rect: ui.max_rect(),
-            callback: Arc::new(egui_glow::CallbackFn::new(move |_, _| {
-                platform::wait_for_screen(waits);
-            })),
-        });
     }
 }
 
@@ -157,15 +136,15 @@ mod tests {
         let mut pacer = Pacer::default();
         let asked_at = Instant::now();
         for _ in 0..3 {
-            pacer.request_frame(&ctx, BEAT);
+            pacer.request_frame(&ctx, HALF_RATE);
         }
         assert!(requests.lock().unwrap().is_empty());
         while requests.lock().unwrap().is_empty() {
             assert!(asked_at.elapsed() < Duration::from_secs(10));
             std::thread::sleep(Duration::from_millis(1));
         }
-        assert!(asked_at.elapsed() >= BEAT);
-        std::thread::sleep(BEAT * 3);
+        assert!(asked_at.elapsed() >= HALF_RATE);
+        std::thread::sleep(HALF_RATE * 3);
         assert_eq!(
             *requests.lock().unwrap(),
             [(ViewportId::ROOT, Duration::from_nanos(1))]

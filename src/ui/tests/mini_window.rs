@@ -59,7 +59,9 @@ fn the_mini_player_closes_when_the_big_window_is_already_closed() {
         while bench.app.mini && started_at.elapsed().as_secs() < 10 {
             asked.extend(draw_only_mini(&mut bench, 0.1));
         }
-        assert!(!bench.app.mini && bench.app.mini_visibility == 0.0);
+        assert!(!bench.app.mini);
+        let has_faded = bench.app.mini_visibility == 0.0;
+        assert_eq!(has_faded, platform::MINI_PLAYER_FADES);
         let closes = asked.contains(&ViewportCommand::Close);
         assert_eq!(closes, big_closed, "a minimized window stays");
     }

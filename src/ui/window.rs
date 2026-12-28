@@ -213,11 +213,11 @@ impl App {
         } else {
             FrameRate::Half
         };
+        self.forget_finished_drag(&ctx);
         self.schedule_repaint(&ctx, has_room(window).then_some(pace));
         if !has_room(window) {
             return;
         }
-        self.stop_waiting_during_drag(ui);
         let round = self.corner_radius(&ctx);
         let (max, full) = ctx.input(|i| {
             (

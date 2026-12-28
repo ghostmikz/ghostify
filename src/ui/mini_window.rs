@@ -162,6 +162,7 @@ impl App {
         self.covers.update(&ctx);
         self.handle_keys(&ctx);
         self.apply_theme(&ctx);
+        self.forget_finished_drag(&ctx);
         self.schedule_repaint(&ctx, Some(FrameRate::of_window(&ctx)));
         if !self.mini {
             if !self.mini_lingers || self.is_big_window_unseen() {
@@ -174,7 +175,6 @@ impl App {
         if !has_room(window) {
             return;
         }
-        self.stop_waiting_during_drag(ui);
         if self.mini_closing_at.is_none() && self.mini_visibility == 1.0 {
             self.remember_sizes(
                 &ctx,

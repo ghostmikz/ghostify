@@ -1,6 +1,41 @@
 //! Tests of how often the window draws.
 use super::*;
 
+/// Draws whenever the app asks for it, as the real windows do. `draw` returns the pause until the
+/// next frame, but on Windows the pacer asks for most of them from a thread of its own.
+fn frames_in_a_second(
+    ctx: &egui::Context,
+    window: ViewportId,
+    mut draw: impl FnMut() -> Duration,
+) -> u32 {
+    const SECOND: Duration = Duration::from_secs(1);
+    let started_at = Instant::now();
+    let next_at = Arc::new(Mutex::new(started_at));
+    let asked_at = next_at.clone();
+    let ask = move |pause: Duration| {
+        let at = Instant::now() + pause.min(SECOND);
+        let mut next_at = lock(&asked_at);
+        *next_at = at.min(*next_at);
+    };
+    let ask_from_a_thread = ask.clone();
+    ctx.set_request_repaint_callback(move |info| {
+        if info.viewport_id == window {
+            ask_from_a_thread(info.delay);
+        }
+    });
+    let mut frames = 0;
+    while started_at.elapsed() < SECOND {
+        if *lock(&next_at) > Instant::now() {
+            std::thread::sleep(Duration::from_millis(1));
+            continue;
+        }
+        *lock(&next_at) = Instant::now() + SECOND;
+        ask(draw());
+        frames += 1;
+    }
+    frames
+}
+
 #[test]
 fn the_playing_bars_keep_moving_without_redrawing_the_window_too_often() {
     let mut bench = Bench::new();
@@ -10,8 +45,12 @@ fn the_playing_bars_keep_moving_without_redrawing_the_window_too_often() {
         for _ in 0..20 {
             bench.step(vec![]);
         }
-        let pause = bench.next_frame_in.as_millis();
-        assert!((40..70).contains(&pause), "{pause} ms, focused: {focused}");
+        let ctx = bench.ctx.clone();
+        let frames = frames_in_a_second(&ctx, ViewportId::ROOT, || {
+            bench.step(vec![]);
+            bench.next_frame_in
+        });
+        assert!((10..=25).contains(&frames), "{frames}, focused: {focused}");
     }
 }
 
@@ -21,9 +60,9 @@ fn only_the_strip_draws_at_half_rate() {
     play_a_song(&mut bench);
     bench.app.settings.look = Look::Vinyl;
     bench.app.mini = true;
-    let mut pause_at = |size: Vec2| {
-        let mut pause = Duration::ZERO;
-        for _ in 0..20 {
+    let ctx = bench.ctx.clone();
+    let mut frames_at = |size: Vec2| {
+        let mut draw = || {
             bench.time += 0.05;
             bench.app.mini_visibility = 1.0;
             let mut input = egui::RawInput {
@@ -36,13 +75,18 @@ fn only_the_strip_draws_at_half_rate() {
             let app = &mut bench.app;
             let mut output = bench.ctx.run_ui(input, |ui| app.draw_mini_window(ui));
             output.textures_delta.clear();
-            pause = output.viewport_output[&mini_viewport_id()].repaint_delay;
+            output.viewport_output[&mini_viewport_id()].repaint_delay
+        };
+        for _ in 0..20 {
+            draw();
         }
-        pause.as_millis()
+        frames_in_a_second(&ctx, mini_viewport_id(), draw)
     };
-    let strip = pause_at(vec2(340.0, 80.0));
-    assert!((10..35).contains(&strip), "{strip} ms");
-    assert_eq!(pause_at(vec2(360.0, 520.0)), 0);
+    let strip = frames_at(vec2(340.0, 80.0));
+    assert!((20..=60).contains(&strip), "{strip}");
+    // Only the screen limits it.
+    let full = frames_at(vec2(360.0, 520.0));
+    assert!(full > 100, "{full}");
 }
 
 #[test]

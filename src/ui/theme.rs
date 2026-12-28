@@ -4,7 +4,7 @@ use std::{
     cell::Cell,
     collections::HashMap,
     sync::{
-        Arc,
+        Arc, LazyLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -312,16 +312,19 @@ pub fn icon_bytes(image: &egui::ColorImage) -> Vec<u8> {
         .collect()
 }
 
-/// The picture of the window in the taskbar.
-pub fn window_icon() -> egui::IconData {
+/// The picture of the window in the taskbar. The window library would set it again in every frame if
+/// it weren't the same copy.
+pub fn window_icon() -> Arc<egui::IconData> {
     const SIZE: u32 = 256;
-    raster(Icon::LogoDark, SIZE)
-        .map(|image| egui::IconData {
+    static ICON: LazyLock<Arc<egui::IconData>> = LazyLock::new(|| {
+        let icon = raster(Icon::LogoDark, SIZE).map(|image| egui::IconData {
             rgba: icon_bytes(&image),
             width: SIZE,
             height: SIZE,
-        })
-        .unwrap_or_default()
+        });
+        Arc::new(icon.unwrap_or_default())
+    });
+    ICON.clone()
 }
 
 pub fn rasterize_svg(svg: &[u8], width: u32, height: u32) -> Option<egui::ColorImage> {

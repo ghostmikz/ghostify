@@ -43,19 +43,23 @@ fn run() -> anyhow::Result<()> {
     }
     start_logging(&log);
 
-    let options = |sizes: store::Sizes| eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_app_id("dev.ghostmikz.Ghostify")
-            .with_title("Ghostify")
-            .with_inner_size(sizes.main)
-            .with_maximized(sizes.maximized)
-            .with_min_inner_size(store::Sizes::MIN_MAIN)
-            .with_decorations(false)
-            .with_transparent(true)
-            .with_icon(ui::theme::window_icon()),
-        // Windows would put it partly outside a small screen.
-        centered: true,
-        ..Default::default()
+    let options = |sizes: store::Sizes| {
+        let mut options = eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default()
+                .with_app_id("dev.ghostmikz.Ghostify")
+                .with_title("Ghostify")
+                .with_inner_size(sizes.main)
+                .with_maximized(sizes.maximized)
+                .with_min_inner_size(store::Sizes::MIN_MAIN)
+                .with_decorations(false)
+                .with_transparent(true)
+                .with_icon(ui::theme::window_icon()),
+            // Windows would put it partly outside a small screen.
+            centered: true,
+            ..Default::default()
+        };
+        platform::share_turns_to_draw(&mut options);
+        options
     };
     #[cfg(debug_assertions)]
     if std::env::args().nth(1).as_deref() == Some("--demo") {

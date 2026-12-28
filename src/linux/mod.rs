@@ -45,7 +45,8 @@ pub fn spawn_player(command: &mut Command) -> std::io::Result<Child> {
     command.spawn()
 }
 
-pub fn wait_for_screen(_: bool) {}
+/// The desktop does that by itself.
+pub fn share_turns_to_draw(_: &mut eframe::NativeOptions) {}
 
 pub fn skip_window_animations() {}
 
