@@ -30,7 +30,7 @@ The player takes its colours from the album you're listening to.
       <img src="docs/readme/download/linux.png" width="56" alt=""><br><br>
       <b>Linux</b><br>
       <sub>Debian 13, Ubuntu 24.04,<br>Mint 22 or newer</sub><br><br>
-      <a href="https://github.com/ghostmikz/ghostify/releases/download/v0.1.18/ghostify_0.1.18_amd64.deb"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/download/download-dark.png"><img src="docs/readme/download/download-light.png" width="150" alt="Download for Linux"></picture></a><br>
+      <a href="https://github.com/ghostmikz/ghostify/releases/download/v0.1.19/ghostify_0.1.19_amd64.deb"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/download/download-dark.png"><img src="docs/readme/download/download-light.png" width="150" alt="Download for Linux"></picture></a><br>
       <sub><a href="#linux">How to install</a> · <a href="#fedora-and-arch">Fedora and Arch</a></sub><br><br>
     </td>
     <td align="center" valign="top" width="33%">
@@ -38,8 +38,8 @@ The player takes its colours from the album you're listening to.
       <img src="docs/readme/download/windows.png" width="56" alt=""><br><br>
       <b>Windows</b><br>
       <sub>Windows 10 or newer,<br>Intel or AMD</sub><br><br>
-      <a href="https://github.com/ghostmikz/ghostify/releases/download/v0.1.18/Ghostify-Setup.exe"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/download/download-dark.png"><img src="docs/readme/download/download-light.png" width="150" alt="Download for Windows"></picture></a><br>
-      <sub><a href="#windows">How to install</a> · <a href="https://github.com/ghostmikz/ghostify/releases/download/v0.1.18/Ghostify.exe">Without installing</a></sub><br><br>
+      <a href="https://github.com/ghostmikz/ghostify/releases/download/v0.1.19/Ghostify-Setup.exe"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/download/download-dark.png"><img src="docs/readme/download/download-light.png" width="150" alt="Download for Windows"></picture></a><br>
+      <sub><a href="#windows">How to install</a> · <a href="https://github.com/ghostmikz/ghostify/releases/download/v0.1.19/Ghostify.exe">Without installing</a></sub><br><br>
     </td>
     <td align="center" valign="top" width="33%">
       <br>
@@ -55,7 +55,7 @@ The player takes its colours from the album you're listening to.
 <div align="center">
 
 You need **Spotify Premium**. The Windows and Mac versions are new and still being tested.<br>
-[What's new in 0.1.18](https://github.com/ghostmikz/ghostify/releases/tag/v0.1.18) &nbsp;·&nbsp; [All versions](https://github.com/ghostmikz/ghostify/releases)
+[What's new in 0.1.19](https://github.com/ghostmikz/ghostify/releases/tag/v0.1.19) &nbsp;·&nbsp; [All versions](https://github.com/ghostmikz/ghostify/releases)
 
 </div>
 
@@ -129,13 +129,13 @@ sudo apt install ./ghostify_*_amd64.deb
 
 These two packages are new, and **nobody has tested them yet**. If one doesn't work, please [open an issue](https://github.com/ghostmikz/ghostify/issues).
 
-On **Fedora**, download [the `.rpm`](https://github.com/ghostmikz/ghostify/releases/download/v0.1.18/ghostify-0.1.18.x86_64.rpm) and install it:
+On **Fedora**, download [the `.rpm`](https://github.com/ghostmikz/ghostify/releases/download/v0.1.19/ghostify-0.1.19.x86_64.rpm) and install it:
 
 ```sh
 sudo dnf install ./ghostify-*.x86_64.rpm
 ```
 
-On **Arch**, put [the `PKGBUILD`](https://github.com/ghostmikz/ghostify/releases/download/v0.1.18/PKGBUILD) in an empty folder and run this there. It needs `base-devel`:
+On **Arch**, put [the `PKGBUILD`](https://github.com/ghostmikz/ghostify/releases/download/v0.1.19/PKGBUILD) in an empty folder and run this there. It needs `base-devel`:
 
 ```sh
 makepkg -si
