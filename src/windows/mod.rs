@@ -7,6 +7,7 @@ pub mod recorder;
 pub mod sign_in;
 pub mod spotify_app;
 pub mod tray;
+mod turns;
 
 use crate::store::Dirs;
 use anyhow::{Context, Result, ensure};
@@ -22,6 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::process::{Child, Command};
+pub use turns::share_turns_to_draw;
 use windows::{
     Win32::{
         Foundation::HANDLE,
@@ -31,7 +33,7 @@ use windows::{
                 DwmSetWindowAttribute,
             },
             Gdi::WindowFromDC,
-            OpenGL::{wglGetCurrentDC, wglGetProcAddress},
+            OpenGL::wglGetCurrentDC,
         },
         System::{
             Com::CoTaskMemFree,
@@ -53,7 +55,7 @@ use windows::{
             WindowsAndMessaging::{MB_ICONERROR, MB_SETFOREGROUND, MessageBoxW, SW_SHOWNORMAL},
         },
     },
-    core::{BOOL, HSTRING, PCWSTR, s, w},
+    core::{BOOL, HSTRING, PCWSTR, w},
 };
 
 pub const PLAYER_URL: &str =
@@ -205,18 +207,6 @@ pub fn pictures_dir() -> Result<PathBuf> {
 /// Waits while there is no window.
 pub fn rest(time: Duration) {
     std::thread::sleep(time);
-}
-
-/// Sets whether drawings of the current window wait until the screen can show them. Windows can't
-/// move or resize the window meanwhile.
-pub fn wait_for_screen(waits: bool) {
-    type AnyFunction = unsafe extern "system" fn() -> isize;
-    type SwapInterval = unsafe extern "system" fn(i32) -> BOOL;
-    let Some(function) = (unsafe { wglGetProcAddress(s!("wglSwapIntervalEXT")) }) else {
-        return;
-    };
-    let set_swap_interval = unsafe { std::mem::transmute::<AnyFunction, SwapInterval>(function) };
-    let _ = unsafe { set_swap_interval(i32::from(waits)) };
 }
 
 /// Windows would play its own animation, with an empty window, when the current one opens or closes.

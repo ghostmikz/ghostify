@@ -232,7 +232,6 @@ pub struct App {
     pacer: Pacer,
     /// By its title bar or by an edge.
     dragged_window: Option<ViewportId>,
-    windows_not_waiting: HashSet<ViewportId>,
     demo_mode: bool,
 }
 
@@ -364,7 +363,6 @@ impl App {
             last_frame: Instant::now(),
             pacer: Pacer::default(),
             dragged_window: None,
-            windows_not_waiting: HashSet::new(),
             demo_mode: false,
             settings,
         };

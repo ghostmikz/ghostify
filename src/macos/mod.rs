@@ -99,7 +99,8 @@ pub fn pictures_dir() -> anyhow::Result<PathBuf> {
     Ok(PathBuf::from(home).join("Pictures"))
 }
 
-pub fn wait_for_screen(_: bool) {}
+/// The desktop does that by itself.
+pub fn share_turns_to_draw(_: &mut eframe::NativeOptions) {}
 
 pub fn skip_window_animations() {}
 
