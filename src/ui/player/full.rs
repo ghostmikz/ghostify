@@ -452,22 +452,15 @@ impl App {
             y += 28.0;
         }
         let names = width - 78.0;
-        let smallest = if full { 24.0 } else { 17.0 };
-        let title_size = fitting_size(ui, &track.name, bold, (smallest, big), names);
-        if text_link(
+        let sizes = (if full { 24.0 } else { 17.0 }, big);
+        self.song_title(
             ui,
             Id::unique((id, "title")),
-            // A smaller title stands on the same line.
-            pos2(x, y + (big - title_size) * 0.9),
+            pos2(x, y),
             names,
-            &track.name,
-            bold(title_size),
-            fg(),
-        )
-        .clicked()
-        {
-            self.open_page(&track.album.uri);
-        }
+            sizes,
+            track,
+        );
         let mid = y + big * 0.62;
         self.like_button(
             ui,
@@ -488,37 +481,68 @@ impl App {
         egui::Popup::menu(&more).show(|ui| self.track_menu(ui, "", std::slice::from_ref(track)));
         y += big * 1.3;
         let (names_id, at) = (Id::unique((id, "song")), pos2(x, y));
-        self.artist_links(
-            ui,
-            names_id,
-            at,
-            width,
-            &track.artists,
-            regular(small),
-            white(0.72),
-        );
+        self.song_artists(ui, names_id, at, width, track, regular(small), white(0.72));
         y += small * 1.35;
         if full {
             y += 8.0;
-            if !track.album.name.is_empty()
-                && text_link(
-                    ui,
-                    Id::unique((id, "album")),
-                    pos2(x, y),
-                    width,
-                    &track.album.name,
-                    regular(15.0),
-                    white(0.5),
-                )
-                .clicked()
-            {
-                self.open_page(&track.album.uri);
+            if !track.album.name.is_empty() {
+                self.song_album(ui, Id::unique((id, "album")), pos2(x, y), width, track);
             }
             y += 50.0;
         } else {
             y += 22.0;
         }
         self.seek_and_transport(ui, id, pos2(x, y), width, track.duration_ms, full);
+    }
+
+    /// `sizes` are the smallest and the largest size of its letters.
+    fn song_title(
+        &mut self,
+        ui: &mut Ui,
+        id: Id,
+        at: Pos2,
+        width: f32,
+        sizes: (f32, f32),
+        track: &Track,
+    ) {
+        let fit = |ui: &Ui, name: &str| {
+            let size = fitting_size(ui, name, bold, sizes, width);
+            // A smaller title stands on the same line.
+            (at + vec2(0.0, (sizes.1 - size) * 0.9), bold(size))
+        };
+        let title = self.song_line(
+            ui,
+            track,
+            |t| t.name.clone(),
+            |ui, old| {
+                let (at, font) = fit(ui, old);
+                text_line(ui, at, Align2::LEFT_TOP, width, old, font, fg());
+            },
+            |_, ui| {
+                let (at, font) = fit(ui, &track.name);
+                text_link(ui, id, at, width, &track.name, font, fg())
+            },
+        );
+        if title.clicked() {
+            self.open_page(&track.album.uri);
+        }
+    }
+
+    fn song_album(&mut self, ui: &mut Ui, id: Id, at: Pos2, width: f32, track: &Track) {
+        let (font, color) = (regular(15.0), white(0.5));
+        let old_font = font.clone();
+        let album = self.song_line(
+            ui,
+            track,
+            |t| t.album.name.clone(),
+            |ui, old| {
+                text_line(ui, at, Align2::LEFT_TOP, width, old, old_font, color);
+            },
+            |_, ui| text_link(ui, id, at, width, &track.album.name, font, color),
+        );
+        if album.clicked() {
+            self.open_page(&track.album.uri);
+        }
     }
 
     fn seek_and_transport(

@@ -112,23 +112,29 @@ impl App {
         self.bar_cover(ui, art, track);
         let x = art.right() + 14.0;
         let names = end - x;
-        let title = text_link(
+        let (id, at, font) = (Id::unique("bar-title"), pos2(x, y - 20.0), semibold(14.5));
+        let (old_font, mut old_end) = (font.clone(), None);
+        let title = self.song_line(
             ui,
-            Id::unique("bar-title"),
-            pos2(x, y - 20.0),
-            names,
-            &track.name,
-            semibold(14.5),
-            fg(),
+            track,
+            |t| t.name.clone(),
+            |ui, old| {
+                let old = text_line(ui, at, Align2::LEFT_TOP, names, old, old_font, fg());
+                old_end = Some(old.right());
+            },
+            |_, ui| text_link(ui, id, at, names, &track.name, font, fg()),
         );
         if title.clicked() {
             self.open_page(&track.album.uri);
         }
         let (id, at) = (Id::unique("bar-song"), pos2(x, y + 2.0));
-        self.artist_links(ui, id, at, names, &track.artists, regular(13.0), bar_ink());
-        let star = (title.rect.right() + 20.0)
-            .max(x + 90.0)
-            .min(x + names + 18.0);
+        self.song_artists(ui, id, at, names, track, regular(13.0), bar_ink());
+        // The star slides to the end of the new name.
+        let title_end = match (&self.song_fade, old_end) {
+            (Some(fade), Some(old)) => egui::lerp(old..=title.rect.right(), fade.progress()),
+            _ => title.rect.right(),
+        };
+        let star = (title_end + 20.0).max(x + 90.0).min(x + names + 18.0);
         if names > 40.0 {
             self.like_button(ui, "bar-star", pos2(star, y - 10.0), 16.0, &track.uri);
         }

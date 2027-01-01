@@ -281,13 +281,15 @@ impl App {
         } else {
             state.position_ms
         };
-        self.playback = Playback {
+        let playback = Playback {
             volume,
             position_ms,
             ..state
         };
+        let before = std::mem::replace(&mut self.playback, playback);
         self.playback_updated_at = Instant::now();
         if changed {
+            self.song_fade = before.track.map(player::SongFade::new);
             self.on_track_change();
         }
     }

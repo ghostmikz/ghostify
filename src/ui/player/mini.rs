@@ -125,21 +125,21 @@ impl App {
                 window.bottom() - 17.0,
             );
             if window.height() >= 170.0 {
-                text_line(
+                self.plain_song_line(
                     ui,
                     pos2(left, y - 34.0),
-                    Align2::LEFT_CENTER,
                     right - left,
-                    &track.name,
+                    track,
+                    |t| t.name.clone(),
                     semibold(13.0),
                     fg(),
                 );
-                text_line(
+                self.plain_song_line(
                     ui,
                     pos2(left, y - 17.0),
-                    Align2::LEFT_CENTER,
                     right - left,
-                    &track.artist_names(),
+                    track,
+                    Track::artist_names,
                     regular(11.5),
                     white(0.72),
                 );
@@ -181,12 +181,12 @@ impl App {
                 0.0
             };
         let width = middle - gap - size / 2.0 - 12.0 - left;
-        text_line(
+        self.plain_song_line(
             ui,
             pos2(left, y - 9.0),
-            Align2::LEFT_CENTER,
             width,
-            &track.name,
+            track,
+            |t| t.name.clone(),
             semibold(13.5),
             fg(),
         );
@@ -195,12 +195,12 @@ impl App {
             .ctx()
             .animate_bool_with_time(Id::unique("mini-over"), over, 0.15);
         if t < 1.0 {
-            text_line(
+            self.plain_song_line(
                 ui,
                 pos2(left, y + 10.0),
-                Align2::LEFT_CENTER,
                 width,
-                &track.artist_names(),
+                track,
+                Track::artist_names,
                 regular(12.0),
                 white(0.7 * (1.0 - t)),
             );
@@ -295,21 +295,21 @@ impl App {
     fn mini_controls(&mut self, ui: &mut Ui, window: Rect, top: f32, track: &Track) {
         let (left, right) = (window.left() + 26.0, window.right() - 26.0);
         let mut y = top;
-        text_line(
+        self.plain_song_line(
             ui,
             pos2(left, y),
-            Align2::LEFT_CENTER,
             right - left - 40.0,
-            &track.name,
+            track,
+            |t| t.name.clone(),
             bold(15.5),
             fg(),
         );
-        text_line(
+        self.plain_song_line(
             ui,
             pos2(left, y + 20.0),
-            Align2::LEFT_CENTER,
             right - left - 40.0,
-            &track.artist_names(),
+            track,
+            Track::artist_names,
             regular(13.0),
             white(0.66),
         );

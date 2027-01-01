@@ -184,7 +184,8 @@ impl App {
     }
 
     pub fn show_track(&mut self, track: Track) {
-        self.playback.track = Some(track);
+        let before = self.playback.track.replace(track);
+        self.song_fade = before.map(player::SongFade::new);
         self.playback.position_ms = 0;
         self.playback.playing = true;
         self.playback_updated_at = Instant::now();

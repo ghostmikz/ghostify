@@ -192,3 +192,131 @@ fn the_volume_shows_as_a_number_for_a_moment_after_it_changed() {
     }
     assert!(!bench.shows("37%"));
 }
+
+/// How visible each of these texts is, in every frame until nothing moves anymore.
+fn watch_texts(bench: &mut Bench, texts: [&str; 2]) -> Vec<[f32; 2]> {
+    let mut seen = vec![];
+    for _ in 0..40 {
+        let drawn = bench.draw(vec![]);
+        seen.push(texts.map(|text| {
+            let shown = drawn.iter().filter_map(|drawn| match &drawn.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    Some(t.fallback_color.to_normalized_gamma_f32()[3])
+                }
+                _ => None,
+            });
+            shown.fold(0.0, f32::max)
+        }));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    seen
+}
+
+fn song_of(name: &str, artist: &str) -> Track {
+    Track {
+        uri: format!("spotify:track:{name}"),
+        name: name.into(),
+        artists: vec![Named {
+            name: artist.into(),
+            ..Default::default()
+        }],
+        duration_ms: 200_000,
+        ..Default::default()
+    }
+}
+
+fn report_song(bench: &mut Bench, track: Track) {
+    let playback = Playback {
+        track: Some(track),
+        ..Default::default()
+    };
+    let ctx = bench.ctx.clone();
+    let news = News::Player(Event::State(playback));
+    bench.app.handle_news(&ctx, news);
+}
+
+#[test]
+fn the_name_of_a_song_fades_into_the_next_one_in_the_bar_and_the_full_player() {
+    for player_open in [false, true] {
+        let mut bench = Bench::new();
+        bench.app.player_open = player_open;
+        for texts in [["First", "Second"], ["Somebody", "Somebody else"]] {
+            report_song(&mut bench, song_of("First", "Somebody"));
+            bench.settle();
+            report_song(&mut bench, song_of("Second", "Somebody else"));
+            let seen = watch_texts(&mut bench, texts);
+            let halfway =
+                |[old, new]: &[f32; 2]| (0.1..0.6).contains(old) && (0.1..0.6).contains(new);
+            assert!(seen[0][0] > 0.6 && seen[0][1] < 0.1, "{:?}", seen[0]);
+            assert!(seen.iter().any(halfway), "{seen:?}");
+            let [old, new] = seen[seen.len() - 1];
+            assert!(old == 0.0 && new > 0.6, "{old} {new}");
+        }
+    }
+}
+
+#[test]
+fn an_artist_who_also_made_the_next_song_stays_in_place() {
+    let mut bench = Bench::new();
+    report_song(&mut bench, song_of("First", "Somebody"));
+    bench.settle();
+    report_song(&mut bench, song_of("Second", "Somebody"));
+    let seen = watch_texts(&mut bench, ["Somebody", "Second"]);
+    let artist = seen[0][0];
+    assert!(
+        artist > 0.6 && seen.iter().all(|[now, _]| *now == artist),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn a_paused_window_stops_drawing_once_the_name_has_faded() {
+    let mut bench = Bench::new();
+    report_song(&mut bench, song_of("First", "Somebody"));
+    bench.settle();
+    report_song(&mut bench, song_of("Second", "Somebody else"));
+    bench.step(vec![]);
+    assert!(bench.next_frame_in < Duration::from_millis(20));
+    bench.settle();
+    assert!(
+        bench.next_frame_in > Duration::from_millis(200),
+        "{:?}",
+        bench.next_frame_in
+    );
+}
+
+#[test]
+fn the_name_of_a_song_fades_in_the_mini_player_too() {
+    for size in [vec2(340.0, 452.0), vec2(340.0, 80.0)] {
+        let mut bench = Bench::new();
+        bench.app.mini = true;
+        bench.app.mini_visibility = 1.0;
+        report_song(&mut bench, song_of("First", "Somebody"));
+        report_song(&mut bench, song_of("Second", "Somebody else"));
+        std::thread::sleep(Duration::from_millis(150));
+        let mut input = egui::RawInput {
+            viewport_id: mini_viewport_id(),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            time: Some(bench.time),
+            ..Default::default()
+        };
+        input.viewports.entry(mini_viewport_id()).or_default();
+        let app = &mut bench.app;
+        let mut output = bench
+            .ctx
+            .clone()
+            .run_ui(input, |ui| app.draw_mini_window(ui));
+        output.textures_delta.clear();
+        let texts: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|drawn| match &drawn.shape {
+                egui::Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            })
+            .collect();
+        for text in ["First", "Second", "Somebody", "Somebody else"] {
+            assert!(texts.contains(&text), "{text} {texts:?}");
+        }
+    }
+}

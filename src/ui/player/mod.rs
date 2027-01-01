@@ -6,6 +6,7 @@ mod look_menu;
 mod lyrics;
 mod mini;
 mod queue;
+mod song_fade;
 mod sung;
 mod visualizer;
 
@@ -17,6 +18,7 @@ use eframe::egui::{
     Pos2,
     epaint::{Mesh, PathStroke, RectShape},
 };
+pub use song_fade::SongFade;
 
 impl App {
     pub fn update_backdrop(&mut self, ctx: &egui::Context) {
