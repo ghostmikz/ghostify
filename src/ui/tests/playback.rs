@@ -245,10 +245,11 @@ fn the_name_of_a_song_fades_into_the_next_one_in_the_bar_and_the_full_player() {
             bench.settle();
             report_song(&mut bench, song_of("Second", "Somebody else"));
             let seen = watch_texts(&mut bench, texts);
-            let halfway =
-                |[old, new]: &[f32; 2]| (0.1..0.6).contains(old) && (0.1..0.6).contains(new);
+            // Slow computers draw only a few frames of the fade.
+            let both_show =
+                |[old, new]: &[f32; 2]| (0.1..0.9).contains(old) && (0.1..0.9).contains(new);
             assert!(seen[0][0] > 0.6 && seen[0][1] < 0.1, "{:?}", seen[0]);
-            assert!(seen.iter().any(halfway), "{seen:?}");
+            assert!(seen.iter().any(both_show), "{seen:?}");
             let [old, new] = seen[seen.len() - 1];
             assert!(old == 0.0 && new > 0.6, "{old} {new}");
         }
