@@ -1,5 +1,6 @@
 //! What the tests share.
 mod account;
+mod add_songs;
 mod artist;
 mod devices;
 mod gaps;
@@ -113,6 +114,7 @@ async fn pretend(
         device_id: Default::default(),
         state: Default::default(),
         last_played: Default::default(),
+        known_songs: Default::default(),
         play_request: Default::default(),
         queue: Default::default(),
         handed_over_during: Default::default(),

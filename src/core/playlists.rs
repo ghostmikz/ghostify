@@ -14,6 +14,12 @@ const NEW_COVER_TAKES: Duration = Duration::from_secs(4);
 pub type PlacedSong = (usize, Track);
 pub type Move = (usize, usize, usize);
 
+/// The songs a playlist has in one version of it.
+pub struct KnownSongs {
+    version: String,
+    uris: HashSet<String>,
+}
+
 /// What to change about a playlist. The rest stays as it is.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlaylistEdit {
@@ -111,17 +117,74 @@ fn leave_out_local_files(core: &Core, uris: &mut Vec<String>, action: &str) {
     }
 }
 
-pub async fn add_to_playlist(core: Core, playlist: Card, mut uris: Vec<String>) {
+/// Without `allow_copies`, every song ends up on the playlist only once.
+pub async fn add_to_playlist(
+    core: Core,
+    playlist: Card,
+    mut uris: Vec<String>,
+    allow_copies: bool,
+) {
     leave_out_local_files(&core, &mut uris, "added");
+    if !allow_copies {
+        let mut seen = HashSet::new();
+        uris.retain(|uri| seen.insert(uri.clone()));
+    }
     if uris.is_empty() {
         return;
     }
-    if let Err(error) = edit_playlist(&core, Method::POST, &playlist.uri, &uris).await {
-        return core.report_error(error);
+    let mut known = match load_known_songs(&core, &playlist.uri).await {
+        Ok(known) => known,
+        Err(error) => return core.report_error(error),
+    };
+    let (new, copies): (Vec<String>, Vec<String>) = uris
+        .into_iter()
+        .partition(|uri| known.uris.insert(uri.clone()) || allow_copies);
+    if new.is_empty() {
+        lock(&core.known_songs).insert(playlist.uri.clone(), known);
+        return core.send_news(News::AlreadyInPlaylist(playlist, copies));
     }
-    core.send_news(News::Toast(format!("Added to {}", playlist.name)));
+    match edit_playlist(&core, Method::POST, &playlist.uri, &new).await {
+        Ok(version) => known.version = version,
+        Err(error) => return core.report_error(error),
+    }
+    lock(&core.known_songs).insert(playlist.uri.clone(), known);
+    let text = describe_added(&playlist.name, new.len(), copies.len());
+    core.send_news(News::Toast(text));
     core.send_news(News::PlaylistChanged(playlist.uri));
-    load_playlists(core).await;
+    // Later edits don't have to wait for this.
+    tokio::spawn(load_playlists(core));
+}
+
+fn describe_added(playlist: &str, added: usize, left_out: usize) -> String {
+    if left_out == 0 {
+        return format!("Added to {playlist}");
+    }
+    let songs = if added == 1 { "song" } else { "songs" };
+    let were = if left_out == 1 { "was" } else { "were" };
+    format!("Added {added} {songs} to {playlist}, {left_out} {were} already there")
+}
+
+/// Only reads the whole playlist if it changed since it was last read. The songs also leave
+/// `known_songs`, so that an edit that fails halfway can't leave wrong ones there.
+async fn load_known_songs(core: &Core, playlist: &str) -> Result<KnownSongs, ApiError> {
+    let card = load_list_card(core, playlist).await?;
+    let known = lock(&core.known_songs).remove(playlist);
+    if let Some(known) = known
+        && !known.version.is_empty()
+        && known.version == card.version
+    {
+        return Ok(known);
+    }
+    let saved: Content = store::load_json(&core.page_path(playlist));
+    let songs = if is_current(&saved, &card) {
+        saved.tracks
+    } else {
+        load_all_songs(core, playlist).await?
+    };
+    Ok(KnownSongs {
+        version: card.version,
+        uris: songs.into_iter().map(|song| song.uri).collect(),
+    })
 }
 
 /// Spotify always removes every copy of a song, so the ones to keep are put back.
@@ -281,7 +344,8 @@ pub async fn create_playlist(core: Core, name: String, mut uris: Vec<String>) {
     let result = match created {
         Ok(playlist) if !uris.is_empty() => {
             let uri = playlist["uri"].as_str().unwrap_or_default();
-            edit_playlist(&core, Method::POST, uri, &uris).await
+            let added = edit_playlist(&core, Method::POST, uri, &uris).await;
+            added.map(|_| ())
         }
         other => other.map(|_| ()),
     };
@@ -415,27 +479,28 @@ fn remove_from_saved_page(core: &Core, key: &str, uris: &[String], copies_left: 
     }
 }
 
+/// Returns the playlist's new version, or nothing if Spotify didn't say.
 pub async fn edit_playlist(
     core: &Core,
     method: Method,
     playlist: &str,
     uris: &[String],
-) -> Result<(), ApiError> {
+) -> Result<String, ApiError> {
+    let mut version = String::new();
     for batch in uris.chunks(PLAYLIST_BATCH_SIZE) {
         let body = if method == Method::DELETE {
             json!({"items":batch.iter().map(|u| json!({"uri":u})).collect::<Vec<_>>()})
         } else {
             json!({"uris":batch})
         };
-        core.api
-            .call(
-                method.clone(),
-                &format!("/playlists/{}/items", uri_id(playlist)),
-                Some(body),
-            )
-            .await?;
+        let path = format!("/playlists/{}/items", uri_id(playlist));
+        let answer = core.api.call(method.clone(), &path, Some(body)).await?;
+        version = answer["snapshot_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
     }
-    Ok(())
+    Ok(version)
 }
 
 pub async fn move_in_playlist(core: Core, playlist: String, version: String, moves: Vec<Move>) {

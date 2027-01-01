@@ -325,6 +325,34 @@ impl App {
                 .desired_width(rect.width() - 28.0),
         )
     }
+
+    pub fn search_field(
+        &mut self,
+        ui: &mut Ui,
+        id: Id,
+        rect: Rect,
+        text: &mut String,
+        hint: &str,
+    ) -> Response {
+        ui.painter()
+            .rect_filled(rect, rect.height() / 2.0, overlay(0.1));
+        self.icons.paint(
+            ui.painter(),
+            Icon::Search,
+            pos2(rect.left() + 20.0, rect.center().y),
+            14.0,
+            dim(),
+        );
+        ui.place(
+            Rect::from_min_max(rect.min + vec2(38.0, 0.0), rect.max - vec2(12.0, 0.0)),
+            egui::TextEdit::singleline(text)
+                .id(id)
+                .hint_text(egui::RichText::new(hint).color(dim()))
+                .font(regular(13.0))
+                .frame(egui::Frame::NONE)
+                .align(egui::Align2::LEFT_CENTER),
+        )
+    }
 }
 
 /// Truncates with an ellipsis when the text doesn't fit.

@@ -121,6 +121,7 @@ impl App {
             DropTarget::Playlist(playlist) => self.send(Ask::AddToPlaylist {
                 playlist: *playlist,
                 uris,
+                allow_copies: false,
             }),
             DropTarget::Liked => self.set_liked(uris, true),
             DropTarget::Place(to) => {

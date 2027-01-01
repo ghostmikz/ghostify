@@ -295,8 +295,12 @@ impl Worker {
             Ask::Like(uris, on) => {
                 self.edit_in_turn(set_liked(core, uris, on));
             }
-            Ask::AddToPlaylist { playlist, uris } => {
-                tokio::spawn(add_to_playlist(core, playlist, uris));
+            Ask::AddToPlaylist {
+                playlist,
+                uris,
+                allow_copies,
+            } => {
+                self.edit_in_turn(add_to_playlist(core, playlist, uris, allow_copies));
             }
             Ask::RemoveFromPlaylist {
                 playlist,

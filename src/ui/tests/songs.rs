@@ -67,7 +67,7 @@ fn a_removed_song_can_be_put_back_with_the_button_or_ctrl_z() {
             bench.press(Key::Z, egui::Modifiers::COMMAND);
         } else {
             let area = ctx
-                .memory(|m| m.area_rect(Id::unique(("undo", 0usize))))
+                .memory(|m| m.area_rect(Id::unique(("toast button", 0usize))))
                 .unwrap();
             bench.step(vec![egui::Event::PointerMoved(area.center())]);
             bench.button(area.center(), true);
@@ -94,7 +94,7 @@ fn unliking_from_the_liked_page_offers_an_undo_that_likes_again() {
     assert_eq!(bench.app.liked.get("spotify:track:3"), Some(&false));
     assert_eq!(bench.app.toasts.len(), 1);
     bench.asked();
-    bench.app.undo_removal(0);
+    bench.app.press_toast_button(0);
     assert_eq!(bench.app.liked.get("spotify:track:3"), Some(&true));
     assert!(matches!(&bench.asked()[..], [Ask::RestoreSongs { key, .. }] if key == "liked"));
 }

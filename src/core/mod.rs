@@ -33,7 +33,7 @@ use artist::*;
 use autoplay::*;
 use devices::*;
 use forgotten::*;
-use futures_util::{StreamExt, stream};
+use futures_util::{Stream, StreamExt, stream};
 use jiff::ZonedDateTime;
 pub use new_releases::NEW_RELEASES;
 use new_releases::*;
@@ -96,6 +96,7 @@ pub enum Ask {
     AddToPlaylist {
         playlist: Card,
         uris: Vec<String>,
+        allow_copies: bool,
     },
     /// `copies_left` are the other places of the same songs, which stay on the playlist.
     RemoveFromPlaylist {
@@ -154,6 +155,8 @@ pub enum News {
     Player(Event),
     Playlists(Vec<Card>),
     PlaylistChanged(String),
+    /// None of these songs were added, because the playlist has them all.
+    AlreadyInPlaylist(Card, Vec<String>),
     SongsRemoved(String, Vec<PlacedSong>),
     Queue(Vec<Track>),
     /// The sleep timer finished or was cancelled.
@@ -221,6 +224,8 @@ struct Shared {
     device_id: Mutex<Option<String>>,
     state: Mutex<Playback>,
     last_played: Mutex<LastPlayed>,
+    /// By playlist, so that adding songs one by one doesn't read a long one every time.
+    known_songs: Mutex<HashMap<String, KnownSongs>>,
     /// Incremented on each play request; only the newest one may finish.
     play_request: std::sync::atomic::AtomicU64,
     /// Songs queued by hand. Soloist can only append to its own queue, so Ghostify keeps this one
@@ -354,6 +359,7 @@ impl Handle {
         let queue = store::load_json(&dirs.state.join(QUEUE_FILE));
         let core: Core = Arc::new(Shared {
             last_played: Mutex::new(store::load_json(&dirs.state.join("last.json"))),
+            known_songs: Default::default(),
             account: Mutex::new(store::load_json(&dirs.cache.join("account.json"))),
             api,
             dirs,

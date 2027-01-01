@@ -333,23 +333,7 @@ impl App {
 
     fn filter_field(&mut self, ui: &mut Ui, key: &str, rect: Rect) {
         let mut filter = std::mem::take(&mut self.filter);
-        ui.painter().rect_filled(rect, 21.0, overlay(0.1));
-        self.icons.paint(
-            ui.painter(),
-            Icon::Search,
-            pos2(rect.left() + 20.0, rect.center().y),
-            14.0,
-            dim(),
-        );
-        ui.place(
-            Rect::from_min_max(rect.min + vec2(38.0, 0.0), rect.max - vec2(12.0, 0.0)),
-            egui::TextEdit::singleline(&mut filter)
-                .id(filter_id(key))
-                .hint_text(egui::RichText::new("Find in list").color(dim()))
-                .font(regular(13.0))
-                .frame(egui::Frame::NONE)
-                .align(egui::Align2::LEFT_CENTER),
-        );
+        self.search_field(ui, filter_id(key), rect, &mut filter, "Find in list");
         self.filter = filter;
     }
 }

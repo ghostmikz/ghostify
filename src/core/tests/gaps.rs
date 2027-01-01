@@ -155,6 +155,8 @@ async fn a_local_file_doesnt_stop_the_other_songs_from_being_added() {
     let (core, heard, _seen, _cmds) = pretend(move |line, body, _| match line {
         _ if body.contains("spotify:local:") => (400, json!({})),
         "POST /me/playlists" => (200, json!({"uri": KEY})),
+        // Without an answer, nothing is saved after the test is over.
+        line if line.starts_with("GET /me/playlists") => (404, json!({})),
         "POST /playlists/p/items" => {
             let body: Value = serde_json::from_str(body).unwrap();
             let uris = body["uris"].as_array().unwrap();
@@ -181,10 +183,10 @@ async fn a_local_file_doesnt_stop_the_other_songs_from_being_added() {
     };
     let explanation = "Songs from your own files can only be added in Spotify's app";
     let uris = vec![song("b"), mine.into(), song("c")];
-    add_to_playlist(core.clone(), playlist.clone(), uris).await;
+    add_to_playlist(core.clone(), playlist.clone(), uris, false).await;
     assert_eq!(*lock(&list), ["a", "b", "c"]);
     assert_eq!(toasts(), [explanation, "Added to Mine"]);
-    add_to_playlist(core.clone(), playlist, vec![mine.into()]).await;
+    add_to_playlist(core.clone(), playlist, vec![mine.into()], false).await;
     assert_eq!(toasts(), [explanation]);
     create_playlist(core.clone(), "New".into(), vec![mine.into(), song("d")]).await;
     assert_eq!(*lock(&list), ["a", "b", "c", "d"]);

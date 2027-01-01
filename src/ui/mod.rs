@@ -152,6 +152,8 @@ pub struct App {
     focus_search: bool,
     recents_open: bool,
     filter: String,
+    /// What is typed in the "Add to playlist" menu.
+    playlist_search: String,
 
     player_open: bool,
     side_panel: Side,
@@ -314,6 +316,7 @@ impl App {
             focus_search: false,
             recents_open: false,
             filter: String::new(),
+            playlist_search: String::new(),
             player_open: false,
             side_panel: Side::Lyrics,
             lyrics_fit: true,

@@ -56,9 +56,12 @@ impl App {
         }
         if ctrl
             && pressed_once(Key::Z)
-            && let Some(toast) = self.toasts.iter().rposition(|t| t.undo.is_some())
+            && let Some(toast) = self
+                .toasts
+                .iter()
+                .rposition(|t| t.button.as_ref().is_some_and(ToastButton::is_undo))
         {
-            self.undo_removal(toast);
+            self.press_toast_button(toast);
         }
         if pressed_once(Key::Space) {
             self.play_pause();

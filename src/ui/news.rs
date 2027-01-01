@@ -94,6 +94,7 @@ impl App {
                 }
             }
             News::SongsRemoved(key, songs) => self.offer_undo(key, songs),
+            News::AlreadyInPlaylist(playlist, uris) => self.offer_to_add_anyway(playlist, uris),
             News::MoreTracks(key, tracks, done) => {
                 self.row_order = None;
                 if let Some(page) = self.pages.get_mut(&key) {

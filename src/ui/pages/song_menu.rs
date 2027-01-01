@@ -1,5 +1,6 @@
 //! The menu of a song.
 use super::*;
+use egui::containers::menu::{MenuConfig, SubMenuButton};
 
 impl App {
     /// Acts on the whole selection, in display order, when song `at` is part of it.
@@ -24,35 +25,79 @@ impl App {
     }
 
     fn add_to_playlist_menu(&mut self, ui: &mut Ui, uris: &[String]) {
-        ui.menu_button("Add to playlist", |ui| {
-            ui.set_min_width(180.0);
-            if ui.button("New playlist").clicked() {
-                self.dialog = Some(Dialog::New {
-                    uris: uris.to_vec(),
-                    name: String::new(),
-                });
-                ui.close();
-            }
-            ui.separator();
-            egui::ScrollArea::vertical()
-                .max_height(320.0)
-                .show(ui, |ui| {
-                    for playlist in self
-                        .playlists
-                        .clone()
-                        .iter()
-                        .filter(|p| self.is_own_playlist(p))
-                    {
-                        if ui.button(&playlist.name).clicked() {
-                            self.send(Ask::AddToPlaylist {
-                                playlist: playlist.clone(),
-                                uris: uris.to_vec(),
-                            });
-                            ui.close();
-                        }
-                    }
-                });
+        // A click in the search field would close the menu otherwise.
+        let config =
+            MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        let (_, menu) = SubMenuButton::new("Add to playlist")
+            .config(config)
+            .ui(ui, |ui| self.playlist_choices(ui, uris));
+        if menu.is_none() {
+            self.playlist_search.clear();
+        }
+    }
+
+    fn playlist_choices(&mut self, ui: &mut Ui, uris: &[String]) {
+        const MAX_LIST_HEIGHT: f32 = 320.0;
+        // Otherwise the menu would change its size with every letter.
+        ui.set_width(220.0);
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+        if ui.button("New playlist").clicked() {
+            self.dialog = Some(Dialog::New {
+                uris: uris.to_vec(),
+                name: String::new(),
+            });
+            ui.close();
+        }
+        let mut playlists = self.playlists.clone();
+        playlists.retain(|p| self.is_own_playlist(p));
+        if playlists.is_empty() {
+            return;
+        }
+        ui.add_space(4.0);
+        let mut search = std::mem::take(&mut self.playlist_search);
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+        let id = Id::unique("playlist search");
+        let field = self.search_field(ui, id, rect, &mut search, "Find a playlist");
+        ui.add_space(4.0);
+
+        let row_height = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+        let list_height = (playlists.len() as f32 * row_height).min(MAX_LIST_HEIGHT);
+        let typed = search.to_lowercase();
+        let words: Vec<&str> = typed.split_whitespace().collect();
+        playlists.retain(|p| {
+            let name = p.name.to_lowercase();
+            words.iter().all(|word| name.contains(word))
         });
+        let is_entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        let mut chosen = playlists
+            .first()
+            .filter(|_| is_entered && !words.is_empty())
+            .cloned();
+        egui::ScrollArea::vertical()
+            .max_height(list_height)
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                if playlists.is_empty() {
+                    ui.label(egui::RichText::new("No playlist with that name").color(dim()));
+                }
+                for playlist in playlists {
+                    if ui.button(&playlist.name).clicked() {
+                        chosen = Some(playlist);
+                    }
+                }
+            });
+        self.playlist_search = search;
+        if let Some(playlist) = chosen {
+            self.send(Ask::AddToPlaylist {
+                playlist,
+                uris: uris.to_vec(),
+                allow_copies: false,
+            });
+            ui.close();
+        } else if ui.memory(|m| m.focused().is_none()) {
+            // Otherwise the next key would act on the songs behind the menu.
+            field.request_focus();
+        }
     }
 
     /// `key` is the songs' page, or empty. Returns whether to take the songs off that page.

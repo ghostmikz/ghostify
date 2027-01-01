@@ -1,4 +1,5 @@
 //! What the tests share.
+mod add_to_playlist;
 mod dialogs;
 mod dragging;
 mod keys;

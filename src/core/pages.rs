@@ -2,6 +2,7 @@
 use super::*;
 
 const SEARCH_BATCH_SIZE: usize = 10;
+const SONGS_PER_PAGE: usize = 50;
 /// Spotify refuses to search past this.
 const MAX_SEARCH_RESULTS: usize = 1000;
 
@@ -394,7 +395,45 @@ fn find_gaps(page: &Value, offset: usize) -> impl Iterator<Item = usize> {
         .map(move |(i, _)| offset + i)
 }
 
-async fn load_list_card(core: &Core, key: &str) -> Result<Card, ApiError> {
+/// The pages after the first one, in order, each with the position it starts at.
+fn load_more_songs(
+    core: &Core,
+    list: &str,
+    total: usize,
+) -> impl Stream<Item = (usize, Result<Value, ApiError>)> {
+    stream::iter((SONGS_PER_PAGE..total).step_by(SONGS_PER_PAGE))
+        .map(move |offset| async move {
+            let path = format!("{list}?limit={SONGS_PER_PAGE}&offset={offset}");
+            (offset, core.api.get(&path).await)
+        })
+        .buffered(3)
+}
+
+/// Reads a playlist without showing it.
+pub async fn load_all_songs(core: &Core, playlist: &str) -> Result<Vec<Track>, ApiError> {
+    let list = format!("/playlists/{}/items", uri_id(playlist));
+    let path = format!("{list}?limit={SONGS_PER_PAGE}&offset=0");
+    let first = core.api.get(&path).await?;
+    let total = first["total"].as_u64().unwrap_or(0) as usize;
+    let mut songs = parse_song_page(&first);
+    let mut pages = load_more_songs(core, &list, total);
+    while let Some((_, page)) = pages.next().await {
+        songs.extend(parse_song_page(&page?));
+    }
+    Ok(songs)
+}
+
+/// Whether a saved playlist still has the songs that Spotify has.
+pub fn is_current(saved: &Content, card: &Card) -> bool {
+    saved.done
+        && saved.error.is_none()
+        && !card.version.is_empty()
+        && saved.card.version == card.version
+        // Lists saved by older versions don't say where their gaps are.
+        && saved.tracks.len() + saved.gaps.len() == saved.card.count as usize
+}
+
+pub async fn load_list_card(core: &Core, key: &str) -> Result<Card, ApiError> {
     if key == "liked" {
         return Ok(Card::liked_songs());
     }
@@ -409,7 +448,6 @@ async fn load_track_list(
     saved: &Content,
     load_id: u64,
 ) -> Result<Option<Content>, ApiError> {
-    const PAGE: usize = 50;
     let liked = key == "liked";
     let base = if liked {
         "/me/tracks".to_owned()
@@ -417,14 +455,7 @@ async fn load_track_list(
         format!("/playlists/{}/items", uri_id(key))
     };
     let mut card = load_list_card(core, key).await?;
-    if !liked
-        && saved.done
-        && saved.error.is_none()
-        && !card.version.is_empty()
-        && saved.card.version == card.version
-        // Lists saved by older versions don't say where their gaps are.
-        && saved.tracks.len() + saved.gaps.len() == saved.card.count as usize
-    {
+    if !liked && is_current(saved, &card) {
         card.count = saved.card.count;
         return Ok((card != saved.card).then(|| Content {
             card,
@@ -433,7 +464,7 @@ async fn load_track_list(
     }
     let first = core
         .api
-        .get(&format!("{base}?limit={PAGE}&offset=0"))
+        .get(&format!("{base}?limit={SONGS_PER_PAGE}&offset=0"))
         .await?;
     let total = first["total"].as_u64().unwrap_or(0) as usize;
     let mut tracks = parse_song_page(&first);
@@ -450,7 +481,7 @@ async fn load_track_list(
     if !core.is_latest_load(key, load_id) {
         return Ok(None);
     }
-    let done = total <= PAGE;
+    let done = total <= SONGS_PER_PAGE;
     if is_first_load {
         core.send_news(News::Page(
             key.to_owned(),
@@ -462,13 +493,7 @@ async fn load_track_list(
             },
         ));
     }
-    let base = &base;
-    let mut pages = stream::iter((PAGE..total).step_by(PAGE))
-        .map(|offset| async move {
-            let path = format!("{base}?limit={PAGE}&offset={offset}");
-            (offset, core.api.get(&path).await)
-        })
-        .buffered(3);
+    let mut pages = load_more_songs(core, &base, total);
     while let Some((offset, page)) = pages.next().await {
         if !core.is_latest_load(key, load_id) {
             return Ok(None);

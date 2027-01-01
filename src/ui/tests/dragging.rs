@@ -83,7 +83,7 @@ fn songs_can_be_dragged_within_a_list_and_onto_others() {
     bench.drag(row(1), list(2));
     assert!(matches!(
         &bench.asked()[..],
-        [Ask::AddToPlaylist { playlist, uris }]
+        [Ask::AddToPlaylist { playlist, uris, allow_copies: false }]
             if playlist.uri == "spotify:playlist:1" && uris[..] == ["spotify:track:2"]
     ));
     bench.drag(row(1), list(0));
