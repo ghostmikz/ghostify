@@ -28,6 +28,45 @@ impl App {
             .map_or(position, |at| (at as f64 * length as f64) as u64)
     }
 
+    /// The length of the song, or how much of it is left. A click switches between them.
+    pub fn song_length(
+        &mut self,
+        ui: &mut Ui,
+        id: &str,
+        at: Pos2,
+        align: Align2,
+        position_ms: u64,
+        font: egui::FontId,
+        color: Color32,
+    ) {
+        let length_ms = self.playback.track.as_ref().map_or(0, |t| t.duration_ms);
+        let shows_left = self.settings.shows_time_left;
+        let text = if shows_left {
+            // In whole seconds, so that it changes together with the position.
+            let left = (length_ms / 1000).saturating_sub(position_ms / 1000);
+            format!("-{}", format_time(left * 1000))
+        } else {
+            format_time(length_ms)
+        };
+        let place = align.anchor_size(at, vec2(40.0, 18.0));
+        let label = if shows_left {
+            "Show the length"
+        } else {
+            "Show the time left"
+        };
+        let response = ui
+            .interact(place, Id::unique((id, "length")), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(label);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+        let color = if response.hovered() { fg() } else { color };
+        text_line(ui, at, align, 60.0, &text, font, color);
+        if response.clicked() {
+            self.settings.shows_time_left ^= true;
+            self.save_settings();
+        }
+    }
+
     pub fn start_seeking(&mut self, ui: &Ui, at: f32) {
         self.seeking = Some(at);
         self.seeking_in = ui.ctx().viewport_id();

@@ -21,8 +21,13 @@ impl App {
     }
 
     /// `view` is the part of the page that can be seen, and `page_height` the height of all of it.
-    pub fn song_mark(&mut self, ui: &mut Ui, view: Rect, page_height: f32) {
-        self.goes_to_playing_song = false;
+    pub fn song_mark(&mut self, ui: &mut Ui, key: &str, view: Rect, page_height: f32) {
+        // The song may be in a part that is still loading. By then a jump would only disturb someone
+        // who already scrolls or clicks.
+        let may_come = self.song_mark_y.is_none()
+            && self.pages.get(key).is_none_or(|page| !page.done)
+            && !ui.input(|i| i.pointer.any_pressed() || i.events.iter().any(is_wheel));
+        self.goes_to_playing_song &= may_come;
         let (Some(mark_y), Some(track)) = (self.song_mark_y.take(), &self.playback.track) else {
             return;
         };
@@ -53,4 +58,8 @@ impl App {
             ui.ctx().request_repaint();
         }
     }
+}
+
+fn is_wheel(event: &egui::Event) -> bool {
+    matches!(event, egui::Event::MouseWheel { .. })
 }

@@ -437,18 +437,7 @@ impl App {
         let mut y = area.top();
         let (big, small) = if full { (36.0, 21.0) } else { (21.0, 15.5) };
         if full {
-            let from = self
-                .playback_source()
-                .map_or("Now playing".to_owned(), |s| format!("Playing from {s}"));
-            text_line(
-                ui,
-                pos2(x, y),
-                Align2::LEFT_TOP,
-                width,
-                &from,
-                medium(14.0),
-                white(0.75),
-            );
+            self.playing_from(ui, pos2(x, y), width);
             y += 28.0;
         }
         let names = width - 78.0;
@@ -492,7 +481,7 @@ impl App {
         } else {
             y += 22.0;
         }
-        self.seek_and_transport(ui, id, pos2(x, y), width, track.duration_ms, full);
+        self.seek_and_transport(ui, id, pos2(x, y), width, full);
     }
 
     /// `sizes` are the smallest and the largest size of its letters.
@@ -545,15 +534,7 @@ impl App {
         }
     }
 
-    fn seek_and_transport(
-        &mut self,
-        ui: &mut Ui,
-        id: &str,
-        at: Pos2,
-        width: f32,
-        length_ms: u64,
-        full: bool,
-    ) {
+    fn seek_and_transport(&mut self, ui: &mut Ui, id: &str, at: Pos2, width: f32, full: bool) {
         let Pos2 { x, mut y } = at;
         let position = self.seek_bar(
             ui,
@@ -569,12 +550,12 @@ impl App {
             medium(12.5),
             white(0.6),
         );
-        text_line(
+        self.song_length(
             ui,
+            id,
             pos2(x + width, y + 14.0),
             Align2::RIGHT_TOP,
-            80.0,
-            &format_time(length_ms),
+            position,
             medium(12.5),
             white(0.6),
         );

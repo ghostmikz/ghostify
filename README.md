@@ -63,7 +63,7 @@ You need **Spotify Premium**. The Windows and Mac versions are new and still bei
 
 <img src="docs/readme/player.webp" width="100%" alt="The full player: a spinning record, lyrics that follow the song and a visualizer, changing colour with each album">
 
-Lyrics follow the song, word by word if their times are known, and clicking a line jumps to it. The record turns while the music plays, and you can pick up the needle and put it down anywhere in the song.
+Lyrics follow the song, word by word if their times are known, and clicking a line jumps to it. If they come too early or too late for a song, buttons below them put that right. The record turns while the music plays, and you can pick up the needle and put it down anywhere in the song.
 
 <br>
 

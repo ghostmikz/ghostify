@@ -320,3 +320,124 @@ fn the_name_of_a_song_fades_in_the_mini_player_too() {
         }
     }
 }
+
+/// Plays a song from a list and clicks "Playing from ..." in the full player.
+fn open_source(bench: &mut Bench, context: &str, song: &str) {
+    bench.app.playback.track = Some(Track {
+        uri: song.into(),
+        duration_ms: 200_000,
+        ..Default::default()
+    });
+    bench.app.playback.context = context.into();
+    bench.app.side_panel = Side::None;
+    bench.app.player_open = true;
+    bench.settle();
+    // The player still slides into its place after the first one.
+    bench.settle();
+    bench.click("playing-from");
+    assert!(!bench.app.player_open);
+}
+
+#[test]
+fn the_list_a_song_plays_from_opens_at_that_song() {
+    let mut bench = Bench::new();
+    bench.app.filter = "nothing has this name".into();
+    open_source(&mut bench, "spotify:playlist:0", "spotify:track:30");
+    bench.settle();
+    assert_eq!(bench.app.page(), "spotify:playlist:0");
+    let row = Id::unique(("row", "spotify:playlist:0", 30_usize));
+    assert!(bench.ctx.read_response(row).is_some());
+}
+
+/// Opens a list at its song 130, of which only the first 100 have loaded. Returns whether it goes
+/// there when the others arrive, after the user did something else.
+fn goes_to_a_late_song(meanwhile: fn(&mut Bench)) -> bool {
+    let mut bench = Bench::new();
+    let key = "spotify:playlist:1";
+    open_source(&mut bench, key, "spotify:track:130");
+    assert_eq!(bench.app.page(), key);
+    let songs = |range: std::ops::Range<usize>| -> Vec<Track> {
+        let song = |n| Track {
+            uri: format!("spotify:track:{n}"),
+            name: format!("Song {n}"),
+            ..Default::default()
+        };
+        range.map(song).collect()
+    };
+    let first = Content {
+        card: bench.app.playlists[1].clone(),
+        tracks: songs(0..100),
+        ..Default::default()
+    };
+    let ctx = bench.ctx.clone();
+    bench.app.handle_news(&ctx, News::Page(key.into(), first));
+    bench.settle();
+    meanwhile(&mut bench);
+    bench.settle();
+    let others = News::MoreTracks(key.into(), songs(100..200), true);
+    bench.app.handle_news(&ctx, others);
+    bench.settle();
+    bench.settle();
+    assert!(!bench.app.goes_to_playing_song);
+    let row = Id::unique(("row", key, 130_usize));
+    bench.ctx.read_response(row).is_some()
+}
+
+#[test]
+fn a_list_goes_to_the_playing_song_once_that_part_has_loaded() {
+    assert!(goes_to_a_late_song(|_| {}));
+}
+
+#[test]
+fn a_list_stays_where_the_user_went_while_it_loaded() {
+    let turn_wheel = |bench: &mut Bench| {
+        bench.step(vec![egui::Event::PointerMoved(row(2))]);
+        bench.step(vec![egui::Event::MouseWheel {
+            source: egui::MouseWheelSource::Wheel,
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -60.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Default::default(),
+        }]);
+    };
+    assert!(!goes_to_a_late_song(turn_wheel));
+    assert!(!goes_to_a_late_song(|bench| {
+        let x = bench.size.x - 6.0;
+        bench.drag(pos2(x, 90.0), pos2(x, 300.0));
+    }));
+    assert!(!goes_to_a_late_song(|bench| bench.drag(row(2), row(2))));
+}
+
+#[test]
+fn a_radio_has_no_page_to_open() {
+    let mut bench = Bench::new();
+    play_a_song(&mut bench);
+    bench.app.playback.context = "spotify:station:track:0".into();
+    bench.app.side_panel = Side::None;
+    bench.app.player_open = true;
+    bench.settle();
+    assert!(bench.shows("Playing from a radio"));
+    let link = Id::unique("playing-from");
+    assert!(bench.ctx.read_response(link).is_none());
+}
+
+#[test]
+fn a_click_on_the_length_shows_the_time_left() {
+    for (player_open, id) in [(false, "bar"), (true, "np")] {
+        let mut bench = Bench::new();
+        play_a_song(&mut bench);
+        bench.app.playback.playing = false;
+        bench.app.playback.position_ms = 65_900;
+        bench.app.side_panel = Side::None;
+        bench.app.player_open = player_open;
+        bench.settle();
+        bench.asked();
+        assert!(bench.shows("1:05") && bench.shows("3:20"));
+        bench.click((id, "length"));
+        assert!(bench.shows("-2:15") && !bench.shows("3:20"));
+        assert!(bench.app.settings.shows_time_left);
+        bench.click((id, "length"));
+        assert!(bench.shows("3:20"));
+        assert!(bench.asked().is_empty(), "the song stays where it is");
+    }
+}

@@ -4,7 +4,9 @@ mod buttons;
 mod full;
 mod look_menu;
 mod lyrics;
+mod lyrics_timing;
 mod mini;
+mod playing_from;
 mod queue;
 mod song_fade;
 mod sung;
@@ -83,26 +85,6 @@ impl App {
         let result = texture.id();
         ctx.data_mut(|d| d.insert_temp(id, texture));
         result
-    }
-
-    pub fn playback_source(&self) -> Option<String> {
-        let track = self.playback.track.as_ref()?;
-        if is_radio(&self.playback.context) {
-            // The player only reports the radio's address, so one started elsewhere has no name.
-            let started = self.radio.as_ref();
-            let known = started.filter(|(uri, _)| *uri == self.playback.context);
-            return Some(known.map_or("a radio".into(), |(_, seed)| format!("{seed} Radio")));
-        }
-        self.playlists
-            .iter()
-            .find(|p| p.uri == self.playback.context)
-            .map(|p| p.name.clone())
-            .or_else(|| match uri_kind(&self.playback.context) {
-                "collection" => Some("Liked Songs".into()),
-                "album" => Some(track.album.name.clone()),
-                "artist" => Some(track.artists.first()?.name.clone()),
-                _ => None,
-            })
     }
 
     /// Cross-fades when the song changes.

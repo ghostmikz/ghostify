@@ -186,7 +186,6 @@ impl App {
 
     fn bar_seek(&mut self, ui: &mut Ui, seek: Rect) {
         let at = self.seek_bar(ui, "bar-seek", seek);
-        let length = self.playback.track.as_ref().map_or(0, |t| t.duration_ms);
         text_line(
             ui,
             pos2(seek.left() - 10.0, seek.center().y),
@@ -196,12 +195,12 @@ impl App {
             medium(11.5),
             bar_ink(),
         );
-        text_line(
+        self.song_length(
             ui,
+            "bar",
             pos2(seek.right() + 10.0, seek.center().y),
             Align2::LEFT_CENTER,
-            50.0,
-            &format_time(length),
+            at,
             medium(11.5),
             bar_ink(),
         );

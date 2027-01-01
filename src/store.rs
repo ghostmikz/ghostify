@@ -3,6 +3,7 @@
 use crate::platform::{self, private_dir};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
+    collections::BTreeMap,
     io::Write,
     path::{Path, PathBuf},
 };
@@ -237,6 +238,10 @@ pub struct Settings {
     pub keep_playing: bool,
     /// Compensates for Bluetooth speakers with a delay.
     pub lyrics_offset_ms: i64,
+    /// Added to that for songs whose lyrics have the wrong times, by the song's URI.
+    pub song_lyrics_offsets_ms: BTreeMap<String, i64>,
+    /// The player shows how much of the song is left instead of its length.
+    pub shows_time_left: bool,
     pub player_key_saved: bool,
     pub look: Look,
     pub wax_color: WaxColor,
@@ -263,6 +268,8 @@ impl Default for Settings {
             normalize: true,
             keep_playing: true,
             lyrics_offset_ms: 0,
+            song_lyrics_offsets_ms: BTreeMap::new(),
+            shows_time_left: false,
             player_key_saved: false,
             look: Look::Cover,
             wax_color: WaxColor::Black,

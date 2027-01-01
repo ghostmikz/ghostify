@@ -75,6 +75,7 @@ impl App {
                 self.query.clear();
                 self.playlists.clear();
                 self.liked.clear();
+                self.goes_to_playing_song = false;
             }
             News::SignInFailed(why) => {
                 self.signing_in = false;

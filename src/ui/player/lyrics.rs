@@ -109,7 +109,12 @@ impl App {
             }
             Some(Ok(None)) => note(ui, "No lyrics for this song."),
             Some(Ok(Some(l))) if l.instrumental => note(ui, "This one's instrumental."),
-            Some(Ok(Some(l))) => self.lyric_lines(ui, area, l),
+            Some(Ok(Some(l))) => {
+                self.lyric_lines(ui, area, l);
+                if l.synced {
+                    self.song_lyrics_timing(ui, area);
+                }
+            }
         }
         self.lyrics = Some((uri, state));
     }
@@ -117,7 +122,7 @@ impl App {
     fn lyrics_time(&self) -> u64 {
         // Show lines slightly early; it reads as in sync.
         self.position()
-            .saturating_add_signed(120 - self.settings.lyrics_offset_ms)
+            .saturating_add_signed(120 - self.total_lyrics_offset_ms())
     }
 
     fn current_line(&self, lyrics: &Lyrics) -> Option<usize> {
@@ -212,7 +217,7 @@ impl App {
                     self.seek(
                         lyrics.lines[i]
                             .0
-                            .saturating_add_signed(self.settings.lyrics_offset_ms),
+                            .saturating_add_signed(self.total_lyrics_offset_ms()),
                     );
                 }
             }

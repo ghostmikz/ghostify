@@ -25,6 +25,13 @@ impl App {
         self.reload_page(key);
     }
 
+    /// The page scrolls to the song as soon as that part of it has loaded.
+    pub fn open_page_at_playing_song(&mut self, key: &str) {
+        self.open_page(key);
+        self.filter.clear();
+        self.goes_to_playing_song = true;
+    }
+
     pub fn reload_page(&mut self, key: &str) {
         if matches!(key, "settings" | "search") {
             return;
@@ -103,6 +110,7 @@ impl App {
     }
 
     fn reset_page_view(&mut self) {
+        self.goes_to_playing_song = false;
         self.filter.clear();
         self.sort = None;
         self.selection = Default::default();

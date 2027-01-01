@@ -111,3 +111,111 @@ fn the_letters_take_up_a_limited_space() {
     assert_eq!(limit(Some(2048)), Some(2048), "an old graphics chip");
     assert_eq!(limit(None), None, "egui keeps the one it knows");
 }
+
+/// Holds a button below the lyrics for some frames. They only show while the pointer is there, left
+/// and right of how far the words are moved.
+fn hold_timing_button(bench: &mut Bench, now: &str, side: f32, frames: usize) {
+    let lyrics = middle_of(bench, "one two");
+    bench.step(vec![egui::Event::PointerMoved(lyrics)]);
+    for _ in 0..5 {
+        bench.step(vec![]);
+    }
+    let at = middle_of(bench, now) + vec2(44.0 * side, 0.0);
+    bench.step(vec![egui::Event::PointerMoved(at)]);
+    bench.button(at, true);
+    for _ in 0..frames {
+        bench.step(vec![]);
+    }
+    bench.button(at, false);
+}
+
+#[test]
+fn the_words_of_one_song_can_be_moved() {
+    let mut bench = Bench::new();
+    bench.app.settings.lyrics_offset_ms = 300;
+    sing(&mut bench, 10_500, false);
+    bench.settle();
+    assert!(!bench.shows("+0.0 s"), "only while the pointer is there");
+    hold_timing_button(&mut bench, "+0.0 s", 1.0, 0);
+    hold_timing_button(&mut bench, "+0.1 s", 1.0, 0);
+    assert_eq!(bench.app.total_lyrics_offset_ms(), 500);
+    hold_timing_button(&mut bench, "+0.2 s", -1.0, 0);
+    assert_eq!(bench.app.total_lyrics_offset_ms(), 400);
+    assert_eq!(bench.app.settings.lyrics_offset_ms, 300);
+
+    let song = bench.app.playback.track.as_mut().unwrap();
+    song.uri = "spotify:track:2".into();
+    assert_eq!(bench.app.total_lyrics_offset_ms(), 300, "another song");
+    sing(&mut bench, 10_500, false);
+    assert_eq!(
+        bench.app.total_lyrics_offset_ms(),
+        400,
+        "the first one again"
+    );
+
+    hold_timing_button(&mut bench, "+0.1 s", 0.0, 0);
+    assert!(bench.app.settings.song_lyrics_offsets_ms.is_empty());
+    assert!(bench.shows("+0.0 s"));
+}
+
+#[test]
+fn words_that_are_moved_later_light_up_later() {
+    let mut bench = Bench::new();
+    let [as_written, moved] = [0, 2000].map(|offset_ms| {
+        let song = "spotify:track:1".to_owned();
+        let offsets = &mut bench.app.settings.song_lyrics_offsets_ms;
+        offsets.insert(song, offset_ms);
+        sing(&mut bench, 12_500, false);
+        for _ in 0..30 {
+            bench.step(vec![]);
+        }
+        brightness(&mut bench)
+    });
+    let [first, last] = as_written;
+    assert!(first == last && first > 200, "{as_written:?}");
+    let [first, last] = moved;
+    assert!(first > last + 80, "only the first word: {moved:?}");
+}
+
+#[test]
+fn holding_a_timing_button_moves_the_words_further() {
+    let mut bench = Bench::new();
+    sing(&mut bench, 10_500, false);
+    bench.settle();
+    // Two seconds, of which the first 0.4 only count once.
+    hold_timing_button(&mut bench, "+0.0 s", -1.0, 40);
+    let moved = bench.app.total_lyrics_offset_ms();
+    assert!((-2300..=-1900).contains(&moved), "{moved}");
+    bench.settle();
+    assert_eq!(bench.app.total_lyrics_offset_ms(), moved);
+}
+
+#[test]
+fn holding_a_timing_button_at_the_limit_saves_nothing() {
+    let mut bench = Bench::new();
+    sing(&mut bench, 10_500, false);
+    let song = "spotify:track:1".to_owned();
+    let offsets = &mut bench.app.settings.song_lyrics_offsets_ms;
+    offsets.insert(song, 15_000);
+    bench.settle();
+    bench.app.sent_asks.take();
+    hold_timing_button(&mut bench, "+15.0 s", 1.0, 40);
+    assert_eq!(bench.app.total_lyrics_offset_ms(), 15_000);
+    assert!(bench.app.sent_asks.take().is_empty());
+}
+
+#[test]
+fn lyrics_without_times_have_no_timing() {
+    let mut bench = Bench::new();
+    sing(&mut bench, 0, false);
+    if let Some((_, Some(Ok(Some(lyrics))))) = &mut bench.app.lyrics {
+        lyrics.synced = false;
+    }
+    bench.settle();
+    let lyrics = middle_of(&mut bench, "one two");
+    bench.step(vec![egui::Event::PointerMoved(lyrics)]);
+    for _ in 0..5 {
+        bench.step(vec![]);
+    }
+    assert!(!bench.shows("+0.0 s"));
+}

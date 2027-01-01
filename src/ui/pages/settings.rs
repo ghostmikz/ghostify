@@ -165,7 +165,7 @@ impl App {
         let rect = setting_row(
             ui,
             "Lyrics timing",
-            "If the words come too early on a Bluetooth speaker, move them later.",
+            "For every song. If the words come too early on a Bluetooth speaker, move them later.",
             132.0,
         );
         let y = rect.center().y;

@@ -86,7 +86,7 @@ impl App {
                 }
                 allocate_space(ui, 28.0);
             });
-            self.song_mark(ui, scrolled.inner_rect, scrolled.content_size.y);
+            self.song_mark(ui, &key, scrolled.inner_rect, scrolled.content_size.y);
             let further = std::mem::take(&mut self.scroll_further);
             if further != 0.0 {
                 let furthest = (scrolled.content_size.y - scrolled.inner_rect.height()).max(0.0);
