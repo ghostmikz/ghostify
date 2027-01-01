@@ -1,5 +1,6 @@
 //! Presses everything at random, to find what breaks.
 use super::*;
+use crate::core::ArtistStats;
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 
 const KEYS: [Key; 17] = [
@@ -179,6 +180,11 @@ fn random_page(app: &App, rng: &mut StdRng, tracks: Vec<Track>) -> News {
         version: "v".into(),
         ..Default::default()
     };
+    let stats = rng.random_bool(0.5).then(|| ArtistStats {
+        monthly_listeners: rng.random(),
+        plays: tracks.iter().map(|t| (t.uri.clone(), 1_000)).collect(),
+        ..Default::default()
+    });
     News::Page(
         key,
         Content {
@@ -193,6 +199,7 @@ fn random_page(app: &App, rng: &mut StdRng, tracks: Vec<Track>) -> News {
                 uri: "forgotten".into(),
                 ..named_card("forgotten", 0)
             }),
+            stats,
         },
     )
 }

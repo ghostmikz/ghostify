@@ -1,4 +1,5 @@
 //! Home, search, the library, playlists, albums, artists and settings.
+mod artist;
 mod cards;
 mod header;
 mod loading;
@@ -13,13 +14,14 @@ mod top_picks;
 
 use super::*;
 use crate::platform::{COMMAND_KEY, TRAY_PLACE};
+use artist::listeners_text;
 pub use cards::TILE_RADIUS;
 use cards::{TILE_GAP, shelf_columns};
 pub use header::HEADER_RADIUS;
 use header::*;
 use replay::top_song_card;
 use search::BEST_RESULTS;
-use songs::{ROW_HEIGHT, song_columns, song_heading};
+use songs::{ROW_HEIGHT, SongColumns, song_columns, song_heading};
 pub use songs::{RowOrder, Sort};
 use top_picks::{PICK_GAP, pick_columns, pick_size};
 #[cfg(test)]

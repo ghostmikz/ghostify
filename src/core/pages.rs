@@ -54,7 +54,7 @@ pub async fn load_page(core: Core, key: String) {
         _ if key.starts_with("search:") => load_search(&core, &key[7..]).await,
         "playlist" => load_track_list(&core, &key, &saved, load_id).await,
         "album" => load_album(&core, &key).await,
-        "artist" => load_artist(&core, &key).await,
+        "artist" => load_artist(&core, &key, &saved, load_id).await,
         _ if key == "liked" => load_track_list(&core, &key, &saved, load_id).await,
         _ => Ok(None),
     };
@@ -91,7 +91,7 @@ pub async fn load_page(core: Core, key: String) {
     }
 }
 
-fn parse_cards(list: &Value) -> Vec<Card> {
+pub fn parse_cards(list: &Value) -> Vec<Card> {
     let mut seen = HashSet::new();
     list.as_array()
         .into_iter()
@@ -363,67 +363,6 @@ async fn load_album(core: &Core, uri: &str) -> Result<Option<Content>, ApiError>
     Ok(Some(Content {
         card,
         tracks,
-        done: true,
-        ..Default::default()
-    }))
-}
-
-pub async fn artist_top_tracks(core: &Core, uri: &str, name: &str) -> Vec<Track> {
-    let mut songs = core
-        .api
-        .get(&format!("/artists/{}/top-tracks", uri_id(uri)))
-        .await
-        .map(|p| parse_tracks(&p["tracks"]))
-        .unwrap_or_default();
-    if songs.is_empty() {
-        // Newer client IDs can't request top songs, but they can search.
-        let query = format!("artist:\"{name}\"");
-        let found = core
-            .api
-            .get(&format!(
-                "/search?q={}&type=track&limit=10",
-                urlencoding::encode(&query)
-            ))
-            .await
-            .unwrap_or_default();
-        songs = parse_tracks(&found["tracks"]["items"]);
-        songs.retain(|t| t.artists.iter().any(|a| a.uri == uri));
-    }
-    songs
-}
-
-async fn load_artist(core: &Core, uri: &str) -> Result<Option<Content>, ApiError> {
-    let api = &core.api;
-    let value = api.get(&format!("/artists/{}", uri_id(uri))).await?;
-    let card = Card::from_api(&value).unwrap_or_default();
-    let records = format!(
-        "/artists/{}/albums?include_groups=album,single&limit=10",
-        uri_id(uri)
-    );
-    let (songs, records) =
-        tokio::join!(artist_top_tracks(core, uri, &card.name), api.get(&records));
-    let mut records = records.unwrap_or_default();
-    let mut all = records["items"].as_array().cloned().unwrap_or_default();
-    while records["next"].is_string() && all.len() < 60 {
-        records = api
-            .get(&format!(
-                "/artists/{}/albums?include_groups=album,single&limit=10&offset={}",
-                uri_id(uri),
-                all.len()
-            ))
-            .await
-            .unwrap_or_default();
-        all.extend(records["items"].as_array().cloned().unwrap_or_default());
-    }
-    let (singles, albums): (Vec<_>, Vec<_>) =
-        all.into_iter().partition(|a| a["album_type"] == "single");
-    Ok(Some(Content {
-        card,
-        tracks: songs,
-        shelves: non_empty_shelves(vec![
-            ("Albums", parse_cards(&Value::Array(albums))),
-            ("Singles and EPs", parse_cards(&Value::Array(singles))),
-        ]),
         done: true,
         ..Default::default()
     }))

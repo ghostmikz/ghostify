@@ -1,6 +1,7 @@
 //! Runs everything that waits on the network or the player, off the UI thread. The window sends an
 //! [`Ask`] and hears back through [`News`].
 mod account;
+mod artist;
 mod autoplay;
 mod devices;
 mod forgotten;
@@ -27,10 +28,13 @@ use crate::{
     store::{self, Dirs, Settings},
 };
 use account::*;
+pub use artist::ArtistStats;
+use artist::*;
 use autoplay::*;
 use devices::*;
 use forgotten::*;
 use futures_util::{StreamExt, stream};
+use jiff::ZonedDateTime;
 pub use new_releases::NEW_RELEASES;
 use new_releases::*;
 use pages::*;
@@ -203,6 +207,8 @@ pub struct Content {
     pub more_from: Option<usize>,
     /// Only on Home: the card that opens Forgotten Songs.
     pub forgotten: Option<Card>,
+    /// Only on artist pages.
+    pub stats: Option<ArtistStats>,
 }
 
 struct Shared {
@@ -263,6 +269,10 @@ impl Shared {
         } else {
             News::Toast(error.to_string())
         });
+    }
+
+    fn now(&self) -> ZonedDateTime {
+        ZonedDateTime::try_from((self.clock)()).unwrap_or_else(|_| ZonedDateTime::now())
     }
 
     fn page_path(&self, key: &str) -> PathBuf {

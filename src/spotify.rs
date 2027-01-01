@@ -21,6 +21,7 @@ use tokio::{
 pub const REDIRECT: &str = "http://127.0.0.1:8989/login";
 const PORT: u16 = 8989;
 const API: &str = "https://api.spotify.com/v1";
+const WEBSITE: &str = "https://open.spotify.com";
 const TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
 const SCOPES: &str = "\
     ugc-image-upload playlist-modify-private playlist-modify-public playlist-read-collaborative \
@@ -106,6 +107,7 @@ pub struct Spotify {
     request_slots: Arc<Semaphore>,
     api: String,
     accounts: String,
+    pub website: String,
 }
 
 impl Spotify {
@@ -122,6 +124,7 @@ impl Spotify {
             request_slots: Arc::new(Semaphore::new(4)),
             api: API.into(),
             accounts: TOKEN_URL.into(),
+            website: WEBSITE.into(),
         })
     }
 
@@ -130,6 +133,7 @@ impl Spotify {
         Self {
             api: address.into(),
             accounts: format!("{address}/token"),
+            website: address.into(),
             ..Self::new().unwrap()
         }
     }

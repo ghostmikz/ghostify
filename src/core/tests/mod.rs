@@ -1,5 +1,6 @@
 //! What the tests share.
 mod account;
+mod artist;
 mod devices;
 mod gaps;
 mod new_releases;
@@ -52,7 +53,10 @@ async fn answer_request(
             .count()
     };
     let (code, value) = answer(&line, body, times);
-    let value = value.to_string();
+    let value = match value {
+        Value::String(html) => html,
+        json => json.to_string(),
+    };
     let response = format!(
         "HTTP/1.1 {code} X\r\nRetry-After: 1\r\nConnection: close\r\n\
                      Content-Length: {}\r\n\r\n{value}",

@@ -196,7 +196,17 @@ impl App {
         let [album_artist_y, subtitle_y, facts_y] = [(28.0, 80.0), (38.0, 90.0), (58.0, 116.0)]
             .map(|(small, full)| top + egui::lerp(small..=full, growth));
         let subtitle_font = medium(egui::lerp(14.0..=16.0, growth).round());
-        if uri_kind(key) != "artist" {
+        if uri_kind(key) == "artist" {
+            text_line(
+                ui,
+                pos2(x, subtitle_y),
+                Align2::LEFT_CENTER,
+                width,
+                &listeners_text(page).unwrap_or_default(),
+                subtitle_font,
+                overlay(0.75),
+            );
+        } else {
             let artists = album_artists(page);
             if uri_kind(key) == "album" && !artists.is_empty() {
                 let (id, at) = (Id::unique("album"), pos2(x, album_artist_y));

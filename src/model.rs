@@ -390,6 +390,19 @@ fn parse_named(value: &Value) -> Named {
     }
 }
 
+/// Puts a comma after every third digit from the end.
+pub fn format_count(count: u64) -> String {
+    let digits = count.to_string();
+    let mut text = String::new();
+    for (i, digit) in digits.char_indices() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
 pub fn format_time(ms: u64) -> String {
     let seconds = ms / 1000;
     if seconds >= 3600 {
@@ -408,6 +421,12 @@ pub fn format_time(ms: u64) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn counts_have_a_comma_after_every_third_digit() {
+        let counts = [0, 999, 1_000, 30_243, 3_345_789_786].map(format_count);
+        assert_eq!(counts, ["0", "999", "1,000", "30,243", "3,345,789,786"]);
+    }
 
     #[test]
     fn soloist_state_moves_on_with_the_clock_but_never_past_the_end() {

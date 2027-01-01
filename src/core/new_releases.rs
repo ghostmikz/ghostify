@@ -1,6 +1,6 @@
 //! New Releases: what the artists the user follows brought out lately.
 use super::*;
-use jiff::{ToSpan, ZonedDateTime};
+use jiff::ToSpan;
 
 pub const NEW_RELEASES: &str = "releases";
 const MOST_RELEASES: usize = 30;
@@ -42,7 +42,7 @@ pub async fn load_new_releases(core: &Core) -> Result<Option<Content>, ApiError>
     let _only_one = core.release_check.lock().await;
     let artists = load_followed_artists(core).await?;
     let artists: Vec<&str> = artists.iter().filter_map(|a| a["uri"].as_str()).collect();
-    let now = ZonedDateTime::try_from((core.clock)()).unwrap_or_else(|_| ZonedDateTime::now());
+    let now = core.now();
     let today = now.date().to_string();
     let oldest = now.date().saturating_sub(NEW_FOR_DAYS.days()).to_string();
     let file = core.page_path("releases:artists");

@@ -185,6 +185,8 @@ pub struct App {
     dragged: Option<DraggedTracks>,
     drop_target: Option<DropTarget>,
     can_reorder: bool,
+    /// The songs with a known play count on the artist page being drawn.
+    play_counts: Vec<(String, u64)>,
     reorder_pending: bool,
     devices: Option<Vec<Device>>,
     route: Option<Device>,
@@ -331,6 +333,7 @@ impl App {
             dragged: None,
             drop_target: None,
             can_reorder: false,
+            play_counts: vec![],
             reorder_pending: false,
             devices: None,
             route: None,

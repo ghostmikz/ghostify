@@ -22,6 +22,7 @@ pub struct RowOrder {
 pub struct SongColumns {
     pub names: f32,
     pub album: f32,
+    pub album_end: f32,
     pub time: f32,
     pub album_shown: f32,
 }
@@ -67,6 +68,7 @@ impl App {
             .split_whitespace()
             .map(str::to_owned)
             .collect();
+        self.play_counts = page.stats.as_ref().map_or(vec![], |s| s.plays.clone());
         // Reordering needs the full, unsorted list.
         self.can_reorder = list
             && words.is_empty()
@@ -346,7 +348,7 @@ impl App {
             .is_some_and(|t| t.uri == track.uri);
         let y = rect.center().y;
         let album = uri_kind(key) == "album";
-        let columns = song_columns(ui.ctx(), rect.left(), rect.right(), album);
+        let mut columns = song_columns(ui.ctx(), rect.left(), rect.right(), album);
         let names = columns.names;
         let shown_number = 1 + if key.starts_with("replay:") { row } else { at };
         let number = pos2(rect.left() + 20.0, y);
@@ -360,6 +362,7 @@ impl App {
             );
         }
         self.row_names(ui, id, track, pos2(names, y), columns.album - 16.0, current);
+        self.row_plays(ui, key, track, &mut columns, y);
         self.row_details(ui, id, track, &columns, y, key == "liked");
         if over || egui::Popup::is_id_open(ui.ctx(), id.with("menu")) {
             let more = self.icon_button(
@@ -408,7 +411,7 @@ impl App {
                 ui,
                 id.with("album"),
                 pos2(columns.album, y - 8.0),
-                time - 66.0 - columns.album,
+                columns.album_end - columns.album,
                 &track.album.name,
                 regular(13.5),
                 fade(dim(), columns.album_shown),
@@ -585,6 +588,7 @@ pub fn song_columns(ctx: &egui::Context, left: f32, right: f32, album: bool) -> 
     SongColumns {
         names,
         album: egui::lerp(names_end..=egui::lerp(names..=names_end, 0.55), album_shown),
+        album_end: time - 66.0,
         time,
         album_shown,
     }

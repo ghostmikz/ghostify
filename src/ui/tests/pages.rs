@@ -1,5 +1,6 @@
 //! Tests of the pages and of search.
 use super::*;
+use crate::core::ArtistStats;
 
 #[test]
 fn a_delayed_sign_in_says_why_instead_of_loading() {
@@ -370,4 +371,37 @@ fn new_releases_go_below_recently_played_and_open() {
     bench.click_id(id.with("spotify:album:New Releases"));
     assert_eq!(bench.app.page(), "spotify:album:New Releases");
     assert!(bench.app.pages.contains_key(NEW_RELEASES));
+}
+
+#[test]
+fn an_artist_has_monthly_listeners_and_play_counts() {
+    let mut bench = Bench::new();
+    let key = "spotify:artist:0";
+    let mut page = bench.app.pages["spotify:playlist:0"].clone();
+    page.card = Card {
+        uri: key.into(),
+        name: "Artist 0".into(),
+        ..Default::default()
+    };
+    page.tracks[1].album.name = "A very long name ".repeat(20);
+    page.stats = Some(ArtistStats {
+        monthly_listeners: 47_464_489,
+        plays: vec![("spotify:track:1".into(), 3_345_789_786)],
+        ..Default::default()
+    });
+    bench.app.pages.insert(key.into(), page);
+    bench.app.open_page(key);
+    bench.settle();
+    assert!(bench.shows("47,464,489 monthly listeners"));
+    assert!(bench.shows("3,345,789,786"));
+    assert!(!bench.cut_off().iter().any(|text| text.starts_with("3,")));
+
+    bench.app.open_page("spotify:playlist:0");
+    bench.settle();
+    assert!(!bench.shows("3,345,789,786"), "only on artist pages");
+
+    bench.app.pages.get_mut(key).unwrap().stats = None;
+    bench.app.open_page(key);
+    bench.settle();
+    assert!(bench.shows("Artist 0") && !bench.shows("3,345,789,786"));
 }

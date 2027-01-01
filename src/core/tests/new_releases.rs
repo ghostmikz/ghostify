@@ -5,7 +5,7 @@ use jiff::{ToSpan, civil::Date, tz::TimeZone};
 const TODAY: &str = "2027-01-01";
 
 /// Sets the time to noon, `days` after [`TODAY`].
-fn set_day(core: &mut Core, days: i32) {
+pub fn set_day(core: &mut Core, days: i32) {
     let day = TODAY.parse::<Date>().unwrap() + days.days();
     let noon = day.at(12, 0, 0, 0);
     let seconds = TimeZone::system().to_timestamp(noon).unwrap().as_second();
