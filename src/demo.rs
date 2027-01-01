@@ -1,7 +1,7 @@
 //! Demo mode with fake data, for viewing every screen without an account. `ghostify --demo <folder
 //! with 1.png to 4.png> <folder for screenshots> [scene,scene]`
 use crate::{
-    core::{Account, Content},
+    core::{Account, Content, NEW_RELEASES},
     lyrics::{self, Lyrics},
     model::*,
     store::{Dirs, Settings, Visualizer},
@@ -163,9 +163,9 @@ impl Pretend {
         };
         match name {
             "forgotten" => vec![(forgotten.uri.clone(), page(forgotten, tracks, vec![]))],
-            "home" | "dialog" | "failed" | "update" | "editplaylist" => vec![(
-                "home".into(),
-                Content {
+            "home" | "dialog" | "failed" | "update" | "editplaylist" => {
+                let releases = cards.iter().rev().cloned().collect();
+                let home = Content {
                     forgotten: Some(forgotten),
                     ..page(
                         Card::default(),
@@ -175,8 +175,15 @@ impl Pretend {
                             ("Your Artists", artists.clone()),
                         ],
                     )
-                },
-            )],
+                };
+                vec![
+                    (
+                        NEW_RELEASES.into(),
+                        page(Card::default(), &[], vec![("New Releases", releases)]),
+                    ),
+                    ("home".into(), home),
+                ]
+            }
             "playlist" | "select" | "queue" | "drag" | "dragto" => vec![(
                 playlists[0].uri.clone(),
                 page(

@@ -328,3 +328,46 @@ fn the_forgotten_songs_card_opens_a_list_that_plays_in_its_own_order() {
     assert_eq!((context.as_str(), around.len()), ("", 28));
     assert_eq!(around[0], "spotify:track:12");
 }
+
+#[test]
+fn new_releases_go_below_recently_played_and_open() {
+    let mut bench = Bench::new();
+    let ctx = bench.ctx.clone();
+    let shelf = |name: &str| {
+        let card = Card {
+            uri: format!("spotify:album:{name}"),
+            name: format!("{name} album"),
+            ..Default::default()
+        };
+        (name.to_owned(), vec![card])
+    };
+    let page = |shelves| Content {
+        shelves,
+        done: true,
+        ..Default::default()
+    };
+    let home = page(vec![shelf("Recently Played"), shelf("Your Artists")]);
+    bench.app.open_page("home");
+    bench.app.handle_news(&ctx, News::Page("home".into(), home));
+    bench.settle();
+    assert!(!bench.shows("New Releases"));
+    let releases = page(vec![shelf("New Releases")]);
+    bench
+        .app
+        .handle_news(&ctx, News::Page(NEW_RELEASES.into(), releases));
+    bench.settle();
+    let titles = ["Recently Played", "New Releases", "Your Artists"];
+    let shown: Vec<_> = bench
+        .draw(vec![])
+        .iter()
+        .filter_map(|drawn| match &drawn.shape {
+            egui::Shape::Text(t) => titles.into_iter().find(|title| t.galley.text() == *title),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shown, titles);
+    let id = Id::unique(("shelf", "home".to_owned(), "New Releases"));
+    bench.click_id(id.with("spotify:album:New Releases"));
+    assert_eq!(bench.app.page(), "spotify:album:New Releases");
+    assert!(bench.app.pages.contains_key(NEW_RELEASES));
+}

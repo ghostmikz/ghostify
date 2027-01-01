@@ -49,6 +49,7 @@ pub async fn load_page(core: Core, key: String) {
         _ if key == "home" => load_home(&core, &saved).await,
         _ if key == "forgotten" => load_forgotten(&core).await,
         _ if key == "library" => load_library(&core).await,
+        _ if key == NEW_RELEASES => load_new_releases(&core).await,
         "short_term" | "medium_term" | "long_term" => load_replay(&core, uri_kind(&key)).await,
         _ if key.starts_with("search:") => load_search(&core, &key[7..]).await,
         "playlist" => load_track_list(&core, &key, &saved, load_id).await,
@@ -108,7 +109,7 @@ pub fn parse_tracks(list: &Value) -> Vec<Track> {
         .collect()
 }
 
-fn non_empty_shelves(list: Vec<(&str, Vec<Card>)>) -> Vec<(String, Vec<Card>)> {
+pub fn non_empty_shelves(list: Vec<(&str, Vec<Card>)>) -> Vec<(String, Vec<Card>)> {
     list.into_iter()
         .filter(|(_, c)| !c.is_empty())
         .map(|(n, c)| (n.to_owned(), c))
@@ -216,7 +217,7 @@ pub fn album_card(track: &Track) -> Card {
 }
 
 /// Empty when Spotify refuses, because older sign-ins don't include permission to read this.
-async fn load_followed_artists(core: &Core) -> Result<Vec<Value>, ApiError> {
+pub async fn load_followed_artists(core: &Core) -> Result<Vec<Value>, ApiError> {
     let mut artists = Vec::new();
     let mut path = "/me/following?type=artist&limit=50".to_owned();
     while artists.len() < 1000 {

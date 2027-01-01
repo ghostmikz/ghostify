@@ -33,7 +33,7 @@ mod window;
 
 use crate::{
     art::{Cover, Covers},
-    core::{Account, Ask, Content, Handle, News, PlacedSong, Sleep, Update},
+    core::{Account, Ask, Content, Handle, NEW_RELEASES, News, PlacedSong, Sleep, Update},
     lock::lock,
     lyrics::Lyrics,
     model::*,

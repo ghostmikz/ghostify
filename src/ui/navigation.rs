@@ -35,9 +35,10 @@ impl App {
         }
         if self.pages.len() > 40 {
             let search = format!("search:{}", self.query.trim());
+            let kept = ["home", NEW_RELEASES, "library"];
             let trail = &self.back_stack[self.back_stack.len().saturating_sub(12)..];
             self.pages
-                .retain(|k, _| trail.contains(k) || k == "home" || k == "library" || *k == search);
+                .retain(|k, _| trail.contains(k) || kept.contains(&k.as_str()) || *k == search);
         }
         if self.account.is_some() {
             self.send(Ask::Load(key.to_owned()));

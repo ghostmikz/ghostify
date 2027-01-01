@@ -165,12 +165,11 @@ impl Bench {
 
     /// Clicks in the middle of what has this ID.
     fn click(&mut self, id: impl std::hash::Hash + std::fmt::Debug) {
-        let at = self
-            .ctx
-            .read_response(Id::unique(id))
-            .unwrap()
-            .rect
-            .center();
+        self.click_id(Id::unique(id));
+    }
+
+    fn click_id(&mut self, id: Id) {
+        let at = self.ctx.read_response(id).unwrap().rect.center();
         self.step(vec![egui::Event::PointerMoved(at)]);
         self.button(at, true);
         self.button(at, false);

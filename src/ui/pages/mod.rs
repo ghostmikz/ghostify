@@ -214,9 +214,7 @@ impl App {
             self.top_picks(ui, page);
         }
         if key == "home" {
-            for (name, cards) in &page.shelves {
-                self.shelf(ui, name, cards, false);
-            }
+            self.home_shelves(ui, page);
         }
         if !page.tracks.is_empty() {
             self.page_songs(ui, key, page);
@@ -228,6 +226,23 @@ impl App {
         }
         if page.done && page.tracks.is_empty() && page.shelves.is_empty() {
             nothing_here(ui);
+        }
+    }
+
+    /// New Releases come in later than the rest of Home, so they have a page of their own.
+    fn home_shelves(&mut self, ui: &mut Ui, page: &Content) {
+        let releases = self.pages.remove(NEW_RELEASES);
+        let has_recent = page
+            .shelves
+            .first()
+            .is_some_and(|(name, _)| name == "Recently Played");
+        let (recent, others) = page.shelves.split_at(usize::from(has_recent));
+        let new = releases.iter().flat_map(|r| &r.shelves);
+        for (name, cards) in recent.iter().chain(new).chain(others) {
+            self.shelf(ui, name, cards, false);
+        }
+        if let Some(releases) = releases {
+            self.pages.entry(NEW_RELEASES.into()).or_insert(releases);
         }
     }
 

@@ -2,6 +2,7 @@
 mod account;
 mod devices;
 mod gaps;
+mod new_releases;
 mod pages;
 mod playback;
 mod playlists;
@@ -128,6 +129,7 @@ async fn pretend(
         new_song_waits: Default::default(),
         clock: Box::new(SystemTime::now),
         page_loads: Default::default(),
+        release_check: Default::default(),
     });
     (core, heard, seen, cmds)
 }

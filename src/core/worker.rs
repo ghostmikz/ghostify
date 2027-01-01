@@ -231,6 +231,9 @@ impl Worker {
                 tokio::spawn(play(core, context, from, shuffle, around, 0));
             }
             Ask::Load(key) => {
+                if key == "home" {
+                    tokio::spawn(load_page(core.clone(), NEW_RELEASES.into()));
+                }
                 tokio::spawn(load_page(core, key));
             }
             Ask::LoadMoreResults(key, from) => {

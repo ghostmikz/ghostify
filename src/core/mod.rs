@@ -4,6 +4,7 @@ mod account;
 mod autoplay;
 mod devices;
 mod forgotten;
+mod new_releases;
 mod pages;
 mod pictures;
 mod playback;
@@ -30,6 +31,8 @@ use autoplay::*;
 use devices::*;
 use forgotten::*;
 use futures_util::{StreamExt, stream};
+pub use new_releases::NEW_RELEASES;
+use new_releases::*;
 use pages::*;
 pub use pictures::NewCover;
 use pictures::*;
@@ -244,6 +247,8 @@ struct Shared {
     clock: Box<dyn Fn() -> SystemTime + Send + Sync>,
     /// Newest load ID per page; older loads stop when they see a higher one.
     page_loads: Mutex<HashMap<String, u64>>,
+    /// Held while asking the followed artists for new releases.
+    release_check: tokio::sync::Mutex<()>,
 }
 
 impl Shared {
@@ -367,6 +372,7 @@ impl Handle {
             new_song_waits: Default::default(),
             clock: Box::new(SystemTime::now),
             page_loads: Default::default(),
+            release_check: Default::default(),
         });
         let (now, now_rx) = watch::channel(Playback::default());
         delete_play_count(&core);
