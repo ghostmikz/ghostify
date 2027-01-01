@@ -147,14 +147,12 @@ impl App {
     fn sidebar_playlists(&mut self, ui: &mut Ui, width: f32, page: &str) {
         const LIST: f32 = 52.0;
         let liked = Card {
-            uri: "liked".into(),
-            name: "Liked Songs".into(),
             subtitle: self
                 .pages
                 .get("liked")
                 .map(|p| format!("{} songs", p.card.count))
                 .unwrap_or_default(),
-            ..Default::default()
+            ..Card::liked_songs()
         };
         let rows = self.playlists.len() + 1;
         let (all, _) = ui.allocate_exact_size(vec2(width, rows as f32 * LIST), Sense::hover());

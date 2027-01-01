@@ -38,7 +38,7 @@ impl App {
             self.open_page(SPANS[i].1);
         }
         let Some(page) = self.pages.remove(key) else {
-            self.loading_note(ui);
+            self.loading_page(ui, key);
             return;
         };
         if page.error.is_some() {
@@ -71,11 +71,7 @@ impl App {
     }
 
     fn replay_top_song(&mut self, ui: &mut Ui, tracks: &[Track], first: &Track) {
-        let rect = allocate_space(ui, 232.0);
-        let card = Rect::from_min_max(
-            rect.min + vec2(PAGE_PADDING, 6.0),
-            rect.max - vec2(PAGE_PADDING, 12.0),
-        );
+        let card = top_song_card(ui);
         let tint = self
             .covers
             .get(&first.art.large)
@@ -139,4 +135,12 @@ impl App {
             self.play_tracks(tracks.to_vec());
         }
     }
+}
+
+pub fn top_song_card(ui: &mut Ui) -> Rect {
+    let rect = allocate_space(ui, 232.0);
+    Rect::from_min_max(
+        rect.min + vec2(PAGE_PADDING, 6.0),
+        rect.max - vec2(PAGE_PADDING, 12.0),
+    )
 }

@@ -156,6 +156,14 @@ pub struct Card {
 }
 
 impl Card {
+    pub fn liked_songs() -> Self {
+        Self {
+            uri: "liked".into(),
+            name: "Liked Songs".into(),
+            ..Default::default()
+        }
+    }
+
     pub fn from_api(value: &Value) -> Option<Self> {
         let uri = value["uri"].as_str()?;
         let subtitle = match uri_kind(uri) {

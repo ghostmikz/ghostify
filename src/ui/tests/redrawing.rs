@@ -138,3 +138,22 @@ fn the_bars_on_the_playing_song_move_until_it_is_paused() {
             .all(|tall| (tall - 2.2).abs() < 0.01)
     );
 }
+
+#[test]
+fn a_page_that_never_loads_stops_moving() {
+    let mut bench = Bench::new();
+    bench.app.open_page("spotify:album:x");
+    bench.settle();
+    let ctx = bench.ctx.clone();
+    let frames = |bench: &mut Bench| {
+        frames_in_a_second(&ctx, ViewportId::ROOT, || {
+            bench.step(vec![]);
+            bench.next_frame_in
+        })
+    };
+    let waiting = frames(&mut bench);
+    assert!((8..=20).contains(&waiting), "{waiting}");
+    bench.app.page_transition.1 -= Duration::from_secs(11);
+    let given_up = frames(&mut bench);
+    assert!(given_up <= 3, "{given_up}");
+}

@@ -1,5 +1,6 @@
 //! Shared UI components.
 use super::{App, theme::*};
+use crate::model::{Art, Track};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontId, Id, Pos2, Rect, Response, Sense,
     Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
@@ -266,6 +267,16 @@ impl App {
         Some((at.unwrap_or(shown), done))
     }
 
+    /// The large cover, or a smaller one that has loaded already while the large one is on its way.
+    pub fn sharpest_cover<'a>(&mut self, art: &'a Art) -> &'a str {
+        if self.covers.get(&art.large).is_some() {
+            return &art.large;
+        }
+        let smaller = [&art.medium, &art.small];
+        let ready = smaller.into_iter().find(|url| self.covers.is_ready(url));
+        ready.unwrap_or(&art.large)
+    }
+
     pub fn cover(&mut self, ui: &Ui, rect: Rect, url: &str, radius: f32) {
         ui.painter().rect_filled(rect, radius, card_fill());
         match self.covers.get(url) {
@@ -332,6 +343,22 @@ pub fn text_line(
     let rect = align.anchor_size(at, galley.size());
     ui.painter().galley(rect.min, galley, color);
     rect
+}
+
+/// The name of a song, with an E after it if the song is explicit.
+pub fn song_name(ui: &Ui, at: Pos2, width: f32, track: &Track, font: FontId, color: Color32) {
+    const MARK_SIZE: f32 = 14.0;
+    const GAP: f32 = 6.0;
+    let room = if track.explicit { MARK_SIZE + GAP } else { 0.0 };
+    let align = Align2::LEFT_CENTER;
+    let name = text_line(ui, at, align, width - room, &track.name, font, color);
+    if track.explicit {
+        let center = pos2(name.right() + GAP + MARK_SIZE / 2.0, at.y);
+        let mark = Rect::from_center_size(center, Vec2::splat(MARK_SIZE));
+        ui.painter().rect_filled(mark, 3.5, overlay(0.16));
+        let align = Align2::CENTER_CENTER;
+        text_line(ui, center, align, MARK_SIZE, "E", bold(9.5), mild());
+    }
 }
 
 pub fn text_link(

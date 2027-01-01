@@ -86,6 +86,8 @@ const REFLOW_TIME: f32 = 0.22;
 /// The lyrics need this much, so they make way for the queue in a smaller window.
 const LYRICS_MIN_WIDTH: f32 = 640.0;
 const TOP_BAR_HEIGHT: f32 = 52.0;
+/// How many seconds a page takes to come in.
+const PAGE_TRANSITION_TIME: f32 = 0.24;
 const PLAYER_BAR_HEIGHT: f32 = 96.0;
 const QUEUE_PANEL_WIDTH: f32 = 310.0;
 
@@ -159,6 +161,9 @@ pub struct App {
     scroll_further: f32,
     /// The page and where it has to be scrolled to in the next frame.
     next_scroll: Option<(String, f32)>,
+    /// How far down the page the playing song is, while the page is drawn.
+    song_mark_y: Option<f32>,
+    goes_to_playing_song: bool,
     queue_open: bool,
     /// Page key and selected rows.
     selection: (String, BTreeSet<usize>),
@@ -208,6 +213,8 @@ pub struct App {
     mini_closing_at: Option<Instant>,
     mini_frame_at: Instant,
     page_transition: (String, Instant),
+    /// When the page replaced the grey shapes that were shown until then.
+    page_came_at: Option<Instant>,
     /// Must stay constant, or egui resizes the window back to it.
     mini_initial_size: [f32; 2],
     /// `None` lets the desktop choose. Wayland always does.
@@ -309,6 +316,8 @@ impl App {
             lyrics_fit: true,
             scroll_further: 0.0,
             next_scroll: None,
+            song_mark_y: None,
+            goes_to_playing_song: false,
             queue_open: false,
             selection: Default::default(),
             selection_anchor: 0,
@@ -346,6 +355,7 @@ impl App {
             mini_closing_at: None,
             mini_frame_at: Instant::now(),
             page_transition: (String::new(), Instant::now()),
+            page_came_at: None,
             demo_morph: None,
             demo_hover: false,
             mini_initial_size: settings.sizes.sanitized().mini,

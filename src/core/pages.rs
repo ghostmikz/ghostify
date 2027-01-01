@@ -457,11 +457,7 @@ fn find_gaps(page: &Value, offset: usize) -> impl Iterator<Item = usize> {
 
 async fn load_list_card(core: &Core, key: &str) -> Result<Card, ApiError> {
     if key == "liked" {
-        return Ok(Card {
-            uri: "liked".into(),
-            name: "Liked Songs".into(),
-            ..Default::default()
-        });
+        return Ok(Card::liked_songs());
     }
     let playlist = core.api.get(&format!("/playlists/{}", uri_id(key))).await?;
     Ok(Card::from_api(&playlist).unwrap_or_default())

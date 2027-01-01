@@ -1,5 +1,6 @@
 //! Tests of the lists of songs.
 use super::*;
+use crate::ui::pages::SLIM_HEADER_HEIGHT;
 
 #[test]
 fn a_sorted_or_filtered_list_keeps_up_with_its_songs() {
@@ -245,4 +246,118 @@ fn a_playlist_of_somebody_with_the_same_name_isnt_the_users_own() {
     assert!(is_own(
         serde_json::json!({"id": "me", "display_name": null})
     ));
+}
+
+#[test]
+fn the_header_shrinks_into_a_bar_that_stays_at_the_top() {
+    let mut bench = Bench::new();
+    let key = "spotify:playlist:0";
+    assert!(bench.shows("Shuffle") && bench.shows("40 songs"));
+    bench.app.next_scroll = Some((key.into(), 800.0));
+    bench.step(vec![]);
+    bench.step(vec![]);
+    assert!(!bench.shows("Shuffle") && !bench.shows("Find in list"));
+    let play = middle_of(&mut bench, "Play");
+    assert!(play.y < TOP_BAR_HEIGHT + SLIM_HEADER_HEIGHT, "{play}");
+
+    // The songs under the bar can't be clicked through it.
+    let beside_play = play - vec2(200.0, 0.0);
+    bench.step(vec![egui::Event::PointerMoved(beside_play)]);
+    bench.button(beside_play, true);
+    bench.button(beside_play, false);
+    assert!(bench.app.selection.1.is_empty());
+
+    bench.asked();
+    bench.step(vec![egui::Event::PointerMoved(play)]);
+    bench.button(play, true);
+    bench.button(play, false);
+    assert!(!bench.asked().is_empty());
+    bench.app.next_scroll = Some((key.into(), 0.0));
+    bench.step(vec![]);
+    bench.step(vec![]);
+    assert!(bench.shows("Shuffle"));
+}
+
+#[test]
+fn the_mark_beside_the_scroll_bar_goes_to_the_playing_song() {
+    let mut bench = Bench::new();
+    let mark = Id::unique("song-mark");
+    let row = Id::unique(("row", "spotify:playlist:0", 30_usize));
+    assert!(bench.ctx.read_response(mark).is_none());
+    play_a_song(&mut bench);
+    let playing = bench.app.pages["spotify:playlist:0"].tracks[30].clone();
+    bench.app.playback.track = Some(playing);
+    bench.step(vec![]);
+    assert!(bench.ctx.read_response(row).is_none());
+    bench.click_id(mark);
+    for _ in 0..20 {
+        bench.step(vec![]);
+    }
+    let song = bench.ctx.read_response(row).unwrap().rect.center();
+    let middle = (TOP_BAR_HEIGHT + SLIM_HEADER_HEIGHT + bench.size.y - PLAYER_BAR_HEIGHT) / 2.0;
+    assert!((song.y - middle).abs() < 5.0, "{song} {middle}");
+
+    bench.app.playback.track.as_mut().unwrap().uri = "spotify:track:elsewhere".into();
+    bench.step(vec![]);
+    bench.step(vec![]);
+    assert!(bench.ctx.read_response(mark).is_none());
+}
+
+#[test]
+fn explicit_songs_have_an_e_after_their_name() {
+    let mut bench = Bench::new();
+    assert!(!bench.shows("E"));
+    let page = bench.app.pages.get_mut("spotify:playlist:0").unwrap();
+    page.tracks[1].explicit = true;
+    page.tracks[1].name = "A very long name ".repeat(20);
+    bench.step(vec![]);
+    let mark = middle_of(&mut bench, "E");
+    let album = middle_of(&mut bench, "Album");
+    assert!(mark.x < album.x, "{mark} {album}");
+}
+
+#[test]
+fn the_name_never_touches_the_buttons_while_the_header_shrinks() {
+    let mut bench = Bench::new();
+    for size in [vec2(1200.0, 770.0), vec2(600.0, 600.0)] {
+        bench.size = size;
+        bench.settle();
+        for scrolled in (0..200).step_by(10) {
+            let key = "spotify:playlist:0".to_owned();
+            bench.app.next_scroll = Some((key, scrolled as f32));
+            bench.step(vec![]);
+            let drawn = bench.draw(vec![]);
+            let places = |text: &str| -> Vec<Rect> {
+                let texts = drawn.iter().filter_map(|drawn| match &drawn.shape {
+                    egui::Shape::Text(t) if t.galley.text() == text => {
+                        Some(t.visual_bounding_rect())
+                    }
+                    _ => None,
+                });
+                texts.collect()
+            };
+            // The sidebar has the name too, further left.
+            let name = *places("List 0").last().unwrap();
+            for play in places("Play") {
+                let button = play.expand2(vec2(30.0, 12.0));
+                assert!(!button.intersects(name), "{size} {scrolled}: {name} {play}");
+            }
+        }
+    }
+}
+
+#[test]
+fn typing_in_the_filter_goes_on_after_scrolling() {
+    let mut bench = Bench::new();
+    let key = "spotify:playlist:0";
+    let filter = Id::unique(("filter", key));
+    bench.ctx.memory_mut(|m| m.request_focus(filter));
+    bench.step(vec![egui::Event::Text("song".into())]);
+    assert_eq!(bench.app.filter, "song");
+    bench.app.next_scroll = Some((key.into(), 800.0));
+    bench.step(vec![]);
+    bench.step(vec![]);
+    assert!(!bench.shows("40 songs"));
+    bench.step(vec![egui::Event::Text(" 3".into())]);
+    assert_eq!(bench.app.filter, "song 3");
 }

@@ -3,20 +3,78 @@ use super::*;
 
 const HEADER_COVER_SIZE: f32 = 208.0;
 const SMALL_HEADER_COVER_SIZE: f32 = 120.0;
-const HEADER_BUTTON_HEIGHT: f32 = 42.0;
+pub const HEADER_BUTTON_HEIGHT: f32 = 42.0;
 const HEADER_GAP: f32 = 10.0;
 pub const HEADER_RADIUS: f32 = 16.0;
+/// What is left of the header further down the page.
+pub const SLIM_HEADER_HEIGHT: f32 = 60.0;
+const SLIM_COVER_SIZE: f32 = 40.0;
+const SLIM_PLAY_SIZE: Vec2 = vec2(92.0, 36.0);
 
 impl App {
+    /// Stays at the top while the page scrolls, and shrinks into a slim bar on the way.
     pub fn header(&mut self, ui: &mut Ui, key: &str, page: &Content) {
-        let art_size = header_cover_rect(Pos2::ZERO, ui.available_width()).height();
-        let row_rect = allocate_space(ui, art_size + 40.0);
-        let art = header_cover_rect(row_rect.min, row_rect.width());
-        let growth = header_growth(row_rect.width());
+        let full_size = header_cover_rect(Pos2::ZERO, ui.available_width()).height();
+        let space = allocate_space(ui, full_size + 40.0);
+        let growth = header_growth(space.width());
+        let mut clip = ui.clip_rect();
+        let top = space.top().max(clip.top());
+        let slim = ((top - space.top()) / (space.height() - SLIM_HEADER_HEIGHT)).min(1.0);
+        let art = Rect::from_min_size(
+            pos2(
+                space.left() + PAGE_PADDING,
+                top + egui::lerp(14.0..=10.0, slim),
+            ),
+            Vec2::splat(egui::lerp(full_size..=SLIM_COVER_SIZE, slim)),
+        );
+        self.header_cover(ui, key, page, art, slim);
+        let x = art.right() + egui::lerp(egui::lerp(20.0..=30.0, growth)..=14.0, slim);
+        let area = Rect::from_min_max(
+            pos2(x, art.top()),
+            pos2(space.right() - PAGE_PADDING, art.bottom()),
+        );
+        self.header_names(ui, key, page, area, growth, slim);
+        let changed = egui::remap_clamp(slim, 0.4..=0.65, 0.0..=1.0);
+        if changed < 1.0 {
+            ui.scope(|ui| {
+                ui.multiply_opacity(1.0 - changed);
+                let y = area.bottom() - egui::lerp(HEADER_BUTTON_HEIGHT..=46.0, growth);
+                self.header_tools(ui, key, page, pos2(x, y), area.width());
+            });
+        } else if ui.memory(|m| m.has_focus(filter_id(key))) {
+            // It goes on above the window, or the next letters would be taken as shortcuts.
+            let size = vec2(220.0, HEADER_BUTTON_HEIGHT);
+            self.filter_field(ui, key, Rect::from_min_size(space.min, size));
+        }
+        if changed > 0.0 {
+            ui.scope(|ui| {
+                ui.multiply_opacity(changed);
+                let at = pos2(area.right() - SLIM_PLAY_SIZE.x, top + 12.0);
+                let rect = Rect::from_min_size(at, SLIM_PLAY_SIZE);
+                let play = self.pill(ui, "slim-play", rect, Some(Icon::Play), "Play", true);
+                if play.clicked() {
+                    self.play_page(key, page);
+                }
+            });
+        }
+        let bottom = top + egui::lerp(space.height()..=SLIM_HEADER_HEIGHT, slim);
+        if slim == 1.0 {
+            ui.painter().hline(
+                space.left() + PAGE_PADDING - 8.0..=space.right() - PAGE_PADDING + 8.0,
+                bottom - 0.5,
+                Stroke::new(1.0, overlay(0.1)),
+            );
+        }
+        // The rest of the page ends below the header, so it can't be seen or clicked through it.
+        clip.min.y = clip.min.y.max(bottom);
+        ui.set_clip_rect(clip);
+    }
+
+    fn header_cover(&mut self, ui: &Ui, key: &str, page: &Content, art: Rect, slim: f32) {
         let radius = if uri_kind(key) == "artist" {
-            art_size / 2.0
+            art.width() / 2.0
         } else {
-            HEADER_RADIUS
+            egui::lerp(HEADER_RADIUS..=9.0, slim)
         };
         if key == "liked" {
             ui.painter().rect_filled(art, radius, ACCENT);
@@ -24,25 +82,20 @@ impl App {
                 ui.painter(),
                 Icon::StarFilled,
                 art.center(),
-                art_size * 0.365,
+                art.width() * 0.365,
                 Color32::WHITE,
             );
         } else if !self.guide_cover_flight(key, art, &page.card.art.large) {
             ui.painter()
-                .add(motion::cover_shadow(1.0).as_shape(art, radius));
-            self.cover(ui, art, &page.card.art.large, radius);
+                .add(motion::cover_shadow(1.0 - slim).as_shape(art, radius));
+            let url = self.sharpest_cover(&page.card.art);
+            self.cover(ui, art, url, radius);
         }
-        let x = art.right() + egui::lerp(20.0..=30.0, growth);
-        let width = row_rect.right() - x - PAGE_PADDING;
-        self.header_names(
-            ui,
-            key,
-            page,
-            Rect::from_min_size(pos2(x, art.top()), vec2(width, art_size)),
-            growth,
-        );
-        let y = art.bottom() - egui::lerp(HEADER_BUTTON_HEIGHT..=46.0, growth);
-        let used = self.header_buttons(ui, key, page, pos2(x, y), width);
+    }
+
+    /// The buttons and the filter.
+    fn header_tools(&mut self, ui: &mut Ui, key: &str, page: &Content, at: Pos2, width: f32) {
+        let used = self.header_buttons(ui, key, page, at, width);
         if uri_kind(key) != "artist" && page.tracks.len() > 12 {
             let shown = ui.ctx().animate_bool_with_time(
                 Id::unique(("filter-fits", key)),
@@ -53,7 +106,7 @@ impl App {
                 let size = vec2((width - used).clamp(60.0, 220.0), HEADER_BUTTON_HEIGHT);
                 ui.scope(|ui| {
                     ui.multiply_opacity(shown);
-                    self.filter_field(ui, key, Rect::from_min_size(pos2(x + used, y), size));
+                    self.filter_field(ui, key, Rect::from_min_size(at + vec2(used, 0.0), size));
                 });
             }
         }
@@ -103,24 +156,46 @@ impl App {
         used
     }
 
-    fn header_names(&mut self, ui: &mut Ui, key: &str, page: &Content, area: Rect, growth: f32) {
-        let (Pos2 { x, y: top }, width) = (area.min, area.width());
+    fn header_names(
+        &mut self,
+        ui: &mut Ui,
+        key: &str,
+        page: &Content,
+        area: Rect,
+        growth: f32,
+        slim: f32,
+    ) {
         let is_long = page.card.name.chars().count() > 24;
         let largest = egui::lerp(22.0..=if is_long { 28.0 } else { 40.0 }, growth);
-        let size = fitting_size(ui, &page.card.name, heavy, (18.0, largest.round()), width);
-        let [name_y, album_artist_y, subtitle_y, facts_y] =
-            [(14.0, 50.0), (28.0, 80.0), (38.0, 90.0), (58.0, 116.0)]
-                .map(|(small, full)| top + egui::lerp(small..=full, growth));
-        let subtitle_font = medium(egui::lerp(14.0..=16.0, growth).round());
+        let sizes = (18.0, largest.round());
+        let full_size = fitting_size(ui, &page.card.name, heavy, sizes, area.width());
+        // Half steps, as in `fitting_size`.
+        let size = (egui::lerp(full_size..=18.0, slim) * 2.0).round() / 2.0;
+        let y = egui::lerp(14.0..=50.0, growth);
         text_line(
             ui,
-            pos2(x, name_y),
+            area.min + vec2(0.0, egui::lerp(y..=SLIM_COVER_SIZE / 2.0, slim)),
             Align2::LEFT_CENTER,
-            width,
+            area.width() - (SLIM_PLAY_SIZE.x + 16.0) * slim,
             &page.card.name,
             heavy(size),
             fg(),
         );
+        let details = 1.0 - slim / 0.25;
+        if details > 0.0 {
+            ui.scope(|ui| {
+                ui.multiply_opacity(details);
+                self.header_details(ui, key, page, area, growth);
+            });
+        }
+    }
+
+    /// The lines below the name.
+    fn header_details(&mut self, ui: &mut Ui, key: &str, page: &Content, area: Rect, growth: f32) {
+        let (Pos2 { x, y: top }, width) = (area.min, area.width());
+        let [album_artist_y, subtitle_y, facts_y] = [(28.0, 80.0), (38.0, 90.0), (58.0, 116.0)]
+            .map(|(small, full)| top + egui::lerp(small..=full, growth));
+        let subtitle_font = medium(egui::lerp(14.0..=16.0, growth).round());
         if uri_kind(key) != "artist" {
             let artists = album_artists(page);
             if uri_kind(key) == "album" && !artists.is_empty() {
@@ -185,13 +260,7 @@ impl App {
             )
             .clicked()
         {
-            self.play_all(key, false);
-            // The page is taken out of the map while it is drawn, so show its first song from here.
-            if !self.playback.shuffle
-                && let Some(track) = page.tracks.first()
-            {
-                self.show_track(track.clone());
-            }
+            self.play_page(key, page);
         }
         if self
             .pill(
@@ -208,6 +277,16 @@ impl App {
             .clicked()
         {
             self.play_all(key, true);
+        }
+    }
+
+    fn play_page(&mut self, key: &str, page: &Content) {
+        self.play_all(key, false);
+        // The page is taken out of the map while it is drawn, so show its first song from here.
+        if !self.playback.shuffle
+            && let Some(track) = page.tracks.first()
+        {
+            self.show_track(track.clone());
         }
     }
 
@@ -255,7 +334,7 @@ impl App {
         ui.place(
             Rect::from_min_max(rect.min + vec2(38.0, 0.0), rect.max - vec2(12.0, 0.0)),
             egui::TextEdit::singleline(&mut filter)
-                .id(Id::unique(("filter", key)))
+                .id(filter_id(key))
                 .hint_text(egui::RichText::new("Find in list").color(dim()))
                 .font(regular(13.0))
                 .frame(egui::Frame::NONE)
@@ -265,8 +344,12 @@ impl App {
     }
 }
 
+fn filter_id(key: &str) -> Id {
+    Id::unique(("filter", key))
+}
+
 /// From 0, the smallest header, to 1, the full one.
-fn header_growth(page_width: f32) -> f32 {
+pub fn header_growth(page_width: f32) -> f32 {
     egui::remap_clamp(page_width, 400.0..=COMFORTABLE_PAGE_WIDTH, 0.0..=1.0)
 }
 
@@ -322,7 +405,8 @@ fn header_facts(key: &str, page: &Content) -> Vec<String> {
     if uri_kind(key) == "album" && !page.card.version.is_empty() {
         facts.push(page.card.version.clone());
     }
-    if uri_kind(key) != "artist" {
+    // The number isn't always known before the songs are.
+    if uri_kind(key) != "artist" && (count > 0 || page.done) {
         facts.push(format!(
             "{count} {}",
             if count == 1 { "song" } else { "songs" }

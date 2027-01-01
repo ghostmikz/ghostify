@@ -193,12 +193,11 @@ impl App {
         let art = Rect::from_center_size(rect.left_center() + vec2(30.0, 0.0), Vec2::splat(40.0));
         self.cover(ui, art, &track.art.small, 8.0);
         let width = rect.width() - 112.0;
-        text_line(
+        song_name(
             ui,
             pos2(art.right() + 11.0, rect.center().y - 9.0),
-            Align2::LEFT_CENTER,
             width,
-            &track.name,
+            track,
             medium(13.5),
             fg(),
         );

@@ -180,10 +180,14 @@ impl App {
         self.cover_flight.is_some()
     }
 
-    /// `landing` is used until the page has loaded.
-    pub fn paint_cover_flight(&mut self, ui: &Ui, page: &str, landing: Rect) {
+    /// Called before the page is drawn, so that its header draws the cover instead.
+    pub fn drop_old_cover_flight(&mut self, page: &str) {
         let has_failed = self.pages.get(page).is_some_and(|p| p.error.is_some());
         self.cover_flight.take_if(|f| f.page != page || has_failed);
+    }
+
+    /// `landing` is used until the page has loaded.
+    pub fn paint_cover_flight(&mut self, ui: &Ui, page: &str, landing: Rect) {
         let Some(flight) = &self.cover_flight else {
             return;
         };

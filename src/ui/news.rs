@@ -202,6 +202,12 @@ impl App {
                 egui::Popup::close_all(ctx);
             }
         }
+        // A page that loads at once comes in with the page's own transition.
+        let has_waited = self.page_transition.0 == key
+            && self.page_transition.1.elapsed().as_secs_f32() > PAGE_TRANSITION_TIME;
+        if has_waited && !self.pages.contains_key(&key) {
+            self.page_came_at = Some(Instant::now());
+        }
         self.row_order = None;
         self.more_results.remove(&key);
         self.pages.insert(key, content);

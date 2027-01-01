@@ -2,7 +2,7 @@
 use super::*;
 
 /// How many songs a search shows above the artists and albums.
-const BEST_RESULTS: usize = 8;
+pub const BEST_RESULTS: usize = 8;
 /// More results load when the end of the page is this close to the window.
 const LOAD_AHEAD: f32 = 600.0;
 

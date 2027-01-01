@@ -159,6 +159,11 @@ impl Covers {
         }
     }
 
+    /// Unlike `get`, doesn't start loading it.
+    pub fn is_ready(&self, url: &str) -> bool {
+        matches!(self.slots.get(url), Some(Slot::Ready(..)))
+    }
+
     pub fn get(&mut self, url: &str) -> Option<Arc<Cover>> {
         if url.is_empty() {
             return None;

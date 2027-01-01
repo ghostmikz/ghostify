@@ -1,6 +1,8 @@
 //! The big cards at the top of Home.
 use super::*;
 
+pub const PICK_GAP: f32 = 18.0;
+
 /// One of the big cards at the top of Home.
 pub struct Pick<'a> {
     pub small: &'a str,
@@ -15,20 +17,13 @@ impl App {
         section_title(ui, "Top Picks for You");
         let picks = find_picks(page);
         let page_width = ui.available_width();
-        let fitting = match page_width {
-            ..540.0 => 2,
-            ..=1020.0 => 3,
-            _ => 4,
-        };
         let columns = ui.ctx().animate_value_with_time(
             Id::unique("pick-columns"),
-            fitting.min(picks.len()) as f32,
+            pick_columns(page_width).min(picks.len()) as f32,
             REFLOW_TIME,
         );
-        let gap = 18.0;
-        let width = (page_width - PAGE_PADDING * 2.0 + gap) / columns - gap;
-        let height = (width * 0.92).clamp(200.0, 300.0);
-        let row_rect = allocate_space(ui, height + 10.0);
+        let size = pick_size(page_width, columns);
+        let row_rect = allocate_space(ui, size.y + 10.0);
         let shade = self.cached_texture(ui.ctx(), "shade", || {
             egui::ColorImage::new(
                 [1, 64],
@@ -48,10 +43,12 @@ impl App {
             ui.set_clip_rect(visible);
             for (i, pick) in picks.iter().take(columns.ceil() as usize).enumerate() {
                 let rect = Rect::from_min_size(
-                    row_rect.min + vec2(PAGE_PADDING + i as f32 * (width + gap), 0.0),
-                    vec2(width, height),
+                    row_rect.min + vec2(PAGE_PADDING + i as f32 * (size.x + PICK_GAP), 0.0),
+                    size,
                 );
-                self.top_pick(ui, i, rect, pick, shade);
+                self.draw_arriving(ui, i, rect, |app, ui, rect| {
+                    app.top_pick(ui, i, rect, pick, shade);
+                });
             }
         });
     }
@@ -195,4 +192,18 @@ fn find_picks(page: &Content) -> Vec<Pick<'_>> {
         });
     }
     picks
+}
+
+/// How many cards fit beside each other.
+pub fn pick_columns(page_width: f32) -> usize {
+    match page_width {
+        ..540.0 => 2,
+        ..=1020.0 => 3,
+        _ => 4,
+    }
+}
+
+pub fn pick_size(page_width: f32, columns: f32) -> Vec2 {
+    let width = (page_width - PAGE_PADDING * 2.0 + PICK_GAP) / columns - PICK_GAP;
+    vec2(width, (width * 0.92).clamp(200.0, 300.0))
 }

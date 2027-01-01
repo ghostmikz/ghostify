@@ -2,7 +2,7 @@
 use super::*;
 
 pub const TILE_RADIUS: f32 = 14.0;
-const TILE_GAP: f32 = 18.0;
+pub const TILE_GAP: f32 = 18.0;
 
 /// Where the cards of a page go.
 struct CardGrid {
@@ -77,7 +77,7 @@ impl App {
     pub fn shelf(&mut self, ui: &mut Ui, name: &str, cards: &[Card], all: bool) {
         let head = section_title(ui, name);
         let wide = head.width() - PAGE_PADDING * 2.0;
-        let columns = ((wide + TILE_GAP) / 186.0).floor().max(2.0) as usize;
+        let columns = shelf_columns(wide);
         let id = Id::unique(("shelf", self.page().to_owned(), name));
         // A fraction while the cards move to their places in another number of columns.
         let shown_columns =
@@ -127,7 +127,9 @@ impl App {
                 if !ui.is_rect_visible(rect) {
                     continue;
                 }
-                self.card_tile(ui, id.with(&card.uri), rect, card);
+                self.draw_arriving(ui, i, rect, |app, ui, rect| {
+                    app.card_tile(ui, id.with(&card.uri), rect, card);
+                });
             }
         });
     }
@@ -281,4 +283,9 @@ impl App {
             self.open_page(&card.uri);
         }
     }
+}
+
+/// How many cards fit beside each other.
+pub fn shelf_columns(width: f32) -> usize {
+    ((width + TILE_GAP) / 186.0).floor().max(2.0) as usize
 }

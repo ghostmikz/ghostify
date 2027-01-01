@@ -2,6 +2,7 @@
 mod dialogs;
 mod dragging;
 mod keys;
+mod loading;
 mod lyrics;
 mod mini_window;
 mod monkey;

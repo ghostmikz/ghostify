@@ -1,9 +1,11 @@
 //! Home, search, the library, playlists, albums, artists and settings.
 mod cards;
 mod header;
+mod loading;
 mod replay;
 mod search;
 mod settings;
+mod song_mark;
 mod song_menu;
 mod songs;
 mod top_bar;
@@ -12,11 +14,16 @@ mod top_picks;
 use super::*;
 use crate::platform::{COMMAND_KEY, TRAY_PLACE};
 pub use cards::TILE_RADIUS;
+use cards::{TILE_GAP, shelf_columns};
 pub use header::HEADER_RADIUS;
 use header::*;
-#[cfg(test)]
-pub use songs::matching_rows;
+use replay::top_song_card;
+use search::BEST_RESULTS;
+use songs::{ROW_HEIGHT, song_columns, song_heading};
 pub use songs::{RowOrder, Sort};
+use top_picks::{PICK_GAP, pick_columns, pick_size};
+#[cfg(test)]
+pub use {header::SLIM_HEADER_HEIGHT, songs::matching_rows};
 
 const PAGE_PADDING: f32 = 30.0;
 
@@ -28,6 +35,7 @@ impl App {
         } else {
             key
         };
+        self.drop_old_cover_flight(&key);
         self.paint_page_tint(ui, &key, area);
         let full_body = Rect::from_min_max(
             area.min + vec2(0.0, TOP_BAR_HEIGHT),
@@ -37,8 +45,9 @@ impl App {
         let clip = full_body.intersect(ui.clip_rect());
         if self.page_transition.0 != self.page() {
             self.page_transition = (self.page().to_owned(), Instant::now());
+            self.page_came_at = None;
         }
-        let come = ease_out(self.page_transition.1.elapsed().as_secs_f32() / 0.24);
+        let come = ease_out(self.page_transition.1.elapsed().as_secs_f32() / PAGE_TRANSITION_TIME);
         if come < 1.0 {
             ui.ctx().request_repaint();
         }
@@ -75,6 +84,7 @@ impl App {
                 }
                 allocate_space(ui, 28.0);
             });
+            self.song_mark(ui, scrolled.inner_rect, scrolled.content_size.y);
             let further = std::mem::take(&mut self.scroll_further);
             if further != 0.0 {
                 let furthest = (scrolled.content_size.y - scrolled.inner_rect.height()).max(0.0);
@@ -107,12 +117,10 @@ impl App {
 
     /// The colour of the cover, fading out below the top of the page.
     fn paint_page_tint(&mut self, ui: &Ui, key: &str, area: Rect) {
-        if let Some(cover) = self
-            .pages
-            .get(key)
-            .map(|p| p.card.art.large.clone())
-            .and_then(|u| self.covers.get(&u))
-        {
+        if let Some(cover) = self.page_art(key).and_then(|art| {
+            let url = self.sharpest_cover(&art);
+            self.covers.get(url)
+        }) {
             let mut mesh = egui::Mesh::default();
             let top = Rect::from_min_size(area.min, vec2(area.width(), 380.0));
             let (above, below) = (
@@ -131,24 +139,11 @@ impl App {
         }
     }
 
-    fn loading_note(&self, ui: &mut Ui) {
-        let rect = allocate_space(ui, 260.0);
-        let line = |y: f32, text: &str| {
-            text_line(
-                ui,
-                rect.center() + vec2(0.0, y),
-                Align2::CENTER_CENTER,
-                rect.width() - 80.0,
-                text,
-                medium(15.0),
-                dim(),
-            );
-        };
-        if let Some(why) = &self.sign_in_delay {
-            line(-12.0, why);
-            line(12.0, "Ghostify keeps trying by itself.");
-        } else {
-            line(0.0, "Loading");
+    /// Also while the page loads, and after it failed.
+    fn page_art(&self, key: &str) -> Option<Art> {
+        match self.pages.get(key) {
+            Some(page) if page.error.is_none() => Some(page.card.art.clone()),
+            _ => self.known_card(key).map(|card| card.art),
         }
     }
 
@@ -179,8 +174,14 @@ impl App {
     }
 
     pub fn content(&mut self, ui: &mut Ui, key: &str) {
+        if key == "home" {
+            page_title(ui, "Listen Now");
+        }
+        if key == "library" {
+            page_title(ui, "Library");
+        }
         let Some(page) = self.pages.remove(key) else {
-            self.loading_note(ui);
+            self.loading_page(ui, key);
             return;
         };
         // Taken out of the map while drawing to avoid copying its songs every frame.
@@ -193,12 +194,6 @@ impl App {
     }
 
     fn page_body(&mut self, ui: &mut Ui, key: &str, page: &Content) {
-        if key == "home" {
-            page_title(ui, "Listen Now");
-        }
-        if key == "library" {
-            page_title(ui, "Library");
-        }
         if let Some(error) = &page.error {
             self.page_error(ui, key, error);
             return;
@@ -246,24 +241,12 @@ impl App {
         }
     }
 
+    /// The header stays if it is known, as Spotify may play what it doesn't list.
     fn page_error(&mut self, ui: &mut Ui, key: &str, error: &str) {
-        let rect = allocate_space(ui, 150.0);
-        let known = self
-            .playlists
-            .iter()
-            .find(|c| c.uri == key)
-            .map(|c| c.name.clone());
-        if let Some(name) = &known {
-            text_line(
-                ui,
-                rect.center_top() + vec2(0.0, 44.0),
-                Align2::CENTER_CENTER,
-                rect.width() - 80.0,
-                name,
-                bold(22.0),
-                fg(),
-            );
+        if let Some(card) = self.known_card(key) {
+            self.known_header(ui, key, card);
         }
+        let rect = allocate_space(ui, 150.0);
         text_line(
             ui,
             rect.center() + vec2(0.0, 14.0),
@@ -273,43 +256,13 @@ impl App {
             medium(14.5),
             dim(),
         );
+        if self.playlists.iter().any(|card| card.uri == key) {
+            return;
+        }
         let rect = allocate_space(ui, 44.0);
-        if known.is_some() {
-            if self
-                .pill(
-                    ui,
-                    "play-anyway",
-                    Rect::from_center_size(rect.center() - vec2(58.0, 0.0), vec2(108.0, 34.0)),
-                    Some(Icon::Play),
-                    "Play",
-                    true,
-                )
-                .clicked()
-            {
-                self.play_all(key, false);
-            }
-            if self
-                .pill(
-                    ui,
-                    "shuffle-anyway",
-                    Rect::from_center_size(rect.center() + vec2(58.0, 0.0), vec2(108.0, 34.0)),
-                    Some(Icon::Shuffle),
-                    "Shuffle",
-                    false,
-                )
-                .clicked()
-            {
-                self.play_all(key, true);
-            }
-        } else if self
-            .pill(
-                ui,
-                "again",
-                Rect::from_center_size(rect.center(), vec2(110.0, 34.0)),
-                None,
-                "Try again",
-                false,
-            )
+        let button = Rect::from_center_size(rect.center(), vec2(110.0, 34.0));
+        if self
+            .pill(ui, "again", button, None, "Try again", false)
             .clicked()
         {
             self.send(Ask::Load(key.to_owned()));

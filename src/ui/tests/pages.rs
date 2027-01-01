@@ -9,10 +9,10 @@ fn a_delayed_sign_in_says_why_instead_of_loading() {
     bench.app.settings.client_id = "a".repeat(32);
     bench.app.open_page("home");
     bench.settle();
-    assert!(bench.shows("Loading"));
+    assert!(bench.shows("Top Picks for You"));
     let why = "Spotify wants a break until 7:26 PM.";
     bench.app.handle_news(&ctx, News::SignInDelayed(why.into()));
-    assert!(bench.shows(why) && !bench.shows("Loading"));
+    assert!(bench.shows(why) && !bench.shows("Top Picks for You"));
 
     bench.app.signed_out = true;
     bench.app.signing_in = true;
@@ -23,7 +23,7 @@ fn a_delayed_sign_in_says_why_instead_of_loading() {
         .app
         .handle_news(&ctx, News::Account(Account::default()));
     bench.settle();
-    assert!(bench.shows("Loading") && !bench.shows(why));
+    assert!(bench.shows("Top Picks for You") && !bench.shows(why));
 }
 
 #[test]

@@ -19,11 +19,11 @@ pub struct RowOrder {
 }
 
 /// Where the parts of a song's row begin. The time ends at its place instead.
-struct SongColumns {
-    names: f32,
-    album: f32,
-    time: f32,
-    album_shown: f32,
+pub struct SongColumns {
+    pub names: f32,
+    pub album: f32,
+    pub time: f32,
+    pub album_shown: f32,
 }
 
 impl App {
@@ -53,13 +53,8 @@ impl App {
     }
 
     pub fn page_songs(&mut self, ui: &mut Ui, key: &str, page: &Content) {
-        let list =
-            matches!(uri_kind(key), "playlist" | "album") || matches!(key, "liked" | "forgotten");
-        let (heading, most) = match key {
-            "home" => ("On Repeat", 10),
-            k if uri_kind(k) == "artist" => ("Popular", 10),
-            _ => ("", usize::MAX),
-        };
+        let list = is_song_list(key);
+        let (heading, most) = song_heading(key);
         if !heading.is_empty() {
             section_title(ui, heading);
         }
@@ -110,32 +105,14 @@ impl App {
         }
     }
 
-    fn song_columns(ctx: &egui::Context, left: f32, right: f32, album: bool) -> SongColumns {
-        let names = left + 42.0 + if album { 0.0 } else { 54.0 };
-        let time = right - 40.0;
-        let names_end = time - 50.0;
-        let album_shown = if album {
-            0.0
-        } else {
-            let has_room = right - left >= 620.0;
-            ctx.animate_bool_with_time(Id::unique("album-column"), has_room, REFLOW_TIME)
-        };
-        SongColumns {
-            names,
-            album: egui::lerp(names_end..=egui::lerp(names..=names_end, 0.55), album_shown),
-            time,
-            album_shown,
-        }
-    }
-
-    fn column_headers(&mut self, ui: &mut Ui, key: &str) {
+    pub fn column_headers(&mut self, ui: &mut Ui, key: &str) {
         let rect = allocate_space(ui, 32.0);
         let (left, right) = (
             rect.left() + PAGE_PADDING - 8.0,
             rect.right() - PAGE_PADDING + 8.0,
         );
         let album = uri_kind(key) == "album";
-        let columns = Self::song_columns(ui.ctx(), left, right, album);
+        let columns = song_columns(ui.ctx(), left, right, album);
         let (names, time) = (columns.names, columns.time);
         let y = rect.center().y - 2.0;
         text_line(
@@ -208,6 +185,9 @@ impl App {
     pub fn track_rows(&mut self, ui: &mut Ui, key: &str, tracks: &[Track], order: &[usize]) {
         self.handle_row_keys(ui, key, tracks, order);
         let row_rect = self.draw_rows(ui, key, tracks, order, 0..order.len());
+        if is_song_list(key) {
+            self.place_song_mark(ui, tracks, order, row_rect);
+        }
         self.show_reorder_slot(ui, key, row_rect, order.len());
     }
 
@@ -261,7 +241,9 @@ impl App {
                 ),
                 vec2(row_rect.width() - PAGE_PADDING * 2.0 + 16.0, ROW_HEIGHT),
             );
-            self.track_row(ui, key, tracks, order, rows.start + row, rect);
+            self.draw_arriving(ui, row - first, rect, |app, ui, rect| {
+                app.track_row(ui, key, tracks, order, rows.start + row, rect);
+            });
         }
         row_rect
     }
@@ -364,7 +346,7 @@ impl App {
             .is_some_and(|t| t.uri == track.uri);
         let y = rect.center().y;
         let album = uri_kind(key) == "album";
-        let columns = Self::song_columns(ui.ctx(), rect.left(), rect.right(), album);
+        let columns = song_columns(ui.ctx(), rect.left(), rect.right(), album);
         let names = columns.names;
         let shown_number = 1 + if key.starts_with("replay:") { row } else { at };
         let number = pos2(rect.left() + 20.0, y);
@@ -517,12 +499,11 @@ impl App {
     /// The title and the artists, from `at` to `end`.
     fn row_names(&mut self, ui: &mut Ui, id: Id, track: &Track, at: Pos2, end: f32, current: bool) {
         let Pos2 { x: names, y } = at;
-        text_line(
+        song_name(
             ui,
             pos2(names, y - 9.5),
-            Align2::LEFT_CENTER,
             end - names,
-            &track.name,
+            track,
             medium(14.5),
             if current { ACCENT } else { fg() },
         );
@@ -589,6 +570,37 @@ impl App {
         }
         self.selection_anchor = at;
     }
+}
+
+pub fn song_columns(ctx: &egui::Context, left: f32, right: f32, album: bool) -> SongColumns {
+    let names = left + 42.0 + if album { 0.0 } else { 54.0 };
+    let time = right - 40.0;
+    let names_end = time - 50.0;
+    let album_shown = if album {
+        0.0
+    } else {
+        let has_room = right - left >= 620.0;
+        ctx.animate_bool_with_time(Id::unique("album-column"), has_room, REFLOW_TIME)
+    };
+    SongColumns {
+        names,
+        album: egui::lerp(names_end..=egui::lerp(names..=names_end, 0.55), album_shown),
+        time,
+        album_shown,
+    }
+}
+
+/// The title above the songs of a page, and how many of them it shows at most.
+pub fn song_heading(key: &str) -> (&'static str, usize) {
+    match key {
+        "home" => ("On Repeat", 10),
+        k if uri_kind(k) == "artist" => ("Popular", 10),
+        _ => ("", usize::MAX),
+    }
+}
+
+fn is_song_list(key: &str) -> bool {
+    matches!(uri_kind(key), "playlist" | "album") || matches!(key, "liked" | "forgotten")
 }
 
 pub fn matching_rows(tracks: &[Track], words: &[String], sort: Option<(Sort, bool)>) -> Vec<usize> {
